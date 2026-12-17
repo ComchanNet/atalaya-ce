@@ -1,0 +1,33 @@
+{
+  "name": "@atalaya/driver-meshcore",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./edge": "./src/edge/index.ts"
+  },
+  "scripts": {
+    "lint": "eslint src test",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@atalaya/driver-core": "workspace:*",
+    "@atalaya/protocol": "workspace:*"
+  },
+  "peerDependencies": {
+    "@liamcottle/meshcore.js": "^1.15.1"
+  },
+  "peerDependenciesMeta": {
+    "@liamcottle/meshcore.js": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@liamcottle/meshcore.js": "^1.15.1",
+    "@types/node": "^26.6.12",
+    "serialport": "^13.0.0",
+    "vitest": "^5.1.2"
+  }
+}

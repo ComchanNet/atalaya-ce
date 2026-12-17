@@ -71,12 +71,20 @@ export type SerialPortInfo = z.infer<typeof serialPortSchema>;
 
 /** Operations the server plans and the edge executes. Logins never carry a password. */
 export const operationSchema = z.discriminatedUnion("kind", [
+  /** A blank-password login: the repeater answers with the rights it saved for this radio. */
   z.object({ kind: z.literal("login"), role: z.enum(["guest", "admin"]) }),
   z.object({
     kind: z.literal("cli"),
     command: z.string().min(1).max(160),
     expect: z.enum(["ok", "value"]).optional(),
+    /** A failure is recorded and the command goes on (e.g. a setting this firmware lacks). */
+    optional: z.boolean().optional(),
   }),
+  /**
+   * One-time enrolment: log in with the admin password from `credential.set`, record this radio as
+   * an admin client on the repeater, then check that a blank-password login gets admin rights.
+   */
+  z.object({ kind: z.literal("enrol") }),
   z.object({ kind: z.literal("status") }),
   z.object({ kind: z.literal("telemetry") }),
   z.object({ kind: z.literal("neighbours"), count: z.number().int().min(1).max(100).optional() }),
@@ -86,11 +94,28 @@ export const operationSchema = z.discriminatedUnion("kind", [
 ]);
 export type Operation = z.infer<typeof operationSchema>;
 
+/** Why an operation failed, so the server can react without parsing messages. */
+export const operationErrorCodeSchema = z.enum([
+  /** The repeater did not answer in time. */
+  "timeout",
+  /** The repeater no longer gives this radio admin rights: enrol it again. */
+  "untrusted",
+  /** The password was refused during enrolment. */
+  "auth",
+  /** The firmware is too old, or lacks the command. */
+  "unsupported",
+  /** The radio cannot reach the node (not in its contacts, or the link is down). */
+  "unreachable",
+  "error",
+]);
+export type OperationErrorCode = z.infer<typeof operationErrorCodeSchema>;
+
 export const operationResultSchema = z.object({
   index: z.number().int().min(0),
   ok: z.boolean(),
   data: z.unknown().optional(),
   error: z.string().max(500).optional(),
+  code: operationErrorCodeSchema.optional(),
   durationMs: z.number().int().min(0),
 });
 export type OperationResult = z.infer<typeof operationResultSchema>;

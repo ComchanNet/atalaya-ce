@@ -1,0 +1,153 @@
+// The real MeshCore edge runtime against the simulated companion radio, frame by frame.
+import type { OperationError, RadioRuntime, TrustEvent } from "@atalaya/driver-core";
+import type { DiscoveredNode, Operation } from "@atalaya/protocol";
+import { afterEach, describe, expect, it } from "vitest";
+import { meshcore } from "../src";
+import { createMeshcoreFactory, SIM_ADMIN_PASSWORD, SimulatedCompanion } from "../src/edge";
+
+const factory = createMeshcoreFactory({
+  createConnection: (t) => {
+    if (t.kind !== "simulated") throw new Error("simulated only");
+    return new SimulatedCompanion(t);
+  },
+  selfInfoTimeoutMs: 1000,
+  minReplyMs: 1500,
+  maxReplyMs: 3000,
+});
+
+let n = 0;
+const open: RadioRuntime[] = [];
+async function radio(repeaters = 3) {
+  const transport = { kind: "simulated" as const, seed: `rt-${process.pid}-${++n}`, repeaters };
+  const rt = factory.create(transport);
+  open.push(rt);
+  const trust: TrustEvent[] = [];
+  rt.on("trust", (e) => trust.push(e));
+  const info = await rt.connect(AbortSignal.timeout(5000));
+  const nodes = await rt.discoverNodes(AbortSignal.timeout(5000));
+  return { rt, info, nodes, trust, transport };
+}
+
+const run = (rt: RadioRuntime, node: DiscoveredNode, op: Operation, secret?: string) =>
+  rt.execute(node.publicKey, op, AbortSignal.timeout(15_000), secret ? { secret } : undefined);
+
+afterEach(async () => {
+  for (const rt of open.splice(0)) await rt.disconnect();
+});
+
+describe("MeshCore runtime", () => {
+  it("probes a radio: identity, radio settings and companion firmware", async () => {
+    const info = await factory.probe(
+      { kind: "simulated", seed: "probe", repeaters: 1 },
+      AbortSignal.timeout(5000),
+    );
+    expect(info.publicKey).toMatch(/^[0-9a-f]{64}$/);
+    expect(info).toMatchObject({
+      name: "Sim probe",
+      model: "Simulated companion",
+      radio: { freqMHz: 910.525, bwKHz: 62.5, sf: 7, cr: 5 },
+      batteryMv: 4100,
+    });
+    expect(info.firmware).toMatch(/^v1\.12\.0/);
+  });
+
+  it("reports the failing probe step", async () => {
+    const t = { kind: "simulated" as const, seed: "fail", repeaters: 0 };
+    await expect(factory.probe({ ...t, failAt: "open" }, AbortSignal.timeout(5000))).rejects.toMatchObject({
+      step: "open",
+    });
+    await expect(
+      factory.probe({ ...t, failAt: "self_info" }, AbortSignal.timeout(5000)),
+    ).rejects.toMatchObject({
+      step: "self_info",
+    });
+  });
+
+  it("discovers repeaters from the radio's contacts", async () => {
+    const { nodes } = await radio(3);
+    expect(nodes.map((x) => x.name)).toEqual(["Hilltop", "Water Tower", "Ridge"]);
+    expect(nodes.every((x) => x.type === "repeater" && x.lat !== undefined)).toBe(true);
+  });
+
+  it("treats a guest answer to a blank admin login as untrusted", async () => {
+    const { rt, nodes, trust } = await radio();
+    await expect(run(rt, nodes[0]!, { kind: "login", role: "admin" })).rejects.toMatchObject({
+      code: "untrusted",
+    });
+    expect(trust).toEqual([expect.objectContaining({ publicKey: nodes[0]!.publicKey, trusted: false })]);
+    // A guest login is fine for read-only work.
+    expect(await run(rt, nodes[0]!, { kind: "login", role: "guest" })).toEqual({ role: "guest" });
+    expect(await run(rt, nodes[0]!, { kind: "status" })).toMatchObject({ batteryMv: expect.any(Number) });
+  });
+
+  it("enrols the radio with the admin password, then works with blank-password logins", async () => {
+    const { rt, nodes, trust, info } = await radio();
+    const node = nodes[0]!;
+    const result = await run(rt, node, { kind: "enrol" }, SIM_ADMIN_PASSWORD);
+    expect(result).toMatchObject({ role: "admin", firmware: "1.19.0" });
+    expect(trust.at(-1)).toMatchObject({ publicKey: node.publicKey, trusted: true, firmware: "1.19.0" });
+
+    // A fresh runtime (no session yet) logs in with a blank password and gets admin rights.
+    const again = factory.create({ kind: "simulated", seed: `rt-${process.pid}-${n}`, repeaters: 3 });
+    open.push(again);
+    expect((await again.connect(AbortSignal.timeout(5000))).publicKey).toBe(info.publicKey);
+    expect(
+      await again.execute(node.publicKey, { kind: "login", role: "admin" }, AbortSignal.timeout(10_000)),
+    ).toEqual({ role: "admin" });
+
+    // A full config read through the runtime, interpreted by the definition.
+    const ops = meshcore.planConfigRead({ firmware: "1.19.0" });
+    const results = [];
+    for (const [index, op] of ops.entries()) {
+      const started = Date.now();
+      try {
+        const data = await again.execute(node.publicKey, op, AbortSignal.timeout(10_000));
+        results.push({ index, ok: true, data, durationMs: Date.now() - started });
+      } catch (err) {
+        const e = err as OperationError;
+        results.push({ index, ok: false, error: e.message, code: e.code, durationMs: Date.now() - started });
+      }
+    }
+    const read = meshcore.parseConfigRead(ops, results);
+    expect(read.complete).toBe(true);
+    expect(read.values).toMatchObject({ name: "Hilltop", "radio.freq": 910.525, repeat: true });
+  });
+
+  it("sends CLI commands back to back without the repeater dropping them as replays", async () => {
+    const { rt, nodes } = await radio();
+    await run(rt, nodes[1]!, { kind: "enrol" }, SIM_ADMIN_PASSWORD);
+    const replies = [];
+    for (const c of ["get name", "set name Tower 2", "get name"])
+      replies.push(await run(rt, nodes[1]!, { kind: "cli", command: c }));
+    expect(replies).toEqual(["> Water Tower", "OK", "> Tower 2"]);
+    await expect(run(rt, nodes[1]!, { kind: "cli", command: "frobnicate" })).rejects.toMatchObject({
+      code: "unsupported",
+    });
+  });
+
+  it("refuses a wrong password and firmware older than v1.9.1", async () => {
+    const { rt, nodes } = await radio();
+    await expect(run(rt, nodes[0]!, { kind: "enrol" }, "wrong")).rejects.toMatchObject({ code: "timeout" });
+    await expect(run(rt, nodes[0]!, { kind: "enrol" })).rejects.toMatchObject({ code: "auth" });
+    const old = run(rt, nodes[2]!, { kind: "enrol" }, SIM_ADMIN_PASSWORD);
+    await expect(old).rejects.toMatchObject({ code: "unsupported", message: /v1\.8\.2 is too old/ });
+  });
+
+  it("reads status and telemetry", async () => {
+    const { rt, nodes } = await radio();
+    await run(rt, nodes[0]!, { kind: "login", role: "guest" });
+    const ops = meshcore.planTelemetryCollect().filter((o) => o.kind !== "login");
+    const status = await run(rt, nodes[0]!, ops[0]!);
+    const telemetry = (await run(rt, nodes[0]!, ops[1]!)) as { lpp: { type: string }[] };
+    expect(status).toMatchObject({ noiseFloor: expect.any(Number), uptimeS: expect.any(Number) });
+    expect(telemetry.lpp.map((s) => s.type)).toEqual(["voltage", "temperature"]);
+  });
+
+  it("fails cleanly when the target is not a repeater it can reach", async () => {
+    const { rt } = await radio(1);
+    const stranger = "ab".repeat(32);
+    await expect(
+      rt.execute(stranger, { kind: "login", role: "admin" }, AbortSignal.timeout(10_000)),
+    ).rejects.toMatchObject({ code: "timeout" });
+  });
+});

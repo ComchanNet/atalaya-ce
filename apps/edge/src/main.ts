@@ -1,4 +1,6 @@
 import { access, constants, mkdir } from "node:fs/promises";
+import { join } from "node:path";
+import { configureSimulator } from "@atalaya/driver-meshcore/edge";
 import { encode, PROTOCOL_VERSION, type Message, type ServerToEdgeType } from "@atalaya/protocol";
 import { loadConfig } from "./config";
 import { ServerConnection } from "./connection";
@@ -28,6 +30,8 @@ async function main() {
   await mkdir(config.ATALAYA_DATA_DIR, { recursive: true });
   await access(config.ATALAYA_DATA_DIR, constants.W_OK);
   const outbox = new Outbox(config.ATALAYA_DATA_DIR);
+  // Simulated repeaters keep their access lists here, as real ones keep them in flash.
+  configureSimulator({ stateDir: join(config.ATALAYA_DATA_DIR, "simulator") });
 
   // Set below; radios may report (from the saved set) before the server link exists.
   const link: { connection?: ServerConnection } = {};
@@ -60,6 +64,9 @@ async function main() {
         // Tests run alongside other messages; they can take up to 20 s.
         void radios.test(msg.payload).then((r) => send("radio.test.result", r, { durable: true }));
         return;
+      case "credential.set":
+        // Never log this message: it carries a repeater admin password.
+        return radios.setCredential(msg.payload.commandId, msg.payload.secret);
       case "cmd.request":
         return radios.command(msg.payload);
       case "cmd.cancel":

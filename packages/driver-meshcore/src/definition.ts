@@ -1,0 +1,257 @@
+// MeshCore, server half: plans repeater operations and interprets the results. Pure.
+import {
+  checkVersion,
+  REDACTED,
+  type ConfigChange,
+  type ConfigFieldDescriptor,
+  type ConfigReadResult,
+  type ConfigValue,
+  type ConfigValues,
+  type FieldReadState,
+  type NormalizedTelemetry,
+  type PlanContext,
+  type TechnologyDefinition,
+} from "@atalaya/driver-core";
+import type { Operation, OperationResult } from "@atalaya/protocol";
+import {
+  classifyReply,
+  cliName,
+  COMPANION_FIRMWARE,
+  FIELD_BY_KEY,
+  FIELDS,
+  REPEATER_FIRMWARE,
+  stripReplyPrefix,
+  type FieldSpec,
+} from "./cli-table";
+
+type CliOp = Extract<Operation, { kind: "cli" }>;
+
+const describe = (f: FieldSpec): ConfigFieldDescriptor => {
+  const { names: _n, part: _p, parse: _parse, format: _format, ...d } = f;
+  return d;
+};
+
+/** Fields grouped by CLI name, so a shared command (`radio`) is read or written once. */
+function byCommand(fields: FieldSpec[], firmware?: string | null): Map<string, FieldSpec[]> {
+  const out = new Map<string, FieldSpec[]>();
+  for (const f of fields) {
+    const name = cliName(f, firmware);
+    if (!name) continue;
+    out.set(name, [...(out.get(name) ?? []), f]);
+  }
+  return out;
+}
+
+const login: Operation = { kind: "login", role: "admin" };
+
+function sameValue(a: ConfigValue | undefined, b: ConfigValue): boolean {
+  if (typeof a === "number" || typeof b === "number") return Math.abs(Number(a) - Number(b)) < 1e-6;
+  return a === b;
+}
+
+/** Version from a `ver` reply such as "v1.9.1-6cd8bde (Build: 03-Oct-2025)". */
+export function firmwareFromVer(reply: string): string | undefined {
+  const m = stripReplyPrefix(reply).match(/v?(\d+\.\d+(?:\.\d+)?)/);
+  return m ? m[1] : undefined;
+}
+
+function parseCommand(
+  fields: FieldSpec[],
+  reply: string,
+  values: ConfigValues,
+  states: Record<string, FieldReadState>,
+) {
+  const kind = classifyReply(reply);
+  const body = stripReplyPrefix(reply);
+  if (kind !== "ok") {
+    for (const f of fields)
+      states[f.key] = {
+        status: kind === "unsupported" ? "unsupported" : "error",
+        detail: body.slice(0, 200),
+      };
+    return;
+  }
+  const parts = fields.some((f) => f.part !== undefined) ? body.split(",") : [body];
+  for (const f of fields) {
+    const raw = parts[f.part ?? 0];
+    try {
+      if (raw === undefined) throw new Error("missing value");
+      values[f.key] = f.parse(raw);
+      states[f.key] = { status: "ok" };
+    } catch (err) {
+      states[f.key] = {
+        status: "error",
+        detail: `Unexpected reply: ${(err as Error).message}`.slice(0, 200),
+      };
+    }
+  }
+}
+
+const TELEMETRY_KEYS: Record<string, keyof Omit<NormalizedTelemetry, "extra">> = {
+  batteryMv: "batteryMv",
+  noiseFloor: "noiseFloor",
+  lastRssi: "lastRssi",
+  lastSnr: "lastSnr",
+  uptimeS: "uptimeS",
+  txAirtimeS: "txAirtimeS",
+  rxAirtimeS: "rxAirtimeS",
+  packetsRecv: "packetsRecv",
+  packetsSent: "packetsSent",
+  txQueueLen: "txQueueLen",
+  errEvents: "errEvents",
+};
+
+// CLI commands by risk. Anything not listed as read or dangerous is a write.
+const READ_COMMANDS =
+  /^(ver|board|clock|neighbors|neighbours|stats-core|stats-radio|stats-packets|get\s+\S+)$/i;
+const DANGEROUS_COMMANDS =
+  /^(reboot|erase|start\s+ota|password\b|setperm\b|set\s+(radio|freq|bw|sf|cr|repeat|tx|flood\.max)\b|clear\s+stats)/i;
+
+export const meshcore: TechnologyDefinition = {
+  id: "meshcore",
+  displayName: "MeshCore",
+  capabilities: { cli: true, remoteConfig: true, telemetry: true, neighbours: false, reboot: true },
+
+  checkFirmware(product, version) {
+    return product === "node"
+      ? checkVersion(version, { ...REPEATER_FIRMWARE, product: "repeater" })
+      : checkVersion(version, { ...COMPANION_FIRMWARE, product: "companion", allowUnknown: true });
+  },
+
+  configFields(ctx?: PlanContext) {
+    return FIELDS.filter((f) => cliName(f, ctx?.firmware)).map(describe);
+  },
+
+  planConfigRead(ctx = {}) {
+    const wanted = FIELDS.filter((f) => !f.writeOnly && (!ctx.fields || ctx.fields.includes(f.key)));
+    const ops: Operation[] = [login, { kind: "cli", command: "ver", expect: "value" }];
+    for (const name of byCommand(wanted, ctx.firmware).keys())
+      ops.push({ kind: "cli", command: `get ${name}`, expect: "value", optional: true });
+    return ops;
+  },
+
+  parseConfigRead(operations, results, ctx = {}) {
+    const values: ConfigValues = {};
+    const fields: Record<string, FieldReadState> = {};
+    let firmware: string | undefined;
+    const resultAt = new Map(results.map((r) => [r.index, r]));
+    // Which fields each `get` addressed. The read may have been planned for other firmware than
+    // the repeater reports, so match on the names the plan used.
+    const readable = FIELDS.filter((f) => !f.writeOnly);
+    const commands = new Map<string, FieldSpec[]>();
+    for (const f of readable)
+      for (const n of f.names)
+        commands.set(n.name, [...(commands.get(n.name) ?? []).filter((x) => x.key !== f.key), f]);
+
+    operations.forEach((op, index) => {
+      if (op.kind !== "cli") return;
+      const r = resultAt.get(index);
+      if (op.command === "ver") {
+        if (r?.ok && typeof r.data === "string") firmware = firmwareFromVer(r.data);
+        return;
+      }
+      const name = op.command.match(/^get\s+(\S+)$/)?.[1];
+      const specs = name ? commands.get(name) : undefined;
+      if (!specs) return;
+      if (!r) {
+        for (const f of specs) fields[f.key] = { status: "not_read" };
+      } else if (!r.ok) {
+        const status = r.code === "timeout" ? "timeout" : r.code === "unsupported" ? "unsupported" : "error";
+        for (const f of specs)
+          fields[f.key] = { status, ...(r.error ? { detail: r.error.slice(0, 200) } : {}) };
+      } else {
+        parseCommand(specs, typeof r.data === "string" ? r.data : String(r.data ?? ""), values, fields);
+      }
+    });
+    void ctx;
+    const complete = readable.every(
+      (f) => fields[f.key]?.status === "ok" || fields[f.key]?.status === "unsupported",
+    );
+    return { values, fields, ...(firmware ? { firmware } : {}), complete } satisfies ConfigReadResult;
+  },
+
+  diffConfig(current, desired) {
+    const changes: ConfigChange[] = [];
+    for (const [key, to] of Object.entries(desired)) {
+      const f = FIELD_BY_KEY.get(key);
+      if (!f) continue;
+      if (!f.writeOnly && sameValue(current[key], to)) continue;
+      changes.push({ key, from: f.writeOnly ? undefined : current[key], to });
+    }
+    return changes;
+  },
+
+  planConfigApply(changes, current, ctx = {}) {
+    const ops: Operation[] = [login];
+    const touched = changes.map((c) => FIELD_BY_KEY.get(c.key)).filter((f): f is FieldSpec => !!f);
+    for (const [name, specs] of byCommand(touched, ctx.firmware)) {
+      if (specs.some((f) => f.part !== undefined)) {
+        // A shared command needs all its parts: changed ones from `changes`, the rest from `current`.
+        const all = FIELDS.filter((f) => cliName(f, ctx.firmware) === name).sort(
+          (a, b) => (a.part ?? 0) - (b.part ?? 0),
+        );
+        const parts = all.map((f) => {
+          const v = changes.find((c) => c.key === f.key)?.to ?? current[f.key];
+          if (v === undefined)
+            throw new Error(`Cannot set ${name}: ${f.label} is unknown. Read the settings first.`);
+          return f.format(v);
+        });
+        ops.push({ kind: "cli", command: `set ${name} ${parts.join(",")}`, expect: "ok" });
+      } else {
+        for (const f of specs) {
+          const change = changes.find((c) => c.key === f.key)!;
+          ops.push({ kind: "cli", command: `set ${name} ${f.format(change.to)}`, expect: "ok" });
+        }
+      }
+    }
+    return ops;
+  },
+
+  planVerify(changes, ctx = {}) {
+    const fields = changes.map((c) => c.key);
+    return meshcore
+      .planConfigRead({ ...ctx, fields })
+      .filter((op) => !(op.kind === "cli" && op.command === "ver"));
+  },
+
+  planEnrol() {
+    return [{ kind: "enrol" }];
+  },
+
+  planTelemetryCollect() {
+    return [login, { kind: "status" }, { kind: "telemetry" }];
+  },
+
+  normalizeTelemetry(operations, results: OperationResult[]) {
+    const out: NormalizedTelemetry = { extra: {} };
+    for (const r of results) {
+      const op = operations[r.index];
+      if (!r.ok || !op || !r.data || typeof r.data !== "object") continue;
+      if (op.kind === "status") {
+        for (const [k, v] of Object.entries(r.data as Record<string, unknown>)) {
+          const key = TELEMETRY_KEYS[k];
+          if (key && typeof v === "number") out[key] = v;
+          else out.extra[k] = v;
+        }
+      } else if (op.kind === "telemetry") {
+        out.extra.lpp = (r.data as { lpp?: unknown }).lpp ?? r.data;
+      }
+    }
+    return out;
+  },
+
+  redact(op) {
+    if (op.kind !== "cli") return op;
+    const redacted = op.command
+      .replace(/^(\s*password\s+).+$/i, `$1${REDACTED}`)
+      .replace(/^(\s*set\s+guest\.password\s+).+$/i, `$1${REDACTED}`);
+    return redacted === op.command ? op : ({ ...op, command: redacted } satisfies CliOp);
+  },
+
+  classifyCli(command) {
+    const c = command.trim();
+    if (DANGEROUS_COMMANDS.test(c)) return "dangerous";
+    if (READ_COMMANDS.test(c)) return "read";
+    return "write";
+  },
+};

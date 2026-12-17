@@ -10,6 +10,7 @@ import { auth } from "./src/server/auth/auth";
 import { bootstrapAdmin } from "./src/server/auth/bootstrap";
 import { db } from "./src/server/db";
 import { createGateway, type Gateway } from "./src/server/gateway/gateway";
+import { sealKeyFrom } from "./src/server/secrets";
 import { checkHealth } from "./src/server/health";
 import { logger } from "./src/server/logger";
 import { redis } from "./src/server/redis";
@@ -45,7 +46,13 @@ async function main() {
   // The edge gateway runs wherever web traffic is served.
   let gateway: Gateway | undefined;
   if (e.ATALAYA_ROLE !== "worker") {
-    gateway = createGateway({ db: db(), redis: redis(), subscriber: redis().duplicate(), logger: log });
+    gateway = createGateway({
+      db: db(),
+      redis: redis(),
+      subscriber: redis().duplicate(),
+      logger: log,
+      sealKey: sealKeyFrom(e.BETTER_AUTH_SECRET),
+    });
     log.info({ instanceId: gateway.instanceId }, "edge gateway enabled");
     if (e.ATALAYA_DEV_RADIOS) log.warn("ATALAYA_DEV_RADIOS is on: users can add simulated radios");
   }

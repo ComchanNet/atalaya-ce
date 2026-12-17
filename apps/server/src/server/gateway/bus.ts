@@ -20,7 +20,8 @@ export const channels = {
 };
 
 export type InstanceMessage =
-  | { type: "command"; commandId: string }
+  /** `sealed`: the admin password for an enrol command, sealed for this command (see secrets.ts). */
+  | { type: "command"; commandId: string; sealed?: string }
   | { type: "radio.test"; radioId: string }
   | { type: "radio.sync"; edgeId: string };
 
@@ -32,7 +33,7 @@ export type ControlMessage = {
   keep?: string;
 };
 
-export type UserEvent = { kind: "edge" | "radio" | "command"; id: string; edgeId?: string };
+export type UserEvent = { kind: "edge" | "radio" | "command" | "repeater"; id: string; edgeId?: string };
 
 export function ownerInstance(ownerValue: string | null): string | null {
   return ownerValue ? (ownerValue.split(":")[0] ?? null) : null;

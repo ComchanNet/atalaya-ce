@@ -1,0 +1,106 @@
+// The edge half of a technology driver: talks to a radio. Runs only on the edge.
+import type {
+  DiscoveredNode,
+  Operation,
+  OperationErrorCode,
+  RadioInfo,
+  TransportConfig,
+} from "@atalaya/protocol";
+
+/** A radio test failed at a step the UI can explain. */
+export class ProbeError extends Error {
+  constructor(
+    readonly step: "open" | "self_info" | "unsupported",
+    message: string,
+  ) {
+    super(message);
+    this.name = "ProbeError";
+  }
+}
+
+/** An operation failed for a reason the server acts on (see OperationErrorCode). */
+export class OperationError extends Error {
+  constructor(
+    readonly code: OperationErrorCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = "OperationError";
+  }
+}
+
+/** Trust news the runtime learns while working, reported to the server as `credential.status`. */
+export interface TrustEvent {
+  publicKey: string;
+  trusted: boolean;
+  firmware?: string;
+  reason?: string;
+}
+
+export interface RuntimeEvents {
+  disconnected: (error?: Error) => void;
+  advert: (node: DiscoveredNode) => void;
+  trust: (event: TrustEvent) => void;
+}
+
+export interface ExecuteOptions {
+  /** The admin password for an `enrol` operation. Used once; never stored. */
+  secret?: string;
+}
+
+/** One connected radio. */
+export interface RadioRuntime {
+  connect(signal?: AbortSignal): Promise<RadioInfo>;
+  disconnect(): Promise<void>;
+  discoverNodes(signal?: AbortSignal): Promise<DiscoveredNode[]>;
+  /** Runs one operation against `target` (a node's public key) or the radio itself. */
+  execute(
+    target: string | undefined,
+    op: Operation,
+    signal: AbortSignal,
+    opts?: ExecuteOptions,
+  ): Promise<unknown>;
+  on<E extends keyof RuntimeEvents>(event: E, listener: RuntimeEvents[E]): void;
+}
+
+export interface RuntimeFactory {
+  /** Opens a temporary link, reads the radio's identity, and closes the link. */
+  probe(transport: TransportConfig, signal: AbortSignal): Promise<RadioInfo>;
+  create(transport: TransportConfig): RadioRuntime;
+}
+
+/** Abortable sleep. */
+export function delay(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(signal.reason);
+    const t = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(t);
+      reject(signal!.reason);
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+/** Resolves with `promise`, or rejects when `signal` aborts first. */
+export function abortable<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (v) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(v);
+      },
+      (e) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(e);
+      },
+    );
+  });
+}

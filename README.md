@@ -29,14 +29,32 @@ ATALAYA_EDGE_KEY=atl_edge_... docker compose -f docker/compose.yaml --profile ed
 ```
 
 Once the edge is online, add radios on its page. The edge tests each radio and shows what answered;
-confirm it to keep it connected. The compose stack enables simulated radios (`ATALAYA_DEV_RADIOS`), so
-you can try this without hardware. USB and TCP MeshCore radios arrive in milestone 2.
+confirm it to keep it connected. One edge can run several radios.
+
+- **USB**: a MeshCore companion radio with USB serial firmware (v1.11.0 or later). Pass the device into
+  the container and add the `dialout` group (see the commented `devices:` lines in
+  `docker/compose.yaml`). Prefer the stable `/dev/serial/by-id/...` path.
+- **TCP**: a companion radio with Wi-Fi firmware, by host and port (MeshCore's default is 5000).
+- **Simulated**: the compose stack enables simulated radios (`ATALAYA_DEV_RADIOS`), so you can try
+  everything without hardware. Their repeaters' admin password is `password`; the third one runs
+  firmware that is too old, on purpose.
+
+### Add a repeater
+
+Under **Equipment**, press **+**, pick the radio and a repeater it has heard (or paste the repeater's
+public key), and enter the repeater's admin password. Repeater firmware v1.9.1 or later is needed.
+The edge logs in once with the password and adds the radio to the repeater's access list as an
+admin; from then on the radio logs in with a blank password. Atalaya then reads every setting into a
+snapshot. If the repeater is reset and forgets the radio, the repeater shows **Needs login** and asks
+for the password again.
 
 To try two server replicas, add `--profile replicas` (the second one listens on port 3001) and set
 `ATALAYA_EDGE_SERVER=server-2` to connect the edge through it.
 
 The edge's `/data` volume holds only its outbox and the list of confirmed radios. Repeater admin
-passwords are never stored on the edge or the server.
+passwords are never stored on the edge or the server: the server relays one sealed for its command
+(AES-256-GCM, keyed from `BETTER_AUTH_SECRET`), and the edge keeps it in memory for at most two
+minutes. If the edge is offline, adding fails instead of queueing the password.
 
 ## Develop
 
@@ -59,8 +77,11 @@ pnpm dev                            # http://localhost:3000
 
 ```
 apps/server      Next.js app, custom server (server.ts), edge gateway, auth, user manager
-apps/edge        Edge client: server link, radio manager, simulated radio, outbox
+apps/edge        Edge client: server link, radio manager, outbox
 packages/protocol  Edge ↔ server WebSocket messages (zod schemas, codec)
+packages/driver-core      Technology driver interfaces: definitions (server) and runtimes (edge)
+packages/driver-meshcore  MeshCore: CLI table per firmware version, planning and parsing (server);
+                          USB, TCP and simulated radio runtimes (edge, from ./edge)
 packages/db      Drizzle schema, migrations (TimescaleDB), audit log helper
 packages/mailer  Postal and log mailers, email templates
 docker/          Compose stack for local use

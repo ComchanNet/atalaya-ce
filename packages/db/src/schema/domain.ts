@@ -175,7 +175,10 @@ export const repeaters = pgTable(
     telemetryEnabled: boolean().notNull().default(true),
     telemetryIntervalMin: integer().notNull().default(60),
     currentSnapshotId: uuid().references((): AnyPgColumn => configSnapshots.id, { onDelete: "set null" }),
+    // pending | untrusted | unsupported | reading | ready | partial | read_failed
     status: text().notNull().default("pending"),
+    /** Why the repeater is in its status, in words for the owner (e.g. the enrolment error). */
+    statusDetail: text(),
     lastSeenAt: tstz(),
     createdAt: createdAt(),
   },

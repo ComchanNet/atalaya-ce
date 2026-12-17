@@ -70,6 +70,15 @@ export const payloads = {
   }),
   "node.discovered": z.object({ radioId: uuid, nodes: z.array(discoveredNodeSchema).max(500) }),
   "node.advert": z.object({ radioId: uuid, node: discoveredNodeSchema }),
+  /** Whether a repeater trusts this radio as an admin, after enrolment or when a login shows it changed. */
+  "credential.status": z.object({
+    radioId: uuid,
+    publicKey: pubKey,
+    trusted: z.boolean(),
+    /** Repeater firmware, when the edge read it. */
+    firmware: z.string().max(64).optional(),
+    reason: z.string().max(500).optional(),
+  }),
   // server -> edge
   welcome: z.object({
     edgeId: uuid,
@@ -93,6 +102,11 @@ export const payloads = {
     timeoutMs: z.number().int().min(1000).max(600_000),
   }),
   "cmd.cancel": z.object({ commandId: uuid }),
+  /**
+   * A repeater admin password for one enrol command. Sent just before its `cmd.request`, held in
+   * memory only, used once and then dropped. Never logged, stored or replayed.
+   */
+  "credential.set": z.object({ commandId: uuid, secret: z.string().min(1).max(64) }),
   "edge.revoke": z.object({ reason: z.enum(["revoked", "rotated"]) }),
   // both
   ping: z.object({}),
@@ -113,6 +127,7 @@ export const EDGE_TO_SERVER = [
   "cmd.result",
   "node.discovered",
   "node.advert",
+  "credential.status",
   "ping",
   "pong",
 ] as const satisfies readonly MessageType[];
@@ -123,6 +138,7 @@ export const SERVER_TO_EDGE = [
   "radio.sync",
   "cmd.request",
   "cmd.cancel",
+  "credential.set",
   "edge.revoke",
   "ping",
   "pong",

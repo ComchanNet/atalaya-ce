@@ -1,4 +1,4 @@
-import { commands, discoveredNodes, edges, radios } from "@atalaya/db";
+import { commands, discoveredNodes, edges, radios, repeaters } from "@atalaya/db";
 import type { RadioInfo, SerialPortInfo, TransportConfig } from "@atalaya/protocol";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import type { Metadata } from "next";
@@ -9,6 +9,7 @@ import { PageHeader } from "@/components/page-header";
 import { CommandStatusBadge, EdgeStatusBadge, LinkBadge, RadioStatusBadge } from "@/components/status-badges";
 import { Alert } from "@/components/ui/alert";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
 import { env } from "@/env";
@@ -133,7 +134,7 @@ export default async function EdgePage({ params }: { params: Promise<{ id: strin
     .where(eq(radios.edgeId, edge.id))
     .orderBy(asc(radios.createdAt));
   const radioIds = radioRows.map((r) => r.id);
-  const [nodes, recent, online] = await Promise.all([
+  const [nodes, recent, online, managedRows] = await Promise.all([
     radioIds.length
       ? db()
           .select()
@@ -148,7 +149,14 @@ export default async function EdgePage({ params }: { params: Promise<{ id: strin
       .orderBy(desc(commands.queuedAt))
       .limit(15),
     edgesOnline(redis(), [edge.id]),
+    radioIds.length
+      ? db()
+          .select({ id: repeaters.id, radioId: repeaters.radioId, publicKey: repeaters.publicKey })
+          .from(repeaters)
+          .where(and(eq(repeaters.ownerId, user.id), inArray(repeaters.radioId, radioIds)))
+      : Promise.resolve([]),
   ]);
+  const managed = new Map(managedRows.map((m) => [`${m.radioId}:${m.publicKey}`, m.id]));
   const isOnline = online.has(edge.id);
   const ports = (edge.inventory ?? []) as SerialPortInfo[];
   const radioName = new Map(radioRows.map((r) => [r.id, r.name]));
@@ -348,6 +356,13 @@ export default async function EdgePage({ params }: { params: Promise<{ id: strin
                               )}
                             </TD>
                             <TD className="text-right">
+                              {managed.has(`${r.id}:${n.publicKey}`) ? (
+                                <Button asChild variant="ghost" size="sm" className="mr-1">
+                                  <Link href={`/repeaters/${managed.get(`${r.id}:${n.publicKey}`)!}`}>
+                                    Open →
+                                  </Link>
+                                </Button>
+                              ) : null}
                               {n.nodeType === "repeater" ? (
                                 <ActionButton
                                   action={checkNodeStatusAction}

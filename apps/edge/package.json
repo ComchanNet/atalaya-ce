@@ -12,6 +12,8 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@atalaya/driver-core": "workspace:*",
+    "@atalaya/driver-meshcore": "workspace:*",
     "@atalaya/protocol": "workspace:*",
     "@liamcottle/meshcore.js": "^1.15.1",
     "pino": "^10.4.0",

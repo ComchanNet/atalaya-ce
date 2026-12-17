@@ -1,0 +1,11 @@
+// MeshCore driver, server half (pure). The edge half is `@atalaya/driver-meshcore/edge`.
+export { meshcore, firmwareFromVer } from "./definition";
+export {
+  ACL_ADMIN,
+  classifyReply,
+  cliName,
+  COMPANION_FIRMWARE,
+  FIELDS,
+  REPEATER_FIRMWARE,
+  stripReplyPrefix,
+} from "./cli-table";

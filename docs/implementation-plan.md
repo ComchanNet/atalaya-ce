@@ -355,6 +355,7 @@ Rules:
 3. Later logins use a blank password. From repeater v1.9.1, a blank-password login from a radio in the access list gets that radio's saved rights, so an enrolled radio logs in as admin and Atalaya never needs the guest password. The edge must not log in with a non-empty guest password: through v1.18 that resets the radio's role to guest. The admin password is never sent again.
 4. The edge reports `credential.status`. If the repeater forgets the radio (factory reset, full access list, firmware change), it is marked untrusted and the UI asks the owner to enrol it again.
 5. The CLI `password` command is relayed like `credential.set` and redacted before anything is stored or logged.
+6. Implementation notes (milestone 2): between replicas the password crosses Redis sealed with AES-256-GCM, under a key derived from `BETTER_AUTH_SECRET` and bound to the command id. The gateway sends `credential.set` just before `cmd.request`, only to edges on protocol v2 or later; the edge keeps it for at most two minutes and passes it only to the `enrol` operation. A stored command whose operations were redacted is never replayed. The enrol check refuses repeater firmware older than v1.9.1.
 
 ### 9.3 Editing configuration (minimal commands)
 1. The config form is generated from `configFields` and pre-filled from the current snapshot. Dirty-field tracking is client-side.
@@ -515,7 +516,7 @@ When the server runs with `ATALAYA_DEV_RADIOS=true`, the Add radio form also off
 | Decision | Choice | Where it shows |
 |---|---|---|
 | Repeater passwords | The admin password is stored by neither the server nor the edge. It is used once to enrol the companion radio in the repeater's access list. Later logins use a blank password, which an enrolled radio turns into admin rights on repeater v1.9.1 and later (checked in the firmware source; on hardware a guest-password login also kept admin, which holds only from v1.19) | §7 notes, §5 `credential.set`, §9.2a, §12 |
-| Supported firmware | Repeater v1.9.1+; companion v1.11.0+, latest recommended. Config settings come from a per-version table; a setting a version lacks shows as unsupported. Full tests on v1.17.1, v1.18.0, v1.19.0; basic checks on v1.9.1 and v1.12.0 | §4.1, §13 contract tests, milestone 2 |
+| Supported firmware | Repeater v1.9.1+; companion v1.11.0+, latest recommended. Config settings come from a per-version table; a setting a version lacks shows as unsupported. Full tests on v1.17.1, v1.18.0, v1.19.0; basic checks on v1.9.1 and v1.12.0. The table's setting names, especially those renamed from v1.18, and `setperm` still need checking on real repeaters | §4.1, §13 contract tests, milestone 2 |
 | Moving repeaters between radios | Not supported. A repeater stays on the radio it was added with; to change, remove it and add it again | §7 notes, §9.1a |
 | Who manages radios | Only the edge's owner | §8, §9.1a |
 | Sign-in | Embedded sign-in page, no sign-up. Bootstrap admin created at first start; site admins create accounts in a user manager. Pluggable strategies so OAuth/OIDC can be added later | §8.1, §10, milestone 0 |

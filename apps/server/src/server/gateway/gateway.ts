@@ -3,11 +3,13 @@
 import { randomUUID } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
-import { commands, discoveredNodes, edges, radios, type Database } from "@atalaya/db";
+import { commands, discoveredNodes, edges, radios, repeaters, type Database } from "@atalaya/db";
+import { REDACTED } from "@atalaya/driver-core";
 import type { ProtocolError } from "@atalaya/protocol";
 import {
   CloseCode,
   decodeFromEdge,
+  ENROL_PROTOCOL_VERSION,
   encode,
   HEARTBEAT_INTERVAL_MS,
   MAX_FRAME_BYTES,
@@ -34,6 +36,9 @@ import {
   type InstanceMessage,
   type UserEvent,
 } from "./bus";
+import { unseal, type SealKey } from "../secrets";
+import type { SealedCommand } from "../services/edges";
+import { onRepeaterCommandFinished, onTrustReport } from "../services/repeaters";
 import { edgeKeyMatches, parseEdgeKey } from "./keys";
 
 export const RADIO_TEST_DEADLINE_MS = 30_000;
@@ -48,6 +53,8 @@ export interface GatewayDeps {
   subscriber: Redis;
   logger: Logger;
   instanceId?: string;
+  /** Opens repeater passwords sealed by the web code (see secrets.ts). */
+  sealKey?: SealKey;
 }
 
 interface Connection {
@@ -58,6 +65,7 @@ interface Connection {
   ip: string;
   alive: boolean;
   ready: boolean;
+  protocolVersion: number;
 }
 
 export interface Gateway {
@@ -136,7 +144,16 @@ export function createGateway(deps: GatewayDeps): Gateway {
   // ---- connection lifecycle -------------------------------------------------------------
 
   async function attach(ws: WebSocket, edgeId: string, ownerId: string, ip: string) {
-    const c: Connection = { ws, edgeId, ownerId, connId: randomUUID(), ip, alive: true, ready: false };
+    const c: Connection = {
+      ws,
+      edgeId,
+      ownerId,
+      connId: randomUUID(),
+      ip,
+      alive: true,
+      ready: false,
+      protocolVersion: 0,
+    };
     // Listeners first, so no frame is missed while presence is being recorded.
     const helloTimer = setTimeout(() => {
       if (!c.ready) ws.close(CloseCode.ProtocolError, "hello expected");
@@ -251,6 +268,8 @@ export function createGateway(deps: GatewayDeps): Gateway {
         return upsertNodes(c, msg.payload.radioId, msg.payload.nodes);
       case "node.advert":
         return upsertNodes(c, msg.payload.radioId, [msg.payload.node]);
+      case "credential.status":
+        return onTrustReport(db, redis, c.edgeId, msg.payload);
     }
   }
 
@@ -273,6 +292,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
       })
       .where(eq(edges.id, c.edgeId));
     c.ready = true;
+    c.protocolVersion = hello.protocolVersion;
     send(c, "welcome", {
       edgeId: c.edgeId,
       heartbeatMs: HEARTBEAT_INTERVAL_MS,
@@ -377,7 +397,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
 
   async function onCommandResult(c: Connection, r: Payload<"cmd.result">) {
     // Results are accepted only for commands issued to this edge.
-    await db
+    const updated = await db
       .update(commands)
       .set({
         status: r.status,
@@ -391,8 +411,10 @@ export function createGateway(deps: GatewayDeps): Gateway {
           eq(commands.edgeId, c.edgeId),
           inArray(commands.status, ["queued", "sent", "acked"]),
         ),
-      );
+      )
+      .returning({ id: commands.id });
     void notify(c, { kind: "command", id: r.commandId, edgeId: c.edgeId });
+    if (updated.length) await onRepeaterCommandFinished(db, redis, r.commandId);
   }
 
   async function upsertNodes(c: Connection, radioId: string, nodes: DiscoveredNode[]) {
@@ -425,6 +447,13 @@ export function createGateway(deps: GatewayDeps): Gateway {
           updatedAt: sql`excluded.updated_at`,
         },
       });
+    // An advert is the repeater's own word that it is alive.
+    for (const n of nodes.filter((x) => x.lastAdvertAt)) {
+      await db
+        .update(repeaters)
+        .set({ lastSeenAt: sql`greatest(${repeaters.lastSeenAt}, ${new Date(n.lastAdvertAt!)})` })
+        .where(and(eq(repeaters.radioId, radioId), eq(repeaters.publicKey, n.publicKey)));
+    }
     void notify(c, { kind: "radio", id: radioId, edgeId: c.edgeId });
   }
 
@@ -453,7 +482,16 @@ export function createGateway(deps: GatewayDeps): Gateway {
     send(c, "radio.sync", { version: edge?.version ?? 0, radios: set });
   }
 
-  async function sendCommand(c: Connection, commandId: string) {
+  async function failCommand(c: Connection, commandId: string, error: string) {
+    await db
+      .update(commands)
+      .set({ status: "failed", completedAt: new Date(), error })
+      .where(and(eq(commands.id, commandId), inArray(commands.status, ["queued", "sent", "acked"])));
+    void notify(c, { kind: "command", id: commandId, edgeId: c.edgeId });
+    await onRepeaterCommandFinished(db, redis, commandId);
+  }
+
+  async function sendCommand(c: Connection, commandId: string, sealed?: SealedCommand) {
     const [cmd] = await db
       .select()
       .from(commands)
@@ -466,11 +504,27 @@ export function createGateway(deps: GatewayDeps): Gateway {
       )
       .limit(1);
     if (!cmd || !cmd.radioId) return;
+    const operations = sealed?.operations ?? (cmd.operations as Operation[]);
+    // A stored command with a redacted secret can only run with its sealed original.
+    if (!sealed?.operations && JSON.stringify(operations).includes(REDACTED))
+      return failCommand(c, cmd.id, "This command carried a secret and cannot be re-sent. Run it again.");
+    if (cmd.kind === "enrol" && !sealed?.secret && cmd.status === "queued")
+      return failCommand(c, cmd.id, "The admin password did not reach the edge. Enter it again.");
+    if (sealed?.secret) {
+      if (c.protocolVersion < ENROL_PROTOCOL_VERSION)
+        return failCommand(
+          c,
+          cmd.id,
+          "This edge runs an older release that cannot enrol repeaters. Update it.",
+        );
+      // Just before the command, in memory on both ends; never stored or logged.
+      send(c, "credential.set", { commandId: cmd.id, secret: sealed.secret });
+    }
     send(c, "cmd.request", {
       commandId: cmd.id,
       radioId: cmd.radioId,
       ...(cmd.targetPublicKey ? { target: { publicKey: cmd.targetPublicKey } } : {}),
-      operations: cmd.operations as Operation[],
+      operations,
       priority: cmd.priority,
       timeoutMs: cmd.timeoutMs,
     });
@@ -543,7 +597,12 @@ export function createGateway(deps: GatewayDeps): Gateway {
           .from(commands)
           .where(eq(commands.id, msg.commandId));
         const c = cmd && conns.get(cmd.edgeId);
-        if (c?.ready) await sendCommand(c, msg.commandId);
+        let sealed: SealedCommand | undefined;
+        if (msg.sealed) {
+          if (!deps.sealKey) throw new Error("a sealed command arrived but this replica has no seal key");
+          sealed = JSON.parse(unseal(deps.sealKey, msg.sealed, msg.commandId)) as SealedCommand;
+        }
+        if (c?.ready) await sendCommand(c, msg.commandId, sealed);
       } else if (msg.type === "radio.test") {
         const [radio] = await db
           .select({ edgeId: radios.edgeId })
@@ -600,7 +659,12 @@ export function createGateway(deps: GatewayDeps): Gateway {
             sql`${commands.sentAt} + make_interval(secs => ${commands.timeoutMs} / 1000.0 + 10) < now()`,
           ),
         )
-        .returning({ id: commands.id, edgeId: commands.edgeId, requestedBy: commands.requestedBy });
+        .returning({
+          id: commands.id,
+          edgeId: commands.edgeId,
+          requestedBy: commands.requestedBy,
+          repeaterId: commands.repeaterId,
+        });
       const staleTests = await db
         .update(radios)
         .set({ status: "test_failed", lastTestError: "timeout: The edge did not answer the test in time" })
@@ -616,6 +680,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
       for (const t of timedOut) {
         if (t.requestedBy)
           await publishUserEvent(redis, t.requestedBy, { kind: "command", id: t.id, edgeId: t.edgeId });
+        if (t.repeaterId) await onRepeaterCommandFinished(db, redis, t.id);
       }
     })().catch((err: Error) => log.warn({ err: err.message }, "sweep failed"));
   }, SWEEP_INTERVAL_MS);

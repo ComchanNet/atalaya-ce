@@ -1,0 +1,171 @@
+import type { Operation, OperationResult } from "@atalaya/protocol";
+import { describe, expect, it } from "vitest";
+import { cliName, FIELDS, meshcore, REPEATER_FIRMWARE } from "../src";
+
+/** Answers a planned read the way a repeater would, from a table of `get` replies. */
+function answer(
+  ops: Operation[],
+  replies: Record<string, string | { error: string; code?: OperationResult["code"] }>,
+) {
+  return ops.map((op, index): OperationResult => {
+    if (op.kind === "login") return { index, ok: true, data: { role: "admin" }, durationMs: 900 };
+    if (op.kind !== "cli") return { index, ok: true, durationMs: 1 };
+    const r = replies[op.command];
+    if (r === undefined) return { index, ok: false, error: "No reply", code: "timeout", durationMs: 8000 };
+    if (typeof r === "string") return { index, ok: true, data: r, durationMs: 700 };
+    return { index, ok: false, error: r.error, code: r.code ?? "error", durationMs: 700 };
+  });
+}
+
+const FULL: Record<string, string> = {
+  ver: "v1.12.0-abc1234 (Build: 10-Nov-2025)",
+  "get name": "> Hilltop",
+  "get lat": "> 37.770000",
+  "get lon": "> -122.420000",
+  "get radio": "> 910.525,62.5,7,5",
+  "get tx": "> 22",
+  "get repeat": "> on",
+  "get advert.interval": "> 60",
+  "get flood.advert.interval": "> 12",
+  "get flood.max": "> 64",
+  "get af": "> 1.0",
+  "get rxdelay": "> 0.0",
+  "get txdelay": "> 0.5",
+  "get direct.txdelay": "> 0.3",
+  "get allow.read.only": "> off",
+};
+
+describe("MeshCore config read", () => {
+  it("plans a login, ver, and one get per command, never reading the guest password", () => {
+    const ops = meshcore.planConfigRead();
+    expect(ops[0]).toEqual({ kind: "login", role: "admin" });
+    expect(ops[1]).toMatchObject({ kind: "cli", command: "ver" });
+    const gets = ops.filter((o) => o.kind === "cli" && o.command.startsWith("get "));
+    expect(gets.filter((o) => o.kind === "cli" && o.command === "get radio")).toHaveLength(1);
+    expect(gets.some((o) => o.kind === "cli" && o.command.includes("password"))).toBe(false);
+    expect(gets.every((o) => o.kind === "cli" && o.optional)).toBe(true);
+  });
+
+  it("parses every field, splitting the shared radio command", () => {
+    const ops = meshcore.planConfigRead();
+    const read = meshcore.parseConfigRead(ops, answer(ops, FULL));
+    expect(read.complete).toBe(true);
+    expect(read.firmware).toBe("1.12.0");
+    expect(read.values).toMatchObject({
+      name: "Hilltop",
+      "radio.freq": 910.525,
+      "radio.bw": 62.5,
+      "radio.sf": 7,
+      "radio.cr": 5,
+      tx: 22,
+      repeat: true,
+      "allow.read.only": false,
+      lon: -122.42,
+    });
+    expect(read.values["guest.password"]).toBeUndefined();
+  });
+
+  it("keeps a partial read: unknown settings are unsupported, lost replies time out", () => {
+    const ops = meshcore.planConfigRead();
+    const replies = { ...FULL, "get flood.max": "??: flood.max", "get af": "> not-a-number" } as Record<
+      string,
+      string
+    >;
+    delete replies["get txdelay"];
+    const read = meshcore.parseConfigRead(ops, answer(ops, replies));
+    expect(read.complete).toBe(false);
+    expect(read.fields["flood.max"]?.status).toBe("unsupported");
+    expect(read.fields.af?.status).toBe("error");
+    expect(read.fields.txdelay?.status).toBe("timeout");
+    expect(read.values.name).toBe("Hilltop");
+  });
+
+  it("re-reads only the requested fields", () => {
+    const ops = meshcore.planConfigRead({ fields: ["tx", "radio.sf"] });
+    expect(ops.filter((o) => o.kind === "cli").map((o) => (o.kind === "cli" ? o.command : ""))).toEqual([
+      "ver",
+      "get radio",
+      "get tx",
+    ]);
+  });
+
+  it("has a CLI name for every field across the supported firmware range", () => {
+    for (const v of [REPEATER_FIRMWARE.min, "1.12.0", "1.18.0", REPEATER_FIRMWARE.knownMax, undefined])
+      for (const f of FIELDS) expect(cliName(f, v), `${f.key} @ ${v}`).toBeTruthy();
+  });
+});
+
+describe("MeshCore config changes", () => {
+  const current = {
+    name: "Hilltop",
+    "radio.freq": 910.525,
+    "radio.bw": 62.5,
+    "radio.sf": 7,
+    "radio.cr": 5,
+    tx: 22,
+    repeat: true,
+  };
+
+  it("diffs field by field and plans exactly one set per change", () => {
+    const changes = meshcore.diffConfig(current, { ...current, tx: 20, "radio.freq": 910.5250000001 });
+    expect(changes).toEqual([{ key: "tx", from: 22, to: 20 }]);
+    const ops = meshcore.planConfigApply(changes, current);
+    expect(ops).toEqual([
+      { kind: "login", role: "admin" },
+      { kind: "cli", command: "set tx 20", expect: "ok" },
+    ]);
+    expect(meshcore.planVerify(changes)).toEqual([
+      { kind: "login", role: "admin" },
+      { kind: "cli", command: "get tx", expect: "value", optional: true },
+    ]);
+  });
+
+  it("writes radio parameters together, keeping the unchanged ones", () => {
+    const changes = meshcore.diffConfig(current, { "radio.sf": 8 });
+    const ops = meshcore.planConfigApply(changes, current);
+    expect(ops[1]).toEqual({ kind: "cli", command: "set radio 910.525,62.5,8,5", expect: "ok" });
+  });
+
+  it("formats booleans as on/off", () => {
+    const ops = meshcore.planConfigApply(meshcore.diffConfig(current, { repeat: false }), current);
+    expect(ops[1]).toMatchObject({ command: "set repeat off" });
+  });
+});
+
+describe("MeshCore safety", () => {
+  it("redacts passwords before anything is stored", () => {
+    expect(meshcore.redact({ kind: "cli", command: "password hunter2" })).toEqual({
+      kind: "cli",
+      command: "password ••••••",
+    });
+    expect(meshcore.redact({ kind: "cli", command: "set guest.password secret" })).toMatchObject({
+      command: "set guest.password ••••••",
+    });
+    const plain: Operation = { kind: "cli", command: "get name" };
+    expect(meshcore.redact(plain)).toBe(plain);
+  });
+
+  it("classifies CLI commands", () => {
+    expect(meshcore.classifyCli("get radio")).toBe("read");
+    expect(meshcore.classifyCli("ver")).toBe("read");
+    expect(meshcore.classifyCli("set name Ridge")).toBe("write");
+    expect(meshcore.classifyCli("advert")).toBe("write");
+    expect(meshcore.classifyCli("set radio 869.5,250,11,5")).toBe("dangerous");
+    expect(meshcore.classifyCli("reboot")).toBe("dangerous");
+  });
+
+  it("refuses repeater firmware before v1.9.1 and allows an unknown companion version", () => {
+    expect(meshcore.checkFirmware("node", "1.8.2")).toMatchObject({ ok: false });
+    expect(meshcore.checkFirmware("node", "1.9.1")).toMatchObject({ ok: true });
+    expect(meshcore.checkFirmware("radio", "v1.10.0")).toMatchObject({ ok: false });
+    expect(meshcore.checkFirmware("radio", undefined)).toMatchObject({ ok: true });
+  });
+
+  it("marks radio parameters dangerous and the guest password write-only", () => {
+    const fields = meshcore.configFields();
+    expect(fields.filter((f) => f.key.startsWith("radio.")).every((f) => f.danger === "dangerous")).toBe(
+      true,
+    );
+    expect(fields.find((f) => f.key === "guest.password")?.writeOnly).toBe(true);
+  });
+});

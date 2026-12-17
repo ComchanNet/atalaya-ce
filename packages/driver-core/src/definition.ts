@@ -1,0 +1,120 @@
+// The server half of a technology driver. Pure: no I/O, safe to import anywhere. The server plans
+// operations with it and interprets their results; the edge only executes them.
+import type { Operation, OperationResult, TechnologyId } from "@atalaya/protocol";
+import type { FirmwareCheck } from "./version";
+
+/** What `redact` puts in place of a secret. A stored operation containing it must never be re-sent. */
+export const REDACTED = "••••••";
+
+export type ConfigValue = string | number | boolean;
+export type ConfigValues = Record<string, ConfigValue>;
+
+/** How risky a change is. `dangerous` changes can strand a node and need typed confirmation. */
+export type DangerLevel = "safe" | "caution" | "dangerous";
+
+/** One setting, as the generated config form shows it. */
+export interface ConfigFieldDescriptor {
+  /** Stable id, e.g. `radio.freq`. */
+  key: string;
+  group: string;
+  label: string;
+  type: "text" | "number" | "boolean" | "select";
+  unit?: string;
+  min?: number;
+  max?: number;
+  step?: number;
+  maxLength?: number;
+  options?: { value: string; label: string }[];
+  help?: string;
+  danger: DangerLevel;
+  /** The node applies the change only after a reboot. */
+  needsReboot?: boolean;
+  /** Never read back or stored, e.g. passwords. It can only be set. */
+  writeOnly?: boolean;
+}
+
+/** What became of one field during a read. */
+export type FieldStatus = "ok" | "unsupported" | "error" | "timeout" | "not_read";
+
+export interface FieldReadState {
+  status: FieldStatus;
+  /** The node's reply, when it was not a value (e.g. an error message). */
+  detail?: string;
+}
+
+export interface ConfigReadResult {
+  values: ConfigValues;
+  fields: Record<string, FieldReadState>;
+  /** Firmware version string as the node reported it. */
+  firmware?: string;
+  /** Every readable field has a value. */
+  complete: boolean;
+}
+
+export interface ConfigChange {
+  key: string;
+  from: ConfigValue | undefined;
+  to: ConfigValue;
+}
+
+/** Common telemetry metrics; anything else goes in `extra`. */
+export interface NormalizedTelemetry {
+  batteryMv?: number;
+  noiseFloor?: number;
+  lastRssi?: number;
+  lastSnr?: number;
+  uptimeS?: number;
+  txAirtimeS?: number;
+  rxAirtimeS?: number;
+  packetsRecv?: number;
+  packetsSent?: number;
+  txQueueLen?: number;
+  errEvents?: number;
+  extra: Record<string, unknown>;
+}
+
+export interface PlanContext {
+  /** The node's firmware version, when known. Picks the CLI mapping for that version. */
+  firmware?: string | null;
+}
+
+export interface TechnologyCapabilities {
+  cli: boolean;
+  remoteConfig: boolean;
+  telemetry: boolean;
+  neighbours: boolean;
+  reboot: boolean;
+}
+
+export interface TechnologyDefinition {
+  id: TechnologyId;
+  displayName: string;
+  capabilities: TechnologyCapabilities;
+
+  /** Firmware support, e.g. for repeaters and companion radios. */
+  checkFirmware(product: "node" | "radio", version: string | null | undefined): FirmwareCheck;
+
+  // Configuration model
+  configFields(ctx?: PlanContext): ConfigFieldDescriptor[];
+
+  // Planning (pure)
+  /** A full read, or only `fields` (e.g. to re-read the ones that failed). */
+  planConfigRead(ctx?: PlanContext & { fields?: string[] }): Operation[];
+  parseConfigRead(operations: Operation[], results: OperationResult[], ctx?: PlanContext): ConfigReadResult;
+  diffConfig(current: ConfigValues, desired: ConfigValues, ctx?: PlanContext): ConfigChange[];
+  /** Only the commands for changed fields. */
+  planConfigApply(changes: ConfigChange[], current: ConfigValues, ctx?: PlanContext): Operation[];
+  /** Re-reads only what changed. */
+  planVerify(changes: ConfigChange[], ctx?: PlanContext): Operation[];
+  /** Makes the node trust the radio; the password travels separately in `credential.set`. */
+  planEnrol(): Operation[];
+
+  // Telemetry
+  planTelemetryCollect(): Operation[];
+  normalizeTelemetry(operations: Operation[], results: OperationResult[]): NormalizedTelemetry;
+
+  // Safety
+  /** Hides secrets before an operation is stored, audited or logged. */
+  redact(op: Operation): Operation;
+  classifyCli(command: string): "read" | "write" | "dangerous";
+}

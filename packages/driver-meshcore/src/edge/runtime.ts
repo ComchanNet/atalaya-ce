@@ -1,0 +1,639 @@
+// MeshCore, edge half: one companion radio over USB, TCP or the simulator. Logs in to repeaters with
+// a blank password (the repeater answers with the rights it saved for this radio), sends CLI
+// commands and matches their replies, and enrols the radio as a trusted admin client.
+import {
+  abortable,
+  OperationError,
+  ProbeError,
+  type ExecuteOptions,
+  type RadioRuntime,
+  type RuntimeEvents,
+  type RuntimeFactory,
+} from "@atalaya/driver-core";
+import type { DiscoveredNode, Operation, RadioInfo, TransportConfig } from "@atalaya/protocol";
+import { CayenneLpp, type Connection, type Contact, type ContactMessage } from "@liamcottle/meshcore.js";
+import { EventEmitter } from "node:events";
+import { ACL_ADMIN, classifyReply } from "../cli-table";
+import { firmwareFromVer, meshcore } from "../definition";
+import {
+  Code,
+  fromHex,
+  hex,
+  parseDeviceInfo,
+  parseLogin,
+  parseSent,
+  TXT_CLI,
+  type DeviceInfo,
+  type LoginReply,
+} from "./frames";
+import { TRANSPORT_ERROR, TRANSPORT_OPEN } from "./transports";
+
+export interface MeshcoreOptions {
+  /** Creates the (unopened) connection for a transport. */
+  createConnection(transport: TransportConfig): Connection;
+  selfInfoTimeoutMs?: number;
+  /** How long a blank-password login is trusted before the next one. */
+  sessionTtlMs?: number;
+  /** Bounds for waiting on one reply over LoRa (the radio's own estimate sits in between). */
+  minReplyMs?: number;
+  maxReplyMs?: number;
+}
+
+const NODE_TYPES: Record<number, DiscoveredNode["type"]> = {
+  1: "companion",
+  2: "repeater",
+  3: "room",
+  4: "sensor",
+};
+const LPP_NAMES: Record<number, string> = {
+  2: "analog",
+  103: "temperature",
+  104: "humidity",
+  115: "pressure",
+  116: "voltage",
+  117: "current",
+  120: "percentage",
+  121: "altitude",
+  128: "power",
+};
+
+type Frame = Uint8Array;
+
+function toNode(c: Contact): DiscoveredNode {
+  const lat = c.advLat / 1e6;
+  const lon = c.advLon / 1e6;
+  return {
+    publicKey: hex(c.publicKey),
+    name: (c.advName || hex(c.publicKey).slice(0, 8)).slice(0, 64),
+    type: NODE_TYPES[c.type] ?? "unknown",
+    ...(c.lastAdvert ? { lastAdvertAt: c.lastAdvert * 1000 } : {}),
+    ...(lat || lon ? { lat, lon } : {}),
+  };
+}
+
+/** Rejects with `error()` after `ms`, or when `signal` aborts. Always clears its timer. */
+function within<T>(p: Promise<T>, ms: number, error: () => Error, signal?: AbortSignal): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const guard = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(error()), ms);
+  });
+  return abortable(Promise.race([p, guard]), signal).finally(() => clearTimeout(timer));
+}
+
+/**
+ * Waits for the first raw frame `match` accepts. Register it before sending the request. The
+ * waiter never rejects unhandled, so a request that fails early can simply `cancel()` it.
+ */
+function nextFrame<T>(
+  conn: Connection,
+  match: (f: Frame) => T | null | undefined,
+  ms: number,
+  signal?: AbortSignal,
+) {
+  let onRx: ((f: Frame | number[]) => void) | undefined;
+  const found = new Promise<T>((resolve) => {
+    onRx = (raw) => {
+      const v = match(raw instanceof Uint8Array ? raw : Uint8Array.from(raw));
+      if (v != null) resolve(v);
+    };
+    conn.on("rx", onRx);
+  });
+  const cancel = () => {
+    if (onRx) conn.off("rx", onRx);
+  };
+  const promise = within(found, ms, () => new OperationError("timeout", "no answer"), signal).finally(cancel);
+  promise.catch(() => undefined);
+  return { promise, cancel };
+}
+
+/** Opens the link and waits for the companion handshake. Returns what the radio said about itself. */
+async function open(conn: Connection, signal: AbortSignal | undefined): Promise<DeviceInfo | undefined> {
+  let deviceInfo: DeviceInfo | undefined;
+  let opened = false;
+  const listeners: [string, (...a: any[]) => void][] = []; // eslint-disable-line @typescript-eslint/no-explicit-any
+  const listen = <A extends unknown[]>(event: string, cb: (...a: A) => void) => {
+    conn.on(event, cb as never);
+    listeners.push([event, cb as never]);
+  };
+  try {
+    await abortable(
+      new Promise<void>((resolve, reject) => {
+        listen("rx", (raw: Frame | number[]) => {
+          const f = raw instanceof Uint8Array ? raw : Uint8Array.from(raw);
+          if (f[0] === Code.DeviceInfo) deviceInfo = parseDeviceInfo(f);
+        });
+        listen(TRANSPORT_OPEN, () => (opened = true));
+        listen(TRANSPORT_ERROR, (err: Error) =>
+          reject(new ProbeError(opened ? "self_info" : "open", err?.message ?? "The link failed")),
+        );
+        listen("disconnected", () =>
+          reject(new ProbeError(opened ? "self_info" : "open", "The link closed")),
+        );
+        listen("connected", () => resolve());
+        conn.connect().catch((err: Error) => reject(new ProbeError("open", err.message)));
+      }),
+      signal,
+    );
+  } catch (err) {
+    if (signal?.aborted && opened)
+      throw new ProbeError(
+        "self_info",
+        "The port opened but no MeshCore companion radio answered. Check that it runs companion firmware.",
+      );
+    throw err;
+  } finally {
+    for (const [e, cb] of listeners) conn.off(e, cb);
+  }
+  return deviceInfo;
+}
+
+class MeshcoreRadio implements RadioRuntime {
+  readonly #events = new EventEmitter();
+  readonly #contacts = new Map<string, Contact>();
+  /** When each repeater last accepted a blank-password admin login. */
+  readonly #sessions = new Map<string, number>();
+  /** Sender timestamps must increase per repeater, or it drops the command as a replay. */
+  readonly #lastTs = new Map<string, number>();
+  readonly #replies = new Map<string, (text: string) => void>();
+  #conn: Connection | undefined;
+  #selfKey = "";
+  #closing = false;
+  #draining: Promise<void> | undefined;
+  #drainAgain = false;
+  #refreshTimer: NodeJS.Timeout | undefined;
+
+  constructor(
+    private readonly transport: TransportConfig,
+    private readonly opts: Required<MeshcoreOptions>,
+  ) {}
+
+  on<E extends keyof RuntimeEvents>(event: E, listener: RuntimeEvents[E]): void {
+    this.#events.on(event, listener);
+  }
+
+  // ---- link ------------------------------------------------------------------------------
+
+  async connect(signal?: AbortSignal): Promise<RadioInfo> {
+    const conn = this.opts.createConnection(this.transport);
+    this.#conn = conn;
+    try {
+      const deviceInfo = await open(conn, signal);
+      const info = await this.#identify(conn, deviceInfo, signal);
+      this.#selfKey = info.publicKey;
+      this.#listen(conn);
+      await abortable(conn.setDeviceTime(Math.floor(Date.now() / 1000)), signal).catch(() => undefined);
+      void this.#drain();
+      return info;
+    } catch (err) {
+      this.#closing = true;
+      await Promise.resolve(conn.close()).catch(() => undefined);
+      throw err;
+    }
+  }
+
+  async #identify(
+    conn: Connection,
+    device: DeviceInfo | undefined,
+    signal?: AbortSignal,
+  ): Promise<RadioInfo> {
+    const self = await within(
+      conn.getSelfInfo(),
+      this.opts.selfInfoTimeoutMs,
+      () =>
+        new ProbeError(
+          "self_info",
+          "The radio did not report its identity. Is it a MeshCore companion radio?",
+        ),
+      signal,
+    );
+    const check = meshcore.checkFirmware("radio", device?.version);
+    if (!check.ok) throw new ProbeError("unsupported", check.message);
+    const battery = await within(
+      conn.getBatteryVoltage(),
+      3000,
+      () => new Error("no battery reading"),
+      signal,
+    ).catch(() => null);
+    return {
+      publicKey: hex(self.publicKey),
+      name: self.name.slice(0, 64),
+      ...(device?.version
+        ? { firmware: [device.version, device.buildDate].filter(Boolean).join(" ").slice(0, 64) }
+        : {}),
+      ...(device?.manufacturer ? { model: device.manufacturer.slice(0, 64) } : {}),
+      radio: {
+        freqMHz: self.radioFreq / 1000,
+        bwKHz: self.radioBw / 1000,
+        sf: self.radioSf,
+        cr: self.radioCr,
+        txPowerDbm: self.txPower,
+      },
+      ...(battery?.batteryMilliVolts ? { batteryMv: battery.batteryMilliVolts } : {}),
+    };
+  }
+
+  #listen(conn: Connection) {
+    conn.on("disconnected", () => {
+      if (this.#closing) return;
+      this.#conn = undefined;
+      this.#events.emit("disconnected", new Error("The radio link closed"));
+    });
+    conn.on(TRANSPORT_ERROR, (err: Error) => {
+      if (this.#closing) return;
+      this.#events.emit("disconnected", err);
+    });
+    conn.on(Code.PushMsgWaiting, () => void this.#drain());
+    conn.on(Code.PushNewAdvert, (c: Contact) => {
+      this.#contacts.set(hex(c.publicKey), c);
+      this.#events.emit("advert", toNode(c));
+    });
+    conn.on(Code.PushAdvert, ({ publicKey }: { publicKey: Uint8Array }) => {
+      const known = this.#contacts.get(hex(publicKey));
+      if (known) this.#events.emit("advert", { ...toNode(known), lastAdvertAt: Date.now() });
+      else this.#scheduleRefresh();
+    });
+  }
+
+  /** An advert from a node we do not know yet: refresh contacts soon, once. */
+  #scheduleRefresh() {
+    if (this.#refreshTimer) return;
+    this.#refreshTimer = setTimeout(() => {
+      this.#refreshTimer = undefined;
+      void this.discoverNodes().then(
+        (nodes) => {
+          for (const n of nodes) this.#events.emit("advert", n);
+        },
+        () => undefined,
+      );
+    }, 2000);
+    this.#refreshTimer.unref();
+  }
+
+  async disconnect(): Promise<void> {
+    this.#closing = true;
+    clearTimeout(this.#refreshTimer);
+    const conn = this.#conn;
+    this.#conn = undefined;
+    await Promise.resolve(conn?.close()).catch(() => undefined);
+  }
+
+  #link(): Connection {
+    if (!this.#conn) throw new OperationError("unreachable", "The radio is not connected.");
+    return this.#conn;
+  }
+
+  // ---- messages --------------------------------------------------------------------------
+
+  /** Pulls queued messages off the radio and hands CLI replies to whoever waits for them. */
+  #drain(): Promise<void> {
+    if (this.#draining) {
+      this.#drainAgain = true;
+      return this.#draining;
+    }
+    this.#draining = (async () => {
+      do {
+        this.#drainAgain = false;
+        for (let i = 0; i < 50; i++) {
+          const conn = this.#conn;
+          if (!conn) return;
+          const next = await within(conn.syncNextMessage(), 5000, () => new Error("no answer")).catch(
+            () => null,
+          );
+          if (!next) break;
+          if (next.contactMessage) this.#onMessage(next.contactMessage);
+        }
+      } while (this.#drainAgain);
+    })().finally(() => (this.#draining = undefined));
+    return this.#draining;
+  }
+
+  #onMessage(m: ContactMessage) {
+    if (m.txtType !== TXT_CLI) return;
+    this.#replies.get(hex(m.pubKeyPrefix))?.(m.text);
+  }
+
+  // ---- contacts --------------------------------------------------------------------------
+
+  async discoverNodes(signal?: AbortSignal): Promise<DiscoveredNode[]> {
+    const conn = this.#link();
+    const contacts = await within(
+      conn.getContacts(),
+      20_000,
+      () => new OperationError("timeout", "The radio did not list its contacts."),
+      signal,
+    );
+    this.#contacts.clear();
+    for (const c of contacts) this.#contacts.set(hex(c.publicKey), c);
+    return contacts.map(toNode);
+  }
+
+  /** The contact for a node, adding a repeater the radio has not heard yet (e.g. a pasted key). */
+  async #contact(target: string | undefined, signal: AbortSignal): Promise<Uint8Array> {
+    if (!target) throw new OperationError("error", "This operation needs a target node.");
+    if (!this.#contacts.has(target)) await this.discoverNodes(signal).catch(() => undefined);
+    if (!this.#contacts.has(target)) {
+      const key = fromHex(target);
+      await within(
+        this.#link().addOrUpdateContact(key, 2, 0, 0xff, new Uint8Array(64), target.slice(0, 8), 0, 0, 0),
+        5000,
+        () => new Error("no answer"),
+        signal,
+      ).catch(() => {
+        throw new OperationError("unreachable", "The radio could not add this node to its contacts.");
+      });
+      await this.discoverNodes(signal).catch(() => undefined);
+    }
+    return fromHex(target);
+  }
+
+  // ---- requests --------------------------------------------------------------------------
+
+  /** Waits for RESP_CODE_SENT after a request; returns the radio's estimate for the reply. */
+  #sent(conn: Connection, signal: AbortSignal) {
+    return nextFrame(
+      conn,
+      (f) => {
+        if (f[0] === Code.Err) return { err: true as const, estTimeoutMs: 0 };
+        const s = parseSent(f);
+        return s ? { err: false as const, ...s } : null;
+      },
+      5000,
+      signal,
+    );
+  }
+
+  #replyWindow(estTimeoutMs: number) {
+    return Math.min(
+      this.opts.maxReplyMs,
+      Math.max(this.opts.minReplyMs, Math.round(estTimeoutMs * 1.5) + 3000),
+    );
+  }
+
+  async #login(key: Uint8Array, password: string, signal: AbortSignal): Promise<LoginReply> {
+    const conn = this.#link();
+    const prefix = hex(key.subarray(0, 6));
+    const sent = this.#sent(conn, signal);
+    const reply = nextFrame(
+      conn,
+      (f) => {
+        const l = parseLogin(f);
+        return l && l.prefix === prefix ? l : null;
+      },
+      this.opts.maxReplyMs + 5000,
+      signal,
+    );
+    try {
+      await conn.sendCommandSendLogin(key, password);
+      const s = await sent.promise;
+      if (s.err) throw new OperationError("unreachable", "The radio refused to send the login.");
+      return await within(
+        reply.promise,
+        this.#replyWindow(s.estTimeoutMs),
+        () => new OperationError("timeout", "No reply to the login."),
+        signal,
+      );
+    } finally {
+      sent.cancel();
+      reply.cancel();
+    }
+  }
+
+  /** A blank-password admin login, unless one succeeded recently. */
+  async #session(key: Uint8Array, signal: AbortSignal, force = false): Promise<void> {
+    const id = hex(key);
+    const last = this.#sessions.get(id);
+    if (!force && last && Date.now() - last < this.opts.sessionTtlMs) return;
+    this.#sessions.delete(id);
+    let reply: LoginReply;
+    try {
+      reply = await this.#login(key, "", signal);
+    } catch (err) {
+      if (err instanceof OperationError && err.code === "timeout")
+        throw new OperationError(
+          "timeout",
+          "No reply to the login. The repeater may be out of range, or it may no longer trust this radio.",
+        );
+      throw err;
+    }
+    if (!reply.ok || !reply.admin) {
+      const reason = reply.ok
+        ? "The repeater gives this radio guest access only. Enrol the radio again with the admin password."
+        : "The repeater refused this radio's login. Enrol the radio again with the admin password.";
+      this.#events.emit("trust", { publicKey: id, trusted: false, reason });
+      throw new OperationError("untrusted", reason);
+    }
+    this.#sessions.set(id, Date.now());
+  }
+
+  #nextTimestamp(id: string): number {
+    const ts = Math.max(Math.floor(Date.now() / 1000), (this.#lastTs.get(id) ?? 0) + 1);
+    this.#lastTs.set(id, ts);
+    return ts;
+  }
+
+  /** Sends one CLI line and returns the repeater's reply text. */
+  async #cliOnce(
+    key: Uint8Array,
+    command: string,
+    signal: AbortSignal,
+    attempt: number,
+    awaitReply = true,
+  ): Promise<string> {
+    const conn = this.#link();
+    const id = hex(key);
+    const prefix = id.slice(0, 12);
+    if (this.#replies.has(prefix))
+      throw new OperationError("error", "Another command to this repeater is still running.");
+    let resolveReply!: (text: string) => void;
+    const replied = new Promise<string>((r) => (resolveReply = r));
+    if (awaitReply) this.#replies.set(prefix, resolveReply);
+    const sent = this.#sent(conn, signal);
+    try {
+      await conn.sendCommandSendTxtMsg(TXT_CLI, attempt, this.#nextTimestamp(id), key, command);
+      const s = await sent.promise;
+      if (s.err) throw new OperationError("unreachable", "The radio refused to send the command.");
+      if (!awaitReply) return "sent";
+      return await within(
+        replied,
+        this.#replyWindow(s.estTimeoutMs),
+        () => new OperationError("timeout", `No reply to "${command.split(/\s+/).slice(0, 2).join(" ")}".`),
+        signal,
+      );
+    } finally {
+      sent.cancel();
+      if (this.#replies.get(prefix) === resolveReply) this.#replies.delete(prefix);
+    }
+  }
+
+  /** CLI with one retry after a fresh login: a lost reply and an expired session look the same. */
+  async #cli(key: Uint8Array, command: string, signal: AbortSignal): Promise<string> {
+    await this.#session(key, signal);
+    try {
+      return await this.#cliOnce(key, command, signal, 0);
+    } catch (err) {
+      if (!(err instanceof OperationError) || err.code !== "timeout") throw err;
+      await this.#session(key, signal, true);
+      return this.#cliOnce(key, command, signal, 1);
+    }
+  }
+
+  async execute(
+    target: string | undefined,
+    op: Operation,
+    signal: AbortSignal,
+    opts?: ExecuteOptions,
+  ): Promise<unknown> {
+    const conn = this.#link();
+    if (op.kind === "discover") return this.discoverNodes(signal);
+    const key = await this.#contact(target, signal);
+    switch (op.kind) {
+      case "login": {
+        if (op.role === "admin") {
+          await this.#session(key, signal, true);
+          return { role: "admin" };
+        }
+        const r = await this.#login(key, "", signal);
+        if (!r.ok) throw new OperationError("auth", "The repeater refused a blank-password login.");
+        if (r.admin) this.#sessions.set(hex(key), Date.now());
+        return { role: r.admin ? "admin" : "guest" };
+      }
+      case "cli": {
+        const reply = await this.#cli(key, op.command, signal);
+        const kind = classifyReply(reply);
+        if (kind === "unsupported") throw new OperationError("unsupported", reply.slice(0, 300));
+        if (kind === "error") throw new OperationError("error", reply.slice(0, 300));
+        return reply;
+      }
+      case "status": {
+        const stats = await abortable(conn.getStatus(key, 3000), signal).catch((err: unknown) => {
+          throw new OperationError(
+            err === "timeout" ? "timeout" : "error",
+            "No status reply from the repeater.",
+          );
+        });
+        return {
+          batteryMv: stats.batt_milli_volts,
+          txQueueLen: stats.curr_tx_queue_len,
+          noiseFloor: stats.noise_floor,
+          lastRssi: stats.last_rssi,
+          lastSnr: stats.last_snr / 4,
+          packetsRecv: stats.n_packets_recv,
+          packetsSent: stats.n_packets_sent,
+          txAirtimeS: stats.total_air_time_secs,
+          rxAirtimeS: stats.total_rx_air_time_secs ?? undefined,
+          uptimeS: stats.total_up_time_secs,
+          sentFlood: stats.n_sent_flood,
+          sentDirect: stats.n_sent_direct,
+          recvFlood: stats.n_recv_flood,
+          recvDirect: stats.n_recv_direct,
+          errEvents: stats.err_events,
+          directDups: stats.n_direct_dups,
+          floodDups: stats.n_flood_dups,
+        };
+      }
+      case "telemetry": {
+        const t = await abortable(conn.getTelemetry(key, 3000), signal).catch((err: unknown) => {
+          throw new OperationError(
+            err === "timeout" ? "timeout" : "error",
+            "No telemetry reply from the repeater.",
+          );
+        });
+        return {
+          lpp: CayenneLpp.parse(t.lppSensorData).map((s) => ({
+            ...s,
+            type: LPP_NAMES[s.type] ?? String(s.type),
+          })),
+        };
+      }
+      case "neighbours":
+        throw new OperationError("unsupported", "Neighbour lists arrive with telemetry collection.");
+      case "reboot":
+        await this.#session(key, signal);
+        await this.#cliOnce(key, "reboot", signal, 0, false);
+        this.#sessions.delete(hex(key));
+        return "sent";
+      case "enrol":
+        return this.#enrol(key, opts?.secret, signal);
+    }
+  }
+
+  /**
+   * Makes the repeater trust this radio: admin login with the password, record this radio's key in
+   * the repeater's access list, then confirm a blank-password login gets admin rights. The
+   * password lives only in this call.
+   */
+  async #enrol(key: Uint8Array, secret: string | undefined, signal: AbortSignal) {
+    const id = hex(key);
+    if (!secret)
+      throw new OperationError("auth", "The admin password did not reach the edge. Enter it again.");
+    let login: LoginReply;
+    try {
+      login = await this.#login(key, secret, signal);
+    } catch (err) {
+      if (err instanceof OperationError && err.code === "timeout")
+        throw new OperationError(
+          "timeout",
+          "No reply to the admin login. Check the password (a repeater ignores a wrong one) and that the repeater is in range.",
+        );
+      throw err;
+    }
+    secret = undefined;
+    if (!login.ok) throw new OperationError("auth", "The repeater refused the admin password.");
+    if (!login.admin)
+      throw new OperationError(
+        "auth",
+        "That password gave guest access. Enter the repeater's admin password.",
+      );
+    this.#sessions.set(id, Date.now());
+
+    const ver = await this.#cliOnce(key, "ver", signal, 0);
+    const firmware = firmwareFromVer(ver);
+    const check = meshcore.checkFirmware("node", firmware);
+    if (!check.ok) throw new OperationError("unsupported", check.message);
+
+    // Older builds may not know setperm; the admin login itself may already have saved the radio.
+    // The blank-password login below is what decides.
+    const setperm = await this.#cliOnce(key, `setperm ${this.#selfKey} ${ACL_ADMIN}`, signal, 0).catch(
+      (err: Error) => err.message,
+    );
+
+    this.#sessions.delete(id);
+    const verify = await this.#login(key, "", signal).catch(() => null);
+    if (!verify?.ok || !verify.admin) {
+      throw new OperationError(
+        "untrusted",
+        `The repeater did not keep this radio as an admin client (setperm answered "${setperm.slice(0, 80)}").`,
+      );
+    }
+    this.#sessions.set(id, Date.now());
+    this.#events.emit("trust", { publicKey: id, trusted: true, ...(firmware ? { firmware } : {}) });
+    return {
+      role: "admin",
+      ...(firmware ? { firmware } : {}),
+      ...(check.warning ? { warning: check.warning } : {}),
+    };
+  }
+}
+
+export function createMeshcoreFactory(options: MeshcoreOptions): RuntimeFactory {
+  const opts: Required<MeshcoreOptions> = {
+    selfInfoTimeoutMs: 8000,
+    sessionTtlMs: 10 * 60_000,
+    minReplyMs: 8000,
+    maxReplyMs: 30_000,
+    ...options,
+  };
+  return {
+    async probe(transport, signal) {
+      const radio = new MeshcoreRadio(transport, opts);
+      try {
+        return await radio.connect(signal);
+      } finally {
+        await radio.disconnect();
+      }
+    },
+    create(transport) {
+      return new MeshcoreRadio(transport, opts);
+    },
+  };
+}

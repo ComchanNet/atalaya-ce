@@ -1,5 +1,6 @@
 // Holds one link and one queue per confirmed radio, applies radio.sync, runs radio tests and
 // executes commands. Radios work in parallel; each radio runs one command at a time.
+// Repeater admin passwords (credential.set) stay in memory for one enrol command and are dropped.
 import { readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -11,14 +12,20 @@ import {
   type RadioInfo,
   type RadioLinkState,
   type SyncedRadio,
-  type TransportConfig,
+  type TechnologyId,
 } from "@atalaya/protocol";
+import {
+  DriverRegistry,
+  OperationError,
+  ProbeError,
+  type RadioRuntime,
+  type RuntimeFactory,
+} from "@atalaya/driver-core";
+import { meshcoreFactory } from "@atalaya/driver-meshcore/edge";
 import type { Logger } from "pino";
 import { backoffDelay } from "../backoff";
 import { checkTransport, sameEndpoint } from "../rules";
 import { RadioQueue } from "./queue";
-import { ProbeError, type RadioRuntime, type RuntimeFactory } from "./runtime";
-import { simulatedFactory } from "./simulated";
 
 export type Send = <T extends MessageType>(
   type: T,
@@ -26,24 +33,19 @@ export type Send = <T extends MessageType>(
   opts?: { durable?: boolean },
 ) => void;
 
-const unsupportedFactory: RuntimeFactory = {
-  async probe() {
-    throw new ProbeError(
-      "unsupported",
-      "USB and TCP radios need the MeshCore driver, which arrives in the next release.",
-    );
-  },
-  create() {
-    throw new Error("USB and TCP radios need the MeshCore driver, which arrives in the next release.");
-  },
-};
+/** Edge runtimes by technology. */
+export const runtimes = new DriverRegistry<RuntimeFactory>([["meshcore", meshcoreFactory]]);
 
-export function factoryFor(transport: TransportConfig): RuntimeFactory {
-  return transport.kind === "simulated" ? simulatedFactory : unsupportedFactory;
+export function factoryFor(technology: TechnologyId): RuntimeFactory {
+  return runtimes.get(technology);
 }
 
 const MAX_RESULT_BYTES = 16 * 1024;
 const COMPLETED_CACHE = 500;
+/** A password waits this long for its enrol command, then is dropped. */
+const CREDENTIAL_TTL_MS = 2 * 60_000;
+/** Optional operations that time out in a row before the command gives up on the node. */
+const MAX_OPTIONAL_TIMEOUTS = 2;
 
 type AbortReason = { type: "timeout" } | { type: "cancelled" } | { type: "removed" };
 
@@ -71,7 +73,7 @@ class RadioLink {
     this.#setState("connecting");
     try {
       await checkTransport(this.spec.transport, this.mgr.allowedHosts);
-      const runtime = factoryFor(this.spec.transport).create(this.spec.transport);
+      const runtime = factoryFor(this.spec.technology).create(this.spec.transport);
       const info = await runtime.connect(AbortSignal.timeout(RADIO_TEST_TIMEOUT_MS));
       if (info.publicKey !== this.spec.publicKey) {
         await runtime.disconnect().catch(() => undefined);
@@ -82,6 +84,19 @@ class RadioLink {
       if (this.#stopped) return void (await runtime.disconnect());
       runtime.on("disconnected", (err) => this.#lost(err));
       runtime.on("advert", (node) => this.mgr.send("node.advert", { radioId: this.spec.radioId, node }));
+      runtime.on("trust", (t) =>
+        this.mgr.send(
+          "credential.status",
+          {
+            radioId: this.spec.radioId,
+            publicKey: t.publicKey,
+            trusted: t.trusted,
+            ...(t.firmware ? { firmware: t.firmware.slice(0, 64) } : {}),
+            ...(t.reason ? { reason: t.reason.slice(0, 500) } : {}),
+          },
+          { durable: true },
+        ),
+      );
       this.runtime = runtime;
       this.info = info;
       this.#attempt = 0;
@@ -148,6 +163,8 @@ export class RadioManager {
   readonly #file: string;
   readonly #completed = new Map<string, Payload<"cmd.result">>();
   readonly #testing = new Set<string>();
+  /** commandId → admin password, for enrol commands only. Memory only; dropped after use. */
+  readonly #credentials = new Map<string, { secret: string; timer: NodeJS.Timeout }>();
 
   constructor(opts: RadioManagerOptions) {
     this.allowedHosts = opts.allowedHosts;
@@ -236,7 +253,7 @@ export class RadioManager {
     this.#testing.add(endpoint);
     const signal = AbortSignal.timeout(RADIO_TEST_TIMEOUT_MS);
     try {
-      const info = await factoryFor(req.transport).probe(req.transport, signal);
+      const info = await factoryFor(req.technology).probe(req.transport, signal);
       return { ...base, ok: true, info };
     } catch (err) {
       if (err instanceof ProbeError) return { ...base, ok: false, step: err.step, error: err.message };
@@ -253,12 +270,37 @@ export class RadioManager {
     }
   }
 
+  /** Holds a repeater password for the enrol command that follows. Never logged or written. */
+  setCredential(commandId: string, secret: string): void {
+    this.#dropCredential(commandId);
+    const timer = setTimeout(() => this.#credentials.delete(commandId), CREDENTIAL_TTL_MS);
+    timer.unref();
+    this.#credentials.set(commandId, { secret, timer });
+  }
+
+  #takeCredential(commandId: string): string | undefined {
+    const c = this.#credentials.get(commandId);
+    this.#dropCredential(commandId);
+    return c?.secret;
+  }
+
+  #dropCredential(commandId: string) {
+    const c = this.#credentials.get(commandId);
+    if (!c) return;
+    clearTimeout(c.timer);
+    this.#credentials.delete(commandId);
+  }
+
   /** Accepts a command into its radio's queue. Re-sent commands are answered from the cache. */
   command(req: Payload<"cmd.request">): void {
     const done = this.#completed.get(req.commandId);
-    if (done) return void this.send("cmd.result", done, { durable: true });
+    if (done) {
+      this.#dropCredential(req.commandId);
+      return void this.send("cmd.result", done, { durable: true });
+    }
     const link = this.links.get(req.radioId);
     if (!link) {
+      this.#dropCredential(req.commandId);
       return this.#finish({
         commandId: req.commandId,
         status: "failed",
@@ -277,13 +319,17 @@ export class RadioManager {
       () => controller.abort({ type: "timeout" } satisfies AbortReason),
       req.timeoutMs,
     );
+    // Taken now, so a password never outlives the command it came with.
+    const secret = req.operations.some((o) => o.kind === "enrol")
+      ? this.#takeCredential(req.commandId)
+      : undefined;
     const position = link.queue.push({
       id: req.commandId,
       priority: req.priority,
       controller,
       run: async (signal) => {
         try {
-          await this.#run(link, req, signal);
+          await this.#run(link, req, signal, secret);
         } finally {
           clearTimeout(timer);
         }
@@ -297,8 +343,14 @@ export class RadioManager {
       if (l.queue.cancel(commandId, { type: "cancelled" } satisfies AbortReason)) return;
   }
 
-  async #run(link: RadioLink, req: Payload<"cmd.request">, signal: AbortSignal): Promise<void> {
+  async #run(
+    link: RadioLink,
+    req: Payload<"cmd.request">,
+    signal: AbortSignal,
+    secret: string | undefined,
+  ): Promise<void> {
     const results: OperationResult[] = [];
+    let optionalTimeouts = 0;
     const aborted = () => {
       const reason = signal.reason as AbortReason | undefined;
       return reason?.type === "timeout"
@@ -321,7 +373,12 @@ export class RadioManager {
           this.send("node.discovered", { radioId: req.radioId, nodes: nodes.slice(0, 500) });
           data = { nodes: nodes.length };
         } else {
-          data = await runtime.execute(req.target?.publicKey, op, signal);
+          data = await runtime.execute(
+            req.target?.publicKey,
+            op,
+            signal,
+            op.kind === "enrol" && secret ? { secret } : undefined,
+          );
         }
         if (JSON.stringify(data ?? null).length > MAX_RESULT_BYTES) data = { truncated: true };
         result = { index, ok: true, data, durationMs: Date.now() - started };
@@ -331,13 +388,21 @@ export class RadioManager {
           index,
           ok: false,
           error: String((err as Error).message ?? err).slice(0, 500),
+          code: err instanceof OperationError ? err.code : "error",
           durationMs: Date.now() - started,
         };
       }
       results.push(result);
       this.send("cmd.progress", { commandId: req.commandId, result });
-      if (!result.ok)
-        return this.#finish({ commandId: req.commandId, status: "failed", results, error: result.error });
+      if (!result.ok) {
+        const optional = op.kind === "cli" && op.optional;
+        optionalTimeouts = optional && result.code === "timeout" ? optionalTimeouts + 1 : 0;
+        // An optional step may fail (e.g. a setting this firmware lacks) unless the node went quiet.
+        if (!optional || optionalTimeouts >= MAX_OPTIONAL_TIMEOUTS)
+          return this.#finish({ commandId: req.commandId, status: "failed", results, error: result.error });
+      } else {
+        optionalTimeouts = 0;
+      }
     }
     this.#finish({ commandId: req.commandId, status: "succeeded", results });
   }
@@ -349,6 +414,7 @@ export class RadioManager {
   }
 
   async stop(): Promise<void> {
+    for (const id of [...this.#credentials.keys()]) this.#dropCredential(id);
     await Promise.all([...this.links.values()].map((l) => l.stop()));
     this.links.clear();
   }

@@ -1,0 +1,502 @@
+// A simulated MeshCore companion radio and the repeaters it hears, speaking the companion frame
+// protocol. The real MeshCore runtime drives it, so development and tests exercise the same code as
+// real radios. The same seed always yields the same identities.
+//
+// Simulated repeaters accept the admin password "password" (the MeshCore default), keep an access
+// list, allow read-only logins, and answer the CLI in MeshCore's style. The last of three or more
+// runs firmware v1.8.2, which Atalaya refuses, to show the upgrade path.
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { Connection } from "@liamcottle/meshcore.js";
+import type { TransportConfig } from "@atalaya/protocol";
+import { Cmd, Code, hex, TXT_CLI } from "./frames";
+import { TRANSPORT_ERROR, TRANSPORT_OPEN } from "./transports";
+
+type Sim = Extract<TransportConfig, { kind: "simulated" }>;
+
+export const SIM_ADMIN_PASSWORD = "password";
+const GUEST_PASSWORD = "hello";
+
+const PLACES = [
+  "Hilltop",
+  "Water Tower",
+  "Ridge",
+  "Harbor",
+  "Mill",
+  "Lighthouse",
+  "Quarry",
+  "Orchard",
+  "Summit",
+  "Bridge",
+];
+
+const digest = (text: string) => createHash("sha256").update(text).digest();
+
+interface SimRepeater {
+  key: Buffer;
+  firmware: string;
+  config: Record<string, string>;
+  /** Client public key (hex) → ACL permissions. Survives reboots, like the repeater's flash. */
+  acl: Record<string, number>;
+  /** Client public key (hex) → rights for this power cycle. */
+  sessions: Map<string, number>;
+  lastTs: Map<string, number>;
+  bootedAt: number;
+}
+
+interface World {
+  radioKey: Buffer;
+  name: string;
+  repeaters: SimRepeater[];
+}
+
+const worlds = new Map<string, World>();
+let stateDir: string | undefined;
+
+/** Keeps simulated repeaters' access lists and settings across edge restarts (their "flash"). */
+export function configureSimulator(opts: { stateDir?: string }) {
+  stateDir = opts.stateDir;
+}
+
+function stateFile(seed: string) {
+  return stateDir ? join(stateDir, `simulated-${seed.replace(/[^A-Za-z0-9_-]/g, "_")}.json`) : undefined;
+}
+
+function world(t: Sim): World {
+  const id = `${t.seed}:${t.repeaters}`;
+  const existing = worlds.get(id);
+  if (existing) return existing;
+  const saved = (() => {
+    const f = stateFile(t.seed);
+    if (!f) return {};
+    try {
+      return JSON.parse(readFileSync(f, "utf8")) as Record<
+        string,
+        { acl: Record<string, number>; config: Record<string, string> }
+      >;
+    } catch {
+      return {};
+    }
+  })();
+  const repeaters = Array.from({ length: t.repeaters }, (_, i): SimRepeater => {
+    const key = digest(`repeater:${t.seed}:${i + 1}`);
+    const name = `${PLACES[i % PLACES.length]}${i >= PLACES.length ? ` ${Math.floor(i / PLACES.length) + 1}` : ""}`;
+    const old = t.repeaters >= 3 && i === t.repeaters - 1;
+    const keep = saved[key.toString("hex")];
+    return {
+      key,
+      firmware: old ? "v1.8.2" : "v1.19.0",
+      config: {
+        name,
+        lat: (37.77 + i * 0.013).toFixed(6),
+        lon: (-122.42 + i * 0.017).toFixed(6),
+        radio: "910.525,62.5,7,5",
+        tx: "22",
+        repeat: "on",
+        "advert.interval": "60",
+        "flood.advert.interval": "12",
+        "flood.max": "64",
+        af: "1.0",
+        rxdelay: "0.0",
+        txdelay: "0.5",
+        "direct.txdelay": "0.3",
+        "allow.read.only": "on",
+        "guest.password": GUEST_PASSWORD,
+        ...keep?.config,
+      },
+      acl: keep?.acl ?? {},
+      sessions: new Map(),
+      lastTs: new Map(),
+      bootedAt: Date.now() - (i + 2) * 86_400_000,
+    };
+  });
+  const w: World = { radioKey: digest(`radio:${t.seed}`), name: `Sim ${t.seed}`, repeaters };
+  worlds.set(id, w);
+  return w;
+}
+
+function save(t: Sim, w: World) {
+  const f = stateFile(t.seed);
+  if (!f) return;
+  try {
+    mkdirSync(stateDir!, { recursive: true });
+    const out = Object.fromEntries(
+      w.repeaters.map((r) => [r.key.toString("hex"), { acl: r.acl, config: r.config }]),
+    );
+    writeFileSync(f, JSON.stringify(out));
+  } catch {
+    // best effort: the simulation still works in memory
+  }
+}
+
+// ---- frame building ----------------------------------------------------------------------
+
+class Out {
+  readonly #parts: Buffer[] = [];
+  u8(n: number) {
+    this.#parts.push(Buffer.from([n & 0xff]));
+    return this;
+  }
+  i8(n: number) {
+    const b = Buffer.alloc(1);
+    b.writeInt8(n);
+    this.#parts.push(b);
+    return this;
+  }
+  u16(n: number) {
+    const b = Buffer.alloc(2);
+    b.writeUInt16LE(n);
+    this.#parts.push(b);
+    return this;
+  }
+  i16(n: number) {
+    const b = Buffer.alloc(2);
+    b.writeInt16LE(n);
+    this.#parts.push(b);
+    return this;
+  }
+  u32(n: number) {
+    const b = Buffer.alloc(4);
+    b.writeUInt32LE(n >>> 0);
+    this.#parts.push(b);
+    return this;
+  }
+  i32(n: number) {
+    const b = Buffer.alloc(4);
+    b.writeInt32LE(n | 0);
+    this.#parts.push(b);
+    return this;
+  }
+  bytes(b: Uint8Array) {
+    this.#parts.push(Buffer.from(b));
+    return this;
+  }
+  fixed(text: string, len: number) {
+    const b = Buffer.alloc(len);
+    b.write(text.slice(0, len - 1));
+    this.#parts.push(b);
+    return this;
+  }
+  str(text: string) {
+    this.#parts.push(Buffer.from(text));
+    return this;
+  }
+  done() {
+    return new Uint8Array(Buffer.concat(this.#parts));
+  }
+}
+
+function contactFrame(code: number, r: SimRepeater, now: number) {
+  return new Out()
+    .u8(code)
+    .bytes(r.key)
+    .u8(2)
+    .u8(0)
+    .i8(-1)
+    .bytes(new Uint8Array(64))
+    .fixed(r.config.name ?? "", 32)
+    .u32(Math.floor(now / 1000) - 120)
+    .i32(Math.round(Number(r.config.lat) * 1e6))
+    .i32(Math.round(Number(r.config.lon) * 1e6))
+    .u32(Math.floor(now / 1000))
+    .done();
+}
+
+/** Small, stable variation so readings look alive. */
+function wobble(seed: Buffer, period: number, amplitude: number): number {
+  const phase = (seed.readUInt16BE(0) % 1000) / 1000;
+  return Math.sin((Date.now() / period + phase) * 2 * Math.PI) * amplitude;
+}
+
+// ---- the companion radio -----------------------------------------------------------------
+
+export class SimulatedCompanion extends Connection {
+  readonly #world: World;
+  readonly #inbox: Uint8Array[] = [];
+  readonly #timers = new Set<NodeJS.Timeout>();
+  #open = false;
+  #advertTimer: NodeJS.Timeout | undefined;
+
+  constructor(private readonly t: Sim) {
+    super();
+    this.#world = world(t);
+  }
+
+  override async connect(): Promise<void> {
+    this.#later(150, () => {
+      if (this.t.failAt === "open")
+        return this.emit(TRANSPORT_ERROR, new Error("Simulated radio refused to open"));
+      this.#open = true;
+      this.emit(TRANSPORT_OPEN);
+      void this.onConnected();
+      // A repeater adverts now and then.
+      this.#advertTimer = setInterval(() => {
+        const r = this.#world.repeaters[Math.floor(Math.random() * this.#world.repeaters.length)];
+        if (r) this.#push(contactFrame(Code.PushNewAdvert, r, Date.now()).subarray(0));
+      }, 45_000);
+      this.#advertTimer.unref();
+    });
+  }
+
+  override async close(): Promise<void> {
+    if (!this.#open) return;
+    this.#open = false;
+    clearInterval(this.#advertTimer);
+    for (const t of this.#timers) clearTimeout(t);
+    this.#timers.clear();
+    this.onDisconnected();
+  }
+
+  #later(ms: number, fn: () => void) {
+    const t = setTimeout(() => {
+      this.#timers.delete(t);
+      fn();
+    }, ms);
+    t.unref();
+    this.#timers.add(t);
+  }
+
+  #push(frame: Uint8Array, ms = 5) {
+    this.#later(ms, () => {
+      if (this.#open) this.onFrameReceived(frame);
+    });
+  }
+
+  #air() {
+    return 150 + Math.round(Math.random() * 350);
+  }
+
+  #sent(estTimeoutMs = 2500) {
+    this.#push(new Out().u8(Code.Sent).u8(1).u32(0).u32(estTimeoutMs).done());
+  }
+
+  #repeater(prefixOrKey: Uint8Array) {
+    const p = Buffer.from(prefixOrKey.subarray(0, 6));
+    return this.#world.repeaters.find((r) => r.key.subarray(0, 6).equals(p));
+  }
+
+  override async sendToRadioFrame(data: Uint8Array): Promise<void> {
+    if (!this.#open) throw new Error("simulated radio is closed");
+    this.emit("tx", data);
+    const f = Buffer.from(data);
+    const w = this.#world;
+    switch (f[0]) {
+      case Cmd.DeviceQuery:
+        return this.#push(
+          new Out()
+            .u8(Code.DeviceInfo)
+            .i8(8)
+            .u8(175)
+            .u8(8)
+            .u32(0)
+            .fixed("01-Dec-2026", 12)
+            .fixed("Simulated companion", 40)
+            .fixed("v1.12.0", 20)
+            .done(),
+        );
+      case Cmd.AppStart:
+        if (this.t.failAt === "self_info") return; // never answers: the probe times out at self_info
+        return this.#push(
+          new Out()
+            .u8(Code.SelfInfo)
+            .u8(1)
+            .u8(22)
+            .u8(22)
+            .bytes(w.radioKey)
+            .i32(0)
+            .i32(0)
+            .bytes(new Uint8Array(3))
+            .u8(0)
+            .u32(910_525)
+            .u32(62_500)
+            .u8(7)
+            .u8(5)
+            .str(w.name)
+            .done(),
+        );
+      case Cmd.SetDeviceTime:
+        return this.#push(new Out().u8(Code.Ok).done());
+      case Cmd.GetBatteryVoltage:
+        return this.#push(new Out().u8(Code.BatteryVoltage).u16(4100).done());
+      case Cmd.GetContacts: {
+        const now = Date.now();
+        this.#push(new Out().u8(Code.ContactsStart).u32(w.repeaters.length).done());
+        w.repeaters.forEach((r, i) => this.#push(contactFrame(Code.Contact, r, now), 6 + i));
+        return this.#push(
+          new Out()
+            .u8(Code.EndOfContacts)
+            .u32(Math.floor(now / 1000))
+            .done(),
+          10 + w.repeaters.length,
+        );
+      }
+      case Cmd.AddUpdateContact:
+        return this.#push(new Out().u8(Code.Ok).done());
+      case Cmd.SyncNextMessage: {
+        const next = this.#inbox.shift();
+        return this.#push(next ?? new Out().u8(Code.NoMoreMessages).done());
+      }
+      case Cmd.SendLogin:
+        return this.#login(f.subarray(1, 33), f.subarray(33).toString());
+      case Cmd.SendTxtMsg:
+        return this.#text(f);
+      case Cmd.SendStatusReq:
+        return this.#status(f.subarray(1, 33));
+      case Cmd.SendTelemetryReq:
+        return this.#telemetry(f.subarray(4, 36));
+      default:
+        return this.#push(new Out().u8(Code.Err).u8(1).done());
+    }
+  }
+
+  #login(key: Uint8Array, password: string) {
+    this.#sent();
+    const r = this.#repeater(key);
+    if (!r) return; // not a simulated repeater: no reply
+    const me = this.#world.radioKey.toString("hex");
+    let rights: number | null = null;
+    if (password === SIM_ADMIN_PASSWORD) rights = 3;
+    else if (password && password === r.config["guest.password"]) rights = 0;
+    else if (!password && r.acl[me] !== undefined) rights = r.acl[me]!;
+    else if (!password && r.config["allow.read.only"] === "on") rights = 0;
+    if (rights === null) return; // a repeater ignores a wrong password
+    r.sessions.set(me, rights);
+    const admin = (rights & 3) === 3;
+    this.#push(
+      new Out()
+        .u8(Code.PushLoginSuccess)
+        .u8(admin ? 1 : 0)
+        .bytes(r.key.subarray(0, 6))
+        .u32(0)
+        .u8(rights)
+        .u8(1)
+        .done(),
+      this.#air(),
+    );
+  }
+
+  #text(f: Buffer) {
+    const txtType = f[1]!;
+    const ts = f.readUInt32LE(3);
+    const r = this.#repeater(f.subarray(7, 13));
+    const command = f.subarray(13).toString().trim();
+    this.#sent();
+    if (!r || txtType !== TXT_CLI) return;
+    const me = this.#world.radioKey.toString("hex");
+    if (ts <= (r.lastTs.get(me) ?? 0)) return; // replay: dropped
+    r.lastTs.set(me, ts);
+    if (((r.sessions.get(me) ?? 0) & 3) !== 3) return; // CLI is for admins only
+    const reply = this.#cli(r, command);
+    if (reply === null) return;
+    this.#later(this.#air(), () => {
+      this.#inbox.push(
+        new Out()
+          .u8(Code.ContactMsgRecvV3)
+          .i8(30)
+          .u8(0)
+          .u8(0)
+          .bytes(r.key.subarray(0, 6))
+          .u8(1)
+          .u8(TXT_CLI)
+          .u32(Math.floor(Date.now() / 1000))
+          .str(reply)
+          .done(),
+      );
+      this.#push(new Out().u8(Code.PushMsgWaiting).done());
+    });
+  }
+
+  #cli(r: SimRepeater, command: string): string | null {
+    const [verb = "", key = "", ...rest] = command.split(/\s+/);
+    const value = rest.join(" ");
+    switch (verb.toLowerCase()) {
+      case "ver":
+        return `${r.firmware}-sim (Build: 01-Dec-2026)`;
+      case "board":
+        return "Simulated repeater";
+      case "advert":
+        return "OK - Advert sent";
+      case "clock":
+        return new Date().toISOString();
+      case "reboot":
+        r.sessions.clear();
+        r.bootedAt = Date.now();
+        return null; // reboots without answering
+      case "get":
+        return key in r.config ? `> ${r.config[key]}` : `??: ${key}`;
+      case "set":
+        if (!(key in r.config) || !value) return `unknown config: ${key}`;
+        r.config[key] = value;
+        save(this.t, this.#world);
+        return key === "radio" ? "OK - reboot to apply" : "OK";
+      case "setperm": {
+        const perms = Number(value);
+        if (!/^[0-9a-f]{64}$/i.test(key) || !Number.isInteger(perms)) return "Err - bad params";
+        r.acl[key.toLowerCase()] = perms;
+        save(this.t, this.#world);
+        return "OK";
+      }
+      case "password":
+        return "OK - password changed";
+      default:
+        return "Unknown command";
+    }
+  }
+
+  #status(key: Uint8Array) {
+    this.#sent();
+    const r = this.#repeater(key);
+    const me = this.#world.radioKey.toString("hex");
+    if (!r || !r.sessions.has(me)) return;
+    const up = Math.round((Date.now() - r.bootedAt) / 1000);
+    const data = new Out()
+      .u16(Math.round(3950 + wobble(r.key, 86_400_000, 150)))
+      .u16(0)
+      .i16(Math.round(-112 + wobble(r.key.subarray(1), 3_600_000, 4)))
+      .i16(Math.round(-88 + wobble(r.key.subarray(2), 600_000, 8)))
+      .u32(1200 + Math.round(up / 40))
+      .u32(800 + Math.round(up / 60))
+      .u32(Math.round(up / 300))
+      .u32(up)
+      .u32(400)
+      .u32(380)
+      .u32(700)
+      .u32(500)
+      .u16(0)
+      .i16(Math.round((7.5 + wobble(r.key.subarray(3), 600_000, 3)) * 4))
+      .u16(3)
+      .u16(12)
+      .u32(Math.round(up / 200))
+      .u32(0)
+      .done();
+    this.#push(
+      new Out().u8(Code.PushStatusResponse).u8(0).bytes(r.key.subarray(0, 6)).bytes(data).done(),
+      this.#air(),
+    );
+  }
+
+  #telemetry(key: Uint8Array) {
+    this.#sent();
+    const r = this.#repeater(key);
+    if (!r) return;
+    const volts = Math.round((3.95 + wobble(r.key, 86_400_000, 0.15)) * 100);
+    const temp = Math.round((21.5 + wobble(r.key.subarray(4), 86_400_000, 6)) * 10);
+    const lpp = Buffer.alloc(8);
+    lpp.writeUInt8(1, 0);
+    lpp.writeUInt8(116, 1);
+    lpp.writeUInt16BE(volts, 2);
+    lpp.writeUInt8(1, 4);
+    lpp.writeUInt8(103, 5);
+    lpp.writeInt16BE(temp, 6);
+    this.#push(
+      new Out().u8(Code.PushTelemetryResponse).u8(0).bytes(r.key.subarray(0, 6)).bytes(lpp).done(),
+      this.#air(),
+    );
+  }
+}
+
+/** The repeaters a simulated radio hears, for tests. */
+export function simulatedRepeaterKeys(t: Sim): string[] {
+  return world(t).repeaters.map((r) => hex(r.key));
+}

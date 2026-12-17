@@ -1,0 +1,1 @@
+ALTER TABLE "repeaters" ADD COLUMN "status_detail" text;

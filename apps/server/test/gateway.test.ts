@@ -1,6 +1,9 @@
 // Milestone 1 exit criteria, against real Postgres and Redis and the real edge code:
 // an edge connects through either of two server replicas, commands round-trip across replicas,
 // and revocation disconnects the edge within a second.
+// Milestone 2: adding a repeater enrols the radio (the password is relayed once, never stored)
+// and reads the repeater's settings into a snapshot, through the real MeshCore runtime and the
+// simulated companion radio.
 import { randomUUID } from "node:crypto";
 import { mkdtemp } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
@@ -9,7 +12,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
-import { commands, createDatabase, discoveredNodes, radios, users, type Database } from "@atalaya/db";
+import {
+  commands,
+  configSnapshots,
+  createDatabase,
+  discoveredNodes,
+  radios,
+  repeaters,
+  users,
+  type Database,
+} from "@atalaya/db";
+import { SIM_ADMIN_PASSWORD } from "@atalaya/driver-meshcore/edge";
 import { runMigrations } from "@atalaya/db/migrate";
 import { EDGE_WS_PATH, encode, PROTOCOL_VERSION } from "@atalaya/protocol";
 import { eq } from "drizzle-orm";
@@ -22,7 +35,11 @@ import { ServerConnection } from "../../edge/src/connection";
 import { RadioManager, type Send } from "../../edge/src/radio/manager";
 import { keys } from "@/server/gateway/bus";
 import { createGateway, type Gateway } from "@/server/gateway/gateway";
+import { sealKeyFrom } from "@/server/secrets";
 import * as svc from "@/server/services/edges";
+import * as reps from "@/server/services/repeaters";
+
+const sealKey = sealKeyFrom("integration-test-secret-integration-test-secret");
 
 const log = pino({ level: "silent" });
 let pg: StartedPostgreSqlContainer;
@@ -35,7 +52,7 @@ let ctx: svc.Ctx;
 
 async function startReplica() {
   const sub = redis.duplicate();
-  const gateway = createGateway({ db, redis, subscriber: sub, logger: log });
+  const gateway = createGateway({ db, redis, subscriber: sub, logger: log, sealKey });
   const server = createServer((_req, res) => res.writeHead(404).end());
   server.on("upgrade", (req, socket, head) => void gateway.handleUpgrade(req, socket, head));
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
@@ -68,6 +85,7 @@ async function startEdge(url: string, apiKey: string, dataDir?: string) {
     onMessage: (msg) => {
       chain = chain.then(async () => {
         if (msg.type === "radio.sync") send("radio.sync.ack", await mgr.applySync(msg.payload));
+        else if (msg.type === "credential.set") mgr.setCredential(msg.payload.commandId, msg.payload.secret);
         else if (msg.type === "radio.test")
           void mgr.test(msg.payload).then((r) => send("radio.test.result", r));
         else if (msg.type === "cmd.request") mgr.command(msg.payload);
@@ -105,11 +123,11 @@ const radioRow = async (id: string) => (await db.select().from(radios).where(eq(
 const commandRow = async (id: string) => (await db.select().from(commands).where(eq(commands.id, id)))[0]!;
 
 /** Adds a simulated radio through the services (as the UI does), tests and confirms it. */
-async function addActiveRadio(edgeId: string, seed: string) {
+async function addActiveRadio(edgeId: string, seed: string, count = 2) {
   const radio = await svc.createRadio(ctx, edgeId, {
     name: seed,
     technology: "meshcore",
-    transport: { kind: "simulated", seed, repeaters: 2 },
+    transport: { kind: "simulated", seed, repeaters: count },
   });
   expect((await svc.testRadio(ctx, radio.id)).delivered).toBe(true);
   await waitFor(async () => (await radioRow(radio.id)).status === "tested");
@@ -117,7 +135,7 @@ async function addActiveRadio(edgeId: string, seed: string) {
   await waitFor(async () => (await radioRow(radio.id)).linkStatus === "connected");
   const nodes = await waitFor(async () => {
     const rows = await db.select().from(discoveredNodes).where(eq(discoveredNodes.radioId, radio.id));
-    return rows.length === 2 ? rows : null;
+    return rows.length === count ? rows.sort((a, b) => a.name.localeCompare(b.name)) : null;
   });
   return { radio, nodes };
 }
@@ -135,7 +153,7 @@ beforeAll(async () => {
   redis = new Redis(`redis://${redisC.getHost()}:${redisC.getMappedPort(6379)}`);
   const userId = randomUUID();
   await db.insert(users).values({ id: userId, name: "Operator", email: "op@example.com", username: "op" });
-  ctx = { db, redis, userId };
+  ctx = { db, redis, userId, sealKey };
   await startReplica();
   await startReplica();
 });
@@ -265,5 +283,118 @@ describe("edge connectivity across replicas", () => {
       ws.on("close", (c) => resolve(c));
     });
     expect(code).toBe(4400);
+  });
+});
+
+const repeaterRow = async (id: string) => (await db.select().from(repeaters).where(eq(repeaters.id, id)))[0]!;
+
+describe("adding repeaters", () => {
+  it("enrols the radio with the password once, then reads every setting into a snapshot", async () => {
+    const { edge, key } = await svc.createEdge(ctx, "repeater edge");
+    // Through replica B: the web request (this test) seals the password for whichever replica holds the edge.
+    await startEdge(replicas[1]!.url, key);
+    await waitFor(() => owner(edge.id));
+    const { radio, nodes } = await addActiveRadio(edge.id, `sim-rep-${process.pid}`, 3);
+    const hilltop = nodes.find((n) => n.name === "Hilltop")!;
+
+    const { repeater, delivered } = await reps.addRepeater(ctx, {
+      radioId: radio.id,
+      publicKey: hilltop.publicKey,
+      password: SIM_ADMIN_PASSWORD,
+    });
+    expect(delivered).toBe(true);
+    expect(repeater).toMatchObject({ name: "Hilltop", status: "pending" });
+    const ready = await waitFor(async () => {
+      const r = await repeaterRow(repeater.id);
+      return r.status === "ready" ? r : null;
+    }, 45_000);
+    expect(ready).toMatchObject({ firmwareVersion: "1.19.0", statusDetail: null });
+    expect(ready.trustStatus).toMatchObject({ trusted: true, radioId: radio.id });
+
+    const [snap] = await db
+      .select()
+      .from(configSnapshots)
+      .where(eq(configSnapshots.id, ready.currentSnapshotId!));
+    const config = snap!.config as unknown as reps.SnapshotConfig;
+    expect(config.complete).toBe(true);
+    expect(config.values).toMatchObject({
+      name: "Hilltop",
+      "radio.freq": 910.525,
+      "radio.sf": 7,
+      tx: 22,
+      repeat: true,
+    });
+    expect(config.values["guest.password"]).toBeUndefined();
+
+    // The password is in no stored command, result or snapshot.
+    const stored = JSON.stringify(
+      await db.select().from(commands).where(eq(commands.repeaterId, repeater.id)),
+    );
+    expect(stored).not.toContain(`"${SIM_ADMIN_PASSWORD}"`);
+    expect(stored).toContain('"kind":"enrol"');
+    expect(JSON.stringify(snap)).not.toContain(SIM_ADMIN_PASSWORD);
+
+    // A second add of the same repeater is refused.
+    await expect(
+      reps.addRepeater(ctx, { radioId: radio.id, publicKey: hilltop.publicKey, password: "x" }),
+    ).rejects.toThrow(/already added/);
+
+    // Re-reading only the missing fields refuses when nothing is missing; a full re-read works.
+    await expect(reps.readConfig(ctx, repeater.id, { onlyMissing: true })).rejects.toThrow(/Every setting/);
+    await reps.readConfig(ctx, repeater.id);
+    expect((await repeaterRow(repeater.id)).status).toBe("reading");
+    await waitFor(async () => (await repeaterRow(repeater.id)).status === "ready", 45_000);
+  }, 120_000);
+
+  it("marks a wrong password untrusted, recovers by enrolling again, and refuses old firmware", async () => {
+    const { edge, key } = await svc.createEdge(ctx, "second repeater edge");
+    await startEdge(replicas[0]!.url, key);
+    await waitFor(() => owner(edge.id));
+    const { radio, nodes } = await addActiveRadio(edge.id, `sim-bad-${process.pid}`, 3);
+    const [, ridge, tower] = nodes as [unknown, (typeof nodes)[0], (typeof nodes)[0]];
+
+    const { repeater } = await reps.addRepeater(ctx, {
+      radioId: radio.id,
+      publicKey: tower.publicKey,
+      password: "wrong",
+    });
+    const untrusted = await waitFor(async () => {
+      const r = await repeaterRow(repeater.id);
+      return r.status === "untrusted" ? r : null;
+    }, 30_000);
+    expect(untrusted.statusDetail).toMatch(/Check the password/);
+    await expect(reps.readConfig(ctx, repeater.id)).rejects.toThrow(/Enrol/);
+
+    await reps.enrolAgain(ctx, repeater.id, SIM_ADMIN_PASSWORD);
+    await waitFor(async () => (await repeaterRow(repeater.id)).status === "ready", 45_000);
+
+    // "Ridge" is the third simulated repeater, which runs v1.8.2.
+    const old = await reps.addRepeater(ctx, {
+      radioId: radio.id,
+      publicKey: ridge.publicKey,
+      password: SIM_ADMIN_PASSWORD,
+    });
+    const refused = await waitFor(async () => {
+      const r = await repeaterRow(old.repeater.id);
+      return r.status === "unsupported" ? r : null;
+    }, 30_000);
+    expect(refused.statusDetail).toMatch(/v1\.8\.2 is too old/);
+  }, 120_000);
+
+  it("refuses to send a password to an offline edge", async () => {
+    const { edge, key } = await svc.createEdge(ctx, "offline repeater edge");
+    const running = await startEdge(replicas[0]!.url, key);
+    await waitFor(() => owner(edge.id));
+    const { radio, nodes } = await addActiveRadio(edge.id, `sim-off-${process.pid}`);
+    await running.stop();
+    await waitFor(async () => !(await owner(edge.id)));
+    await expect(
+      reps.addRepeater(ctx, {
+        radioId: radio.id,
+        publicKey: nodes[0]!.publicKey,
+        password: SIM_ADMIN_PASSWORD,
+      }),
+    ).rejects.toThrow(/offline/);
+    expect(await db.select().from(repeaters).where(eq(repeaters.radioId, radio.id))).toHaveLength(0);
   });
 });

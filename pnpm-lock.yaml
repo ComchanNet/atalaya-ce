@@ -29,6 +29,12 @@ importers:
 
   apps/edge:
     dependencies:
+      '@atalaya/driver-core':
+        specifier: workspace:*
+        version: link:../../packages/driver-core
+      '@atalaya/driver-meshcore':
+        specifier: workspace:*
+        version: link:../../packages/driver-meshcore
       '@atalaya/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol
@@ -69,6 +75,12 @@ importers:
       '@atalaya/db':
         specifier: workspace:*
         version: link:../../packages/db
+      '@atalaya/driver-core':
+        specifier: workspace:*
+        version: link:../../packages/driver-core
+      '@atalaya/driver-meshcore':
+        specifier: workspace:*
+        version: link:../../packages/driver-meshcore
       '@atalaya/mailer':
         specifier: workspace:*
         version: link:../../packages/mailer
@@ -188,6 +200,41 @@ importers:
       tsx:
         specifier: ^4.23.16
         version: 4.23.16
+      vitest:
+        specifier: ^5.1.2
+        version: 5.1.2(@types/node@26.6.12)(vite@8.4.4(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16)(yaml@2.9.1))
+
+  packages/driver-core:
+    dependencies:
+      '@atalaya/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+    devDependencies:
+      '@types/node':
+        specifier: ^26.6.12
+        version: 26.6.12
+      vitest:
+        specifier: ^5.1.2
+        version: 5.1.2(@types/node@26.6.12)(vite@8.4.4(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16)(yaml@2.9.1))
+
+  packages/driver-meshcore:
+    dependencies:
+      '@atalaya/driver-core':
+        specifier: workspace:*
+        version: link:../driver-core
+      '@atalaya/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+    devDependencies:
+      '@liamcottle/meshcore.js':
+        specifier: ^1.15.1
+        version: 1.15.1
+      '@types/node':
+        specifier: ^26.6.12
+        version: 26.6.12
+      serialport:
+        specifier: ^13.0.0
+        version: 13.0.0
       vitest:
         specifier: ^5.1.2
         version: 5.1.2(@types/node@26.6.12)(vite@8.4.4(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16)(yaml@2.9.1))

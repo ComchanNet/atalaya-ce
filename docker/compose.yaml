@@ -88,6 +88,10 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-info}
     volumes:
       - edge-data:/data
+    # A USB companion radio: pass the device through and give the edge the dialout group.
+    # devices:
+    #   - /dev/serial/by-id/usb-Your_Radio-if00:/dev/serial/by-id/usb-Your_Radio-if00
+    # group_add: [dialout]
 
 volumes:
   postgres:

@@ -5,8 +5,10 @@ import { commands, edges, radios, repeaters, type Database } from "@atalaya/db";
 import type { CommandPriority, Operation, TechnologyId, TransportConfig } from "@atalaya/protocol";
 import { and, count, eq, sql } from "drizzle-orm";
 import type { Redis } from "ioredis";
+import { definitions } from "../drivers";
 import { kickEdge, publishUserEvent, sendToEdgeOwner } from "../gateway/bus";
 import { generateEdgeKey } from "../gateway/keys";
+import { seal, type SealKey } from "../secrets";
 
 export class NotFoundError extends Error {
   constructor(what = "Not found") {
@@ -26,6 +28,8 @@ export interface Ctx {
   db: Database;
   redis: Redis;
   userId: string;
+  /** Seals repeater passwords on their way to the edge. Needed only to enrol repeaters. */
+  sealKey?: SealKey;
 }
 
 async function ownedEdge({ db, userId }: Ctx, edgeId: string) {
@@ -200,6 +204,13 @@ export async function removeRadio(ctx: Ctx, radioId: string) {
 
 // ---- commands ------------------------------------------------------------------------------
 
+/** What travels sealed with a command: never stored, never queued. */
+export interface SealedCommand {
+  secret?: string;
+  /** The unredacted operations, when redaction hid part of them. */
+  operations?: Operation[];
+}
+
 export interface CommandInput {
   radioId: string;
   kind: (typeof commands.$inferInsert)["kind"];
@@ -209,15 +220,34 @@ export interface CommandInput {
   priority?: CommandPriority;
   timeoutMs?: number;
   origin?: "user" | "scheduler" | "system";
+  /**
+   * A repeater admin password for an enrol command. It is sealed and relayed once, never stored,
+   * and never queued: if the edge is offline the command fails at once.
+   */
+  secret?: string;
 }
 
 /**
  * Persists a command, then hands it to the replica holding the edge. If the edge is offline the
- * command stays queued and is replayed when the edge reconnects (until it times out).
+ * command stays queued and is replayed when the edge reconnects (until it times out), except
+ * commands that carry a password, which fail instead.
  */
 export async function requestCommand(ctx: Ctx, input: CommandInput) {
   const radio = await ownedRadio(ctx, input.radioId);
   if (radio.status !== "active") throw new ConflictError("The radio is not active.");
+  const driver = definitions.get(radio.technology);
+  // Stored redacted. When redaction hid something (e.g. `password …`), the edge gets the real
+  // operations sealed alongside, like a password, and the command cannot wait in a queue.
+  const redacted = input.operations.map((op) => driver.redact(op));
+  const hidden = redacted.some((op, i) => op !== input.operations[i]);
+  const sealedPayload: SealedCommand | undefined =
+    input.secret || hidden
+      ? {
+          ...(input.secret ? { secret: input.secret } : {}),
+          ...(hidden ? { operations: input.operations } : {}),
+        }
+      : undefined;
+  if (sealedPayload && !ctx.sealKey) throw new Error("requestCommand: secrets need ctx.sealKey");
   const [cmd] = await ctx.db
     .insert(commands)
     .values({
@@ -226,14 +256,31 @@ export async function requestCommand(ctx: Ctx, input: CommandInput) {
       repeaterId: input.repeaterId ?? null,
       targetPublicKey: input.targetPublicKey ?? null,
       kind: input.kind,
-      operations: input.operations,
+      operations: redacted,
       priority: input.priority ?? "read",
       timeoutMs: input.timeoutMs ?? 60_000,
       requestedBy: ctx.userId,
       origin: input.origin ?? "user",
     })
     .returning();
-  const delivered = await sendToEdgeOwner(ctx.redis, radio.edgeId, { type: "command", commandId: cmd!.id });
+  const delivered = await sendToEdgeOwner(ctx.redis, radio.edgeId, {
+    type: "command",
+    commandId: cmd!.id,
+    ...(sealedPayload ? { sealed: seal(ctx.sealKey!, JSON.stringify(sealedPayload), cmd!.id) } : {}),
+  });
+  let command = cmd!;
+  if (!delivered && sealedPayload) {
+    const [failed] = await ctx.db
+      .update(commands)
+      .set({
+        status: "failed",
+        completedAt: new Date(),
+        error: "The edge is offline. Try again when it is connected.",
+      })
+      .where(eq(commands.id, cmd!.id))
+      .returning();
+    command = failed ?? command;
+  }
   await publishUserEvent(ctx.redis, ctx.userId, { kind: "command", id: cmd!.id, edgeId: radio.edgeId });
-  return { command: cmd!, delivered };
+  return { command: command!, delivered };
 }

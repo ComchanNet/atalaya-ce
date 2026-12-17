@@ -12,10 +12,14 @@ FROM base AS build
 COPY pnpm-lock.yaml pnpm-workspace.yaml package.json ./
 COPY apps/edge/package.json apps/edge/
 COPY packages/protocol/package.json packages/protocol/
+COPY packages/driver-core/package.json packages/driver-core/
+COPY packages/driver-meshcore/package.json packages/driver-meshcore/
 RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
     pnpm install --frozen-lockfile --filter atalaya --filter "@atalaya/edge..."
 COPY tsconfig.base.json ./
 COPY packages/protocol packages/protocol
+COPY packages/driver-core packages/driver-core
+COPY packages/driver-meshcore packages/driver-meshcore
 COPY apps/edge apps/edge
 RUN pnpm --filter @atalaya/edge build
 RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \

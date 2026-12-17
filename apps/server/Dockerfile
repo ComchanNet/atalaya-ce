@@ -14,12 +14,16 @@ COPY apps/server/package.json apps/server/
 COPY packages/db/package.json packages/db/
 COPY packages/mailer/package.json packages/mailer/
 COPY packages/protocol/package.json packages/protocol/
+COPY packages/driver-core/package.json packages/driver-core/
+COPY packages/driver-meshcore/package.json packages/driver-meshcore/
 RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
     pnpm install --frozen-lockfile --filter atalaya --filter "@atalaya/server..."
 COPY tsconfig.base.json eslint.config.mjs ./
 COPY packages/db packages/db
 COPY packages/mailer packages/mailer
 COPY packages/protocol packages/protocol
+COPY packages/driver-core packages/driver-core
+COPY packages/driver-meshcore packages/driver-meshcore
 COPY apps/server apps/server
 RUN pnpm --filter @atalaya/server build
 # A self-contained copy of the server package with production dependencies only.

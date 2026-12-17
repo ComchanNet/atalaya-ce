@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 import { Outbox } from "../src/outbox";
 import { RadioManager } from "../src/radio/manager";
 import { RadioQueue } from "../src/radio/queue";
-import { simulatedFactory } from "../src/radio/simulated";
+import { meshcoreFactory, SIM_ADMIN_PASSWORD } from "@atalaya/driver-meshcore/edge";
 
 const log = pino({ level: "silent" });
 type Sent = { type: MessageType; payload: unknown; durable?: boolean };
@@ -184,15 +184,92 @@ describe("radio manager with a simulated radio", () => {
 
   it("reports probe failures with the failing step", async () => {
     await expect(
-      simulatedFactory.probe({ ...sim, failAt: "self_info" }, AbortSignal.timeout(5000)),
+      meshcoreFactory.probe({ ...sim, failAt: "self_info" }, AbortSignal.timeout(5000)),
     ).rejects.toMatchObject({ step: "self_info" });
     const { mgr } = await manager();
+    // /dev/null opens as a device but is no serial port.
     const usb = await mgr.test({
       testId: randomUUID(),
       radioId: randomUUID(),
       technology: "meshcore",
       transport: { kind: "usb", path: "/dev/null" },
     });
-    expect(usb).toMatchObject({ ok: false, step: "unsupported" });
-  });
+    expect(usb).toMatchObject({ ok: false });
+    expect((usb as { step: string }).step).toMatch(/open|self_info|timeout/);
+  }, 30_000);
+
+  it("enrols a repeater with a password held in memory, then reads it with optional steps", async () => {
+    const { mgr, sent } = await manager();
+    const radioId = randomUUID();
+    const transport = { kind: "simulated" as const, seed: `enrol-${process.pid}`, repeaters: 2 };
+    const test = await mgr.test({ testId: randomUUID(), radioId, technology: "meshcore", transport });
+    const info = (test as Extract<Payload<"radio.test.result">, { ok: true }>).info;
+    await mgr.applySync({
+      version: 1,
+      radios: [{ radioId, technology: "meshcore", transport, publicKey: info.publicKey }],
+    });
+    const nodes = await waitFor(
+      () => sent.find((m) => m.type === "node.discovered")?.payload as Payload<"node.discovered"> | undefined,
+    );
+    const target = { publicKey: nodes.nodes[0]!.publicKey };
+    const result = (id: string) =>
+      sent.find((m) => m.type === "cmd.result" && (m.payload as Payload<"cmd.result">).commandId === id)
+        ?.payload as Payload<"cmd.result"> | undefined;
+
+    // Without the password the enrol fails at once.
+    const bare = randomUUID();
+    mgr.command({
+      commandId: bare,
+      radioId,
+      target,
+      operations: [{ kind: "enrol" }],
+      priority: "interactive",
+      timeoutMs: 20_000,
+    });
+    expect((await waitFor(() => result(bare))).results[0]).toMatchObject({ ok: false, code: "auth" });
+
+    const enrol = randomUUID();
+    mgr.setCredential(enrol, SIM_ADMIN_PASSWORD);
+    mgr.command({
+      commandId: enrol,
+      radioId,
+      target,
+      operations: [{ kind: "enrol" }],
+      priority: "interactive",
+      timeoutMs: 20_000,
+    });
+    expect((await waitFor(() => result(enrol), 20_000)).status).toBe("succeeded");
+    expect(sent.find((m) => m.type === "credential.status")?.payload).toMatchObject({
+      radioId,
+      publicKey: target.publicKey,
+      trusted: true,
+      firmware: "1.19.0",
+    });
+    // The password went with the command: nothing in what the edge sent carries it.
+    expect(JSON.stringify(sent)).not.toContain(`"${SIM_ADMIN_PASSWORD}"`);
+
+    // A setting the repeater does not know fails on its own; the read goes on.
+    const read = randomUUID();
+    mgr.command({
+      commandId: read,
+      radioId,
+      target,
+      operations: [
+        { kind: "login", role: "admin" },
+        { kind: "cli", command: "get no.such.setting", optional: true },
+        { kind: "cli", command: "get name", optional: true },
+      ],
+      priority: "read",
+      timeoutMs: 20_000,
+    });
+    const r = await waitFor(() => result(read), 20_000);
+    expect(r.status).toBe("succeeded");
+    expect(r.results.map((x) => [x.ok, x.code])).toEqual([
+      [true, undefined],
+      [false, "unsupported"],
+      [true, undefined],
+    ]);
+    expect(r.results[2]!.data).toBe("> Hilltop");
+    await mgr.stop();
+  }, 60_000);
 });

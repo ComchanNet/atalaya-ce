@@ -1,0 +1,334 @@
+// The repeater CLI, versioned. Each setting maps to a `get <name>` / `set <name> <value>` pair, and
+// the name may change between firmware releases: `names` lists each name with the first version
+// that uses it, and the newest entry not newer than the repeater's firmware wins.
+//
+// Written for repeater firmware v1.9.1 to v1.19.0. A setting the repeater does not know is shown
+// as unsupported instead of failing the read. Repeater v1.18 moved radio settings into an internal
+// settings table: re-check these names against real hardware for each new release.
+import type { ConfigFieldDescriptor, ConfigValue } from "@atalaya/driver-core";
+import { compareVersions, parseVersion } from "@atalaya/driver-core";
+
+export const REPEATER_FIRMWARE = { min: "1.9.1", knownMax: "1.19.0" } as const;
+export const COMPANION_FIRMWARE = { min: "1.11.0", knownMax: "1.19.0" } as const;
+
+/** ACL permission value for an admin client (`setperm <public key> 3`). */
+export const ACL_ADMIN = 3;
+
+export interface CliName {
+  since: string;
+  name: string;
+}
+
+export interface FieldSpec extends ConfigFieldDescriptor {
+  /** The `get`/`set` name, by firmware version (oldest first). */
+  names: CliName[];
+  /** For settings that share one command: the position in its comma-separated value. */
+  part?: number;
+  parse(raw: string): ConfigValue;
+  format(value: ConfigValue): string;
+}
+
+const since = (name: string, version: string = REPEATER_FIRMWARE.min): CliName[] => [
+  { since: version, name },
+];
+
+const num =
+  (opts: { min?: number; max?: number; integer?: boolean } = {}) =>
+  (raw: string): number => {
+    const n = Number(raw.trim());
+    if (!Number.isFinite(n)) throw new Error(`not a number: "${raw}"`);
+    if (opts.integer && !Number.isInteger(n)) throw new Error(`not a whole number: "${raw}"`);
+    return n;
+  };
+
+const bool = (raw: string): boolean => {
+  const v = raw.trim().toLowerCase();
+  if (["on", "true", "1", "yes"].includes(v)) return true;
+  if (["off", "false", "0", "no"].includes(v)) return false;
+  throw new Error(`not on/off: "${raw}"`);
+};
+
+const text = (raw: string): string => raw.trim();
+const fmtNumber = (v: ConfigValue) => String(Number(v));
+const fmtBool = (v: ConfigValue) => (v === true || v === "true" ? "on" : "off");
+const fmtText = (v: ConfigValue) =>
+  String(v)
+    .replace(/[\r\n]+/g, " ")
+    .trim();
+
+const BANDWIDTHS = ["7.8", "10.4", "15.6", "20.8", "31.25", "41.7", "62.5", "125", "250", "500"];
+
+export const FIELDS: FieldSpec[] = [
+  // Identity
+  {
+    key: "name",
+    group: "Identity",
+    label: "Name",
+    type: "text",
+    maxLength: 31,
+    danger: "safe",
+    names: since("name"),
+    parse: text,
+    format: fmtText,
+  },
+  {
+    key: "lat",
+    group: "Identity",
+    label: "Latitude",
+    type: "number",
+    min: -90,
+    max: 90,
+    step: 0.000001,
+    danger: "safe",
+    names: since("lat"),
+    parse: num(),
+    format: fmtNumber,
+  },
+  {
+    key: "lon",
+    group: "Identity",
+    label: "Longitude",
+    type: "number",
+    min: -180,
+    max: 180,
+    step: 0.000001,
+    danger: "safe",
+    names: since("lon"),
+    parse: num(),
+    format: fmtNumber,
+  },
+  // Radio: one `radio` command carries frequency, bandwidth, spreading factor and coding rate.
+  {
+    key: "radio.freq",
+    group: "Radio",
+    label: "Frequency",
+    unit: "MHz",
+    type: "number",
+    min: 150,
+    max: 960,
+    step: 0.001,
+    danger: "dangerous",
+    needsReboot: true,
+    help: "Every node on the mesh must use the same radio settings.",
+    names: since("radio"),
+    part: 0,
+    parse: num(),
+    format: fmtNumber,
+  },
+  {
+    key: "radio.bw",
+    group: "Radio",
+    label: "Bandwidth",
+    unit: "kHz",
+    type: "select",
+    options: BANDWIDTHS.map((b) => ({ value: b, label: b })),
+    danger: "dangerous",
+    needsReboot: true,
+    names: since("radio"),
+    part: 1,
+    parse: num(),
+    format: fmtNumber,
+  },
+  {
+    key: "radio.sf",
+    group: "Radio",
+    label: "Spreading factor",
+    type: "number",
+    min: 5,
+    max: 12,
+    step: 1,
+    danger: "dangerous",
+    needsReboot: true,
+    names: since("radio"),
+    part: 2,
+    parse: num({ integer: true }),
+    format: fmtNumber,
+  },
+  {
+    key: "radio.cr",
+    group: "Radio",
+    label: "Coding rate",
+    type: "number",
+    min: 5,
+    max: 8,
+    step: 1,
+    danger: "dangerous",
+    needsReboot: true,
+    names: since("radio"),
+    part: 3,
+    parse: num({ integer: true }),
+    format: fmtNumber,
+  },
+  {
+    key: "tx",
+    group: "Radio",
+    label: "TX power",
+    unit: "dBm",
+    type: "number",
+    min: 1,
+    max: 30,
+    step: 1,
+    danger: "caution",
+    help: "The highest value depends on the hardware.",
+    names: since("tx"),
+    parse: num(),
+    format: fmtNumber,
+  },
+  // Routing & adverts
+  {
+    key: "repeat",
+    group: "Routing & adverts",
+    label: "Repeat packets",
+    type: "boolean",
+    danger: "caution",
+    help: "Off turns the repeater into a listen-only node.",
+    names: since("repeat"),
+    parse: bool,
+    format: fmtBool,
+  },
+  {
+    key: "advert.interval",
+    group: "Routing & adverts",
+    label: "Zero-hop advert",
+    unit: "min",
+    type: "number",
+    min: 0,
+    max: 240,
+    step: 1,
+    danger: "safe",
+    help: "0 turns it off.",
+    names: since("advert.interval"),
+    parse: num(),
+    format: fmtNumber,
+  },
+  {
+    key: "flood.advert.interval",
+    group: "Routing & adverts",
+    label: "Flood advert",
+    unit: "h",
+    type: "number",
+    min: 0,
+    max: 48,
+    step: 1,
+    danger: "safe",
+    help: "0 turns it off.",
+    names: since("flood.advert.interval"),
+    parse: num(),
+    format: fmtNumber,
+  },
+  {
+    key: "flood.max",
+    group: "Routing & adverts",
+    label: "Flood max hops",
+    type: "number",
+    min: 0,
+    max: 64,
+    step: 1,
+    danger: "caution",
+    names: since("flood.max"),
+    parse: num({ integer: true }),
+    format: fmtNumber,
+  },
+  {
+    key: "af",
+    group: "Routing & adverts",
+    label: "Airtime factor",
+    type: "number",
+    min: 0,
+    max: 9,
+    step: 0.1,
+    danger: "caution",
+    names: since("af"),
+    parse: num(),
+    format: fmtNumber,
+  },
+  // Timing
+  {
+    key: "rxdelay",
+    group: "Timing",
+    label: "RX delay base",
+    type: "number",
+    min: 0,
+    max: 20,
+    step: 0.1,
+    danger: "caution",
+    names: since("rxdelay"),
+    parse: num(),
+    format: fmtNumber,
+  },
+  {
+    key: "txdelay",
+    group: "Timing",
+    label: "TX delay factor",
+    type: "number",
+    min: 0,
+    max: 2,
+    step: 0.1,
+    danger: "caution",
+    names: since("txdelay"),
+    parse: num(),
+    format: fmtNumber,
+  },
+  {
+    key: "direct.txdelay",
+    group: "Timing",
+    label: "Direct TX delay factor",
+    type: "number",
+    min: 0,
+    max: 2,
+    step: 0.1,
+    danger: "caution",
+    names: since("direct.txdelay"),
+    parse: num(),
+    format: fmtNumber,
+  },
+  // Access
+  {
+    key: "allow.read.only",
+    group: "Access",
+    label: "Allow read-only logins",
+    type: "boolean",
+    danger: "caution",
+    help: "Lets anyone log in with a blank password to read status.",
+    names: since("allow.read.only"),
+    parse: bool,
+    format: fmtBool,
+  },
+  {
+    key: "guest.password",
+    group: "Access",
+    label: "Guest password",
+    type: "text",
+    maxLength: 15,
+    danger: "caution",
+    writeOnly: true,
+    help: "Atalaya never reads or stores it; it can only be set.",
+    names: since("guest.password"),
+    parse: text,
+    format: fmtText,
+  },
+];
+
+export const FIELD_BY_KEY = new Map(FIELDS.map((f) => [f.key, f]));
+
+/** The CLI name of a field for the given firmware (the newest name when the firmware is unknown). */
+export function cliName(field: FieldSpec, firmware?: string | null): string | null {
+  const v = parseVersion(firmware);
+  const usable = v ? field.names.filter((n) => compareVersions(n.since, v) <= 0) : field.names;
+  return usable.at(-1)?.name ?? null;
+}
+
+/** The repeater answers `get` with "> value". Strips that prefix. */
+export function stripReplyPrefix(reply: string): string {
+  return reply.replace(/^\s*>\s?/, "").trim();
+}
+
+export type ReplyKind = "ok" | "unsupported" | "error";
+
+/** Classifies a CLI reply. Unknown commands and settings are `unsupported`, not errors. */
+export function classifyReply(reply: string): ReplyKind {
+  const r = stripReplyPrefix(reply);
+  if (/^\?\?|^unknown|unknown (command|config|param)/i.test(r)) return "unsupported";
+  if (/^(err|error)\b/i.test(r)) return "error";
+  return "ok";
+}

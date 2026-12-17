@@ -1,4 +1,5 @@
 import { Badge } from "@/components/ui/badge";
+import { statusOf } from "@/lib/repeater-status";
 
 export function EdgeStatusBadge({
   online,
@@ -57,6 +58,15 @@ export function CommandStatusBadge({ status }: { status: string }) {
   return (
     <Badge variant="primary" pulse>
       Waiting
+    </Badge>
+  );
+}
+
+export function RepeaterStatusBadge({ status }: { status: string }) {
+  const s = statusOf(status);
+  return (
+    <Badge variant={s.variant} pulse={s.pulse}>
+      {s.label}
     </Badge>
   );
 }
