@@ -57,7 +57,7 @@ export function SignInForm({ next, strategies }: { next: string; strategies: Str
           </Button>
           <Link
             href="/forgot-password"
-            className="text-center text-sm text-muted-foreground hover:text-foreground"
+            className="text-center text-[13px] font-medium text-primary-strong hover:text-[#2f1a94]"
           >
             Forgot your password?
           </Link>

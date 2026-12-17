@@ -5,15 +5,16 @@ export function Alert({
   className,
   variant = "default",
   ...props
-}: React.ComponentProps<"div"> & { variant?: "default" | "destructive" | "success" }) {
+}: React.ComponentProps<"div"> & { variant?: "default" | "destructive" | "success" | "info" }) {
   return (
     <div
       role={variant === "destructive" ? "alert" : "status"}
       className={cn(
-        "rounded-md border px-3 py-2 text-sm",
-        variant === "default" && "border-border bg-muted",
-        variant === "destructive" && "border-destructive/40 bg-destructive/10 text-destructive",
-        variant === "success" && "border-success/40 bg-success/10 text-success",
+        "rounded-xl border px-3 py-2.5 text-[13px] leading-normal",
+        variant === "default" && "border-border bg-surface text-foreground-2",
+        variant === "destructive" && "border-[#f3c7c1] bg-destructive-bg text-destructive-fg",
+        variant === "success" && "border-[#bfe8d6] bg-success-bg text-success-fg",
+        variant === "info" && "border-info-line bg-info-bg text-info-fg",
         className,
       )}
       {...props}

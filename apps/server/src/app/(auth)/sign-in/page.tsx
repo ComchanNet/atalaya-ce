@@ -23,7 +23,7 @@ export default async function SignInPage({
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Sign in</CardTitle>
+        <CardTitle className="text-2xl tracking-[-0.01em]">Sign in</CardTitle>
         <CardDescription>Accounts are created by a site admin.</CardDescription>
       </CardHeader>
       <CardContent className="grid gap-4">

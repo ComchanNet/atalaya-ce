@@ -25,7 +25,7 @@ export default function ForgotPasswordPage() {
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Reset your password</CardTitle>
+        <CardTitle className="text-2xl tracking-[-0.01em]">Reset your password</CardTitle>
         <CardDescription>We will email you a link to choose a new one.</CardDescription>
       </CardHeader>
       <CardContent className="grid gap-4">
@@ -43,7 +43,10 @@ export default function ForgotPasswordPage() {
             </Button>
           </form>
         )}
-        <Link href="/sign-in" className="text-center text-sm text-muted-foreground hover:text-foreground">
+        <Link
+          href="/sign-in"
+          className="text-center text-[13px] font-medium text-primary-strong hover:text-[#2f1a94]"
+        >
           Back to sign in
         </Link>
       </CardContent>

@@ -1,5 +1,4 @@
 "use client";
-import { LogOut } from "lucide-react";
 import { useRouter } from "next/navigation";
 import type * as React from "react";
 import { Button } from "@/components/ui/button";
@@ -18,7 +17,6 @@ export function SignOutButton(props: Omit<React.ComponentProps<typeof Button>, "
         router.refresh();
       }}
     >
-      <LogOut />
       Sign out
     </Button>
   );

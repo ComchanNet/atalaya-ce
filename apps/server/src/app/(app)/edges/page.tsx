@@ -1,117 +1,167 @@
 import { edges, radios } from "@atalaya/db";
-import { count, desc, eq } from "drizzle-orm";
+import type { TransportConfig } from "@atalaya/protocol";
+import { asc, desc, eq, inArray } from "drizzle-orm";
 import type { Metadata } from "next";
 import Link from "next/link";
-import { LiveRefresh } from "@/components/live-refresh";
-import { EdgeStatusBadge } from "@/components/status-badges";
+import { PageHeader } from "@/components/page-header";
+import { EdgeStatusBadge, LinkBadge, RadioStatusBadge } from "@/components/status-badges";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
+import { env } from "@/env";
 import { timeAgo } from "@/lib/format";
+import { cn } from "@/lib/utils";
 import { requireUser } from "@/server/auth/session";
 import { db } from "@/server/db";
 import { edgesOnline } from "@/server/gateway/bus";
 import { redis } from "@/server/redis";
-import { env } from "@/env";
 import { CreateEdgeForm } from "./create-edge-form";
 
-export const metadata: Metadata = { title: "Edges" };
+export const metadata: Metadata = { title: "Connected radios" };
 
-export default async function EdgesPage() {
-  const user = await requireUser();
-  const rows = await db()
-    .select({
-      id: edges.id,
-      name: edges.name,
-      keyPrefix: edges.keyPrefix,
-      lastSeenAt: edges.lastSeenAt,
-      revokedAt: edges.revokedAt,
-      agentVersion: edges.agentVersion,
-      radioSetVersion: edges.radioSetVersion,
-      radioSetAppliedVersion: edges.radioSetAppliedVersion,
-      radios: count(radios.id),
-    })
-    .from(edges)
-    .leftJoin(radios, eq(radios.edgeId, edges.id))
-    .where(eq(edges.ownerId, user.id))
-    .groupBy(edges.id)
-    .orderBy(desc(edges.createdAt));
-  const online = await edgesOnline(
-    redis(),
-    rows.map((r) => r.id),
+const transportLabel = (t: TransportConfig) =>
+  t.kind === "usb"
+    ? `USB · ${t.path}`
+    : t.kind === "tcp"
+      ? `TCP · ${t.host}:${t.port}`
+      : `Simulated · ${t.seed}`;
+
+function EdgeIcon() {
+  return (
+    <svg
+      viewBox="0 0 32 32"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className="size-7"
+    >
+      <rect x="4" y="9" width="24" height="15" rx="2.5" />
+      <path d="M9 24v3M23 24v3M9 14h6M9 18h4" />
+      <circle cx="22" cy="16.5" r="1.6" />
+    </svg>
   );
+}
+
+export default async function ConnectedRadiosPage() {
+  const user = await requireUser();
+  const edgeRows = await db()
+    .select()
+    .from(edges)
+    .where(eq(edges.ownerId, user.id))
+    .orderBy(desc(edges.createdAt));
+  const ids = edgeRows.map((e) => e.id);
+  const [radioRows, online] = await Promise.all([
+    ids.length
+      ? db().select().from(radios).where(inArray(radios.edgeId, ids)).orderBy(asc(radios.createdAt))
+      : Promise.resolve([]),
+    edgesOnline(redis(), ids),
+  ]);
+  const activeRadios = radioRows.filter((r) => r.status === "active");
+  const connected = activeRadios.filter((r) => r.linkStatus === "connected" && online.has(r.edgeId)).length;
 
   return (
-    <div className="grid max-w-5xl gap-6">
-      <LiveRefresh />
-      <header>
-        <h1 className="text-2xl font-semibold tracking-tight">Edges</h1>
-        <p className="text-sm text-muted-foreground">
-          An edge runs next to your companion radios and connects them to Atalaya. It needs only its key and
-          this server&apos;s address; radios are added here once it is online.
-        </p>
-      </header>
+    <div className="grid max-w-5xl grid-cols-[minmax(0,1fr)] gap-5">
+      <PageHeader
+        crumb={
+          <>
+            <Link href="/settings" className="hover:text-foreground">
+              Settings
+            </Link>{" "}
+            / Connected radios
+          </>
+        }
+        title="Connected radios"
+        description={`${activeRadios.length} ${activeRadios.length === 1 ? "radio" : "radios"} · ${connected} connected. Each radio is plugged into an edge: a small client that runs next to it and connects it to Atalaya.`}
+      />
+
+      <div className="grid gap-3">
+        {edgeRows.length === 0 ? (
+          <p className="rounded-[14px] border border-dashed border-primary-selected bg-card p-5 text-[13px] text-muted-foreground">
+            No edges yet. Create one below, run it next to your radio, then add the radio on its page.
+          </p>
+        ) : null}
+        {edgeRows.map((e) => {
+          const isOnline = online.has(e.id);
+          const mine = radioRows.filter((r) => r.edgeId === e.id);
+          return (
+            <Link
+              key={e.id}
+              href={`/edges/${e.id}`}
+              className="flex items-start gap-3 rounded-[14px] border border-border bg-card p-3 hover:border-primary-selected hover:bg-surface"
+            >
+              <span className="relative grid size-11 shrink-0 place-items-center rounded-xl bg-primary-soft text-primary-strong">
+                <EdgeIcon />
+                <span
+                  aria-hidden
+                  className={cn(
+                    "absolute -right-0.5 -bottom-0.5 size-3 rounded-full border-2 border-white",
+                    e.revokedAt ? "bg-destructive" : isOnline ? "bg-success" : "bg-neutral",
+                  )}
+                />
+              </span>
+              <span className="grid min-w-0 flex-1 gap-1">
+                <span className="flex flex-wrap items-baseline justify-between gap-2">
+                  <span className="truncate font-semibold">{e.name}</span>
+                  <EdgeStatusBadge online={isOnline} revoked={!!e.revokedAt} everSeen={!!e.lastSeenAt} />
+                </span>
+                <span className="text-xs text-muted-foreground">
+                  Edge <span className="font-mono text-primary-strong">atl_edge_{e.keyPrefix}</span>
+                  {e.agentVersion ? ` · agent ${e.agentVersion}` : ""} · last seen{" "}
+                  {isOnline ? "now" : timeAgo(e.lastSeenAt)}
+                  {e.radioSetAppliedVersion < e.radioSetVersion ? " · radio changes pending" : ""}
+                </span>
+                {mine.length ? (
+                  <span className="mt-1.5 grid gap-1.5">
+                    {mine.map((r) => (
+                      <span
+                        key={r.id}
+                        className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-[10px] bg-surface px-3 py-2 text-xs"
+                      >
+                        <span className="text-[13px] font-semibold">{r.name}</span>
+                        <span className="text-muted-foreground">
+                          {transportLabel(r.transportConfig as TransportConfig)}
+                        </span>
+                        <span className="ml-auto flex gap-1.5">
+                          <RadioStatusBadge status={r.status} />
+                          {r.status === "active" && isOnline ? <LinkBadge state={r.linkStatus} /> : null}
+                        </span>
+                      </span>
+                    ))}
+                  </span>
+                ) : (
+                  <span className="mt-1 text-xs text-muted-foreground">
+                    {e.revokedAt
+                      ? "Revoked."
+                      : isOnline
+                        ? "No radios yet. Open it to add one."
+                        : "No radios yet."}
+                  </span>
+                )}
+              </span>
+            </Link>
+          );
+        })}
+      </div>
+
       <Card>
         <CardHeader>
-          <CardTitle>New edge</CardTitle>
-          <CardDescription>Creates an API key for one edge client.</CardDescription>
+          <CardTitle>Add an edge</CardTitle>
+          <CardDescription>
+            Creates an API key for one edge client. It needs only the key and this server&apos;s address;
+            radios are added on its page once it is online.
+          </CardDescription>
         </CardHeader>
         <CardContent>
           <CreateEdgeForm publicUrl={env().ATALAYA_PUBLIC_URL} image={env().ATALAYA_EDGE_IMAGE} />
         </CardContent>
       </Card>
-      <Card>
-        <CardHeader>
-          <CardTitle>Your edges</CardTitle>
-        </CardHeader>
-        <CardContent className="px-2">
-          {rows.length === 0 ? (
-            <p className="px-3 pb-2 text-sm text-muted-foreground">No edges yet.</p>
-          ) : (
-            <Table>
-              <THead>
-                <TR>
-                  <TH>Edge</TH>
-                  <TH>Status</TH>
-                  <TH>Radios</TH>
-                  <TH>Radio sync</TH>
-                  <TH>Last seen</TH>
-                </TR>
-              </THead>
-              <TBody>
-                {rows.map((e) => (
-                  <TR key={e.id}>
-                    <TD>
-                      <Link href={`/edges/${e.id}`} className="font-medium hover:underline">
-                        {e.name}
-                      </Link>
-                      <p className="font-mono text-xs text-muted-foreground">atl_edge_{e.keyPrefix}_…</p>
-                    </TD>
-                    <TD>
-                      <EdgeStatusBadge
-                        online={online.has(e.id)}
-                        revoked={!!e.revokedAt}
-                        everSeen={!!e.lastSeenAt}
-                      />
-                    </TD>
-                    <TD className="tabular-nums">{e.radios}</TD>
-                    <TD>
-                      {e.radioSetAppliedVersion >= e.radioSetVersion ? (
-                        <span className="text-sm text-muted-foreground">Up to date</span>
-                      ) : (
-                        <Badge variant="warning">Pending</Badge>
-                      )}
-                    </TD>
-                    <TD className="text-muted-foreground">
-                      {online.has(e.id) ? "now" : timeAgo(e.lastSeenAt)}
-                    </TD>
-                  </TR>
-                ))}
-              </TBody>
-            </Table>
-          )}
-        </CardContent>
-      </Card>
+      {activeRadios.length === 0 && edgeRows.some((e) => online.has(e.id)) ? (
+        <Badge variant="primary" className="justify-self-start">
+          An edge is online: open it to add a radio
+        </Badge>
+      ) : null}
     </div>
   );
 }

@@ -1,58 +1,61 @@
 import { edges, radios, repeaters } from "@atalaya/db";
-import { count, eq } from "drizzle-orm";
-import { Antenna, RadioTower, Router } from "lucide-react";
+import { and, count, eq } from "drizzle-orm";
 import type { Metadata } from "next";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import Link from "next/link";
+import { EmptyState } from "@/components/page-header";
+import { Button } from "@/components/ui/button";
 import { requireUser } from "@/server/auth/session";
 import { db } from "@/server/db";
 
-export const metadata: Metadata = { title: "Dashboard" };
+export const metadata: Metadata = { title: "Equipment" };
 
-export default async function DashboardPage() {
+export default async function EquipmentPage() {
   const user = await requireUser();
   const [[e], [r], [rp]] = await Promise.all([
     db().select({ n: count() }).from(edges).where(eq(edges.ownerId, user.id)),
-    db().select({ n: count() }).from(radios).where(eq(radios.ownerId, user.id)),
+    db()
+      .select({ n: count() })
+      .from(radios)
+      .where(and(eq(radios.ownerId, user.id), eq(radios.status, "active"))),
     db().select({ n: count() }).from(repeaters).where(eq(repeaters.ownerId, user.id)),
   ]);
-  const tiles = [
-    { label: "Edges", value: e?.n ?? 0, icon: Router, hint: "Clients that connect your radios" },
-    { label: "Radios", value: r?.n ?? 0, icon: Antenna, hint: "Companion radios on your edges" },
-    { label: "Repeaters", value: rp?.n ?? 0, icon: RadioTower, hint: "Repeaters you manage" },
-  ];
-  const empty = tiles.every((t) => t.value === 0);
+  const hasRadio = (r?.n ?? 0) > 0;
+  const hasEdge = (e?.n ?? 0) > 0;
+
+  if ((rp?.n ?? 0) === 0) {
+    return (
+      <EmptyState
+        eyebrow="Equipment"
+        title={hasRadio ? "No repeaters yet" : "Connect a radio first"}
+        actions={
+          <Button asChild variant={hasRadio ? "outline" : "default"}>
+            <Link href="/edges">{hasRadio ? "View connected radios →" : "Connect a radio →"}</Link>
+          </Button>
+        }
+      >
+        {hasRadio ? (
+          <p>
+            Your radios are connected. Adding repeaters through them, with telemetry, settings and a remote
+            CLI, arrives with the MeshCore driver in the next release.
+          </p>
+        ) : (
+          <p>
+            Atalaya reaches your repeaters over LoRa through a companion radio. Run the edge client next to
+            it,
+            {hasEdge ? " add the radio on the edge's page," : " connect it to this server,"} and the repeaters
+            it hears can be managed here.
+          </p>
+        )}
+      </EmptyState>
+    );
+  }
 
   return (
-    <div className="grid max-w-5xl gap-6">
-      <header>
-        <h1 className="text-2xl font-semibold tracking-tight">Dashboard</h1>
-        <p className="text-sm text-muted-foreground">Welcome, {user.name}.</p>
-      </header>
-      <section className="grid gap-4 sm:grid-cols-3" aria-label="Summary">
-        {tiles.map(({ label, value, icon: Icon, hint }) => (
-          <Card key={label}>
-            <CardHeader className="flex flex-row items-center justify-between pb-1">
-              <CardDescription className="font-medium text-foreground">{label}</CardDescription>
-              <Icon className="size-4 text-muted-foreground" aria-hidden />
-            </CardHeader>
-            <CardContent>
-              <p className="text-3xl font-semibold tabular-nums">{value}</p>
-              <p className="text-xs text-muted-foreground">{hint}</p>
-            </CardContent>
-          </Card>
-        ))}
-      </section>
-      {empty ? (
-        <Card>
-          <CardHeader>
-            <CardTitle>Nothing to show yet</CardTitle>
-            <CardDescription>
-              Your repeaters appear here once an edge client is connected and a companion radio is added. Edge
-              setup arrives in the next release.
-            </CardDescription>
-          </CardHeader>
-        </Card>
-      ) : null}
-    </div>
+    <EmptyState eyebrow="Equipment" title="Repeaters">
+      <p>
+        {rp?.n} repeaters. The repeater list and telemetry arrive with the MeshCore driver in the next
+        release.
+      </p>
+    </EmptyState>
   );
 }

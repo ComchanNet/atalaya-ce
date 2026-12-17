@@ -15,7 +15,9 @@ export default async function ChangePasswordPage() {
   return (
     <Card>
       <CardHeader>
-        <CardTitle>{forced ? "Choose your own password" : "Change password"}</CardTitle>
+        <CardTitle className="text-2xl tracking-[-0.01em]">
+          {forced ? "Choose your own password" : "Change password"}
+        </CardTitle>
         <CardDescription>
           {forced
             ? "You signed in with a temporary password. Replace it to continue."

@@ -409,7 +409,7 @@ Practices:
 - Mutations use Server Actions with zod validation (`next-safe-action`) and return typed results. Pages use `revalidateTag` / `updateTag` for cache invalidation after mutations.
 - `loading.tsx` / `error.tsx` / `not-found.tsx` for each segment, plus Suspense streaming for slow panels such as long telemetry ranges.
 - Anything importing secrets or the DB is marked with `import 'server-only'`. Env vars are validated at boot with zod (`@t3-oss/env-nextjs`).
-- Accessibility targets WCAG 2.2 AA. Dark mode by default with a light option, because field operators often work at night. Layouts are responsive for phone use at a site.
+- Accessibility targets WCAG 2.2 AA. The UI uses the light theme from the Atalaya design. A dark mode built on the same design tokens is a later option, since field operators often work at night. Layouts are responsive for phone use at a site.
 - Security: strict CSP with nonces, secure/HttpOnly/SameSite cookies, CSRF protection (built into Server Actions; explicit for REST), and rate limiting through Redis on auth and CLI endpoints.
 
 ---

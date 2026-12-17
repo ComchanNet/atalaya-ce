@@ -17,14 +17,19 @@ export default async function ResetPasswordPage({
   return (
     <Card>
       <CardHeader>
-        <CardTitle>{isSetup ? "Finish setting up your account" : "Choose a new password"}</CardTitle>
+        <CardTitle className="text-2xl tracking-[-0.01em]">
+          {isSetup ? "Finish setting up your account" : "Choose a new password"}
+        </CardTitle>
         <CardDescription>Use at least 12 characters.</CardDescription>
       </CardHeader>
       <CardContent className="grid gap-4">
         {error || !token ? (
           <>
             <Alert variant="destructive">This link is invalid or has expired.</Alert>
-            <Link href="/forgot-password" className="text-center text-sm text-primary hover:underline">
+            <Link
+              href="/forgot-password"
+              className="text-center text-[13px] font-medium text-primary-strong hover:text-[#2f1a94]"
+            >
               Request a new link
             </Link>
           </>

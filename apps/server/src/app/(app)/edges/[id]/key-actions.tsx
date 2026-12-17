@@ -33,6 +33,7 @@ export function KeyActions({
         }}
         fields={{ edgeId }}
         variant="destructive"
+        size="default"
         confirm={`Delete ${name}? This cannot be undone.`}
       >
         Delete edge
@@ -40,7 +41,7 @@ export function KeyActions({
     );
   }
   return (
-    <div className="grid gap-3">
+    <div className="grid max-w-3xl gap-3">
       <div className="flex flex-wrap gap-2">
         <form
           action={rotate}
@@ -50,14 +51,15 @@ export function KeyActions({
           }}
         >
           <input type="hidden" name="edgeId" value={edgeId} />
-          <Button type="submit" size="sm" variant="outline" disabled={rotating}>
+          <Button type="submit" variant="outline" disabled={rotating}>
             Rotate key
           </Button>
         </form>
         <ActionButton
           action={revokeEdgeAction}
           fields={{ edgeId }}
-          variant="destructive"
+          variant="destructive-outline"
+          size="default"
           confirm={`Revoke ${name}'s key? The edge is disconnected and cannot reconnect with it.`}
         >
           Revoke

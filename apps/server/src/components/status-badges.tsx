@@ -16,12 +16,12 @@ export function EdgeStatusBadge({
 
 const radioStatus: Record<
   string,
-  { label: string; variant: "default" | "primary" | "success" | "warning" | "destructive" }
+  { label: string; variant: "default" | "primary" | "success" | "warning" | "destructive"; pulse?: boolean }
 > = {
   draft: { label: "Not tested", variant: "default" },
-  testing: { label: "Testing…", variant: "primary" },
+  testing: { label: "Testing", variant: "primary", pulse: true },
   test_failed: { label: "Test failed", variant: "destructive" },
-  tested: { label: "Tested: confirm it", variant: "warning" },
+  tested: { label: "Tested · confirm it", variant: "warning" },
   active: { label: "Active", variant: "success" },
   error: { label: "Error", variant: "destructive" },
   disabled: { label: "Disabled", variant: "default" },
@@ -29,33 +29,34 @@ const radioStatus: Record<
 
 export function RadioStatusBadge({ status }: { status: string }) {
   const s = radioStatus[status] ?? { label: status, variant: "default" as const };
-  return <Badge variant={s.variant}>{s.label}</Badge>;
+  return (
+    <Badge variant={s.variant} pulse={s.pulse}>
+      {s.label}
+    </Badge>
+  );
 }
 
 export function LinkBadge({ state }: { state: string }) {
-  const variant =
-    state === "connected"
-      ? "success"
-      : state === "error"
-        ? "destructive"
-        : state === "connecting"
-          ? "primary"
-          : "default";
-  const label =
-    { connected: "Connected", connecting: "Connecting…", disconnected: "Disconnected", error: "Link error" }[
-      state
-    ] ?? state;
-  return <Badge variant={variant}>{label}</Badge>;
+  if (state === "connected") return <Badge variant="success">Connected</Badge>;
+  if (state === "connecting")
+    return (
+      <Badge variant="warning" pulse>
+        Connecting
+      </Badge>
+    );
+  if (state === "error") return <Badge variant="destructive">Link error</Badge>;
+  return <Badge>Disconnected</Badge>;
 }
 
+/** Command states in the design's words: OK, Waiting, No reply. */
 export function CommandStatusBadge({ status }: { status: string }) {
-  const variant =
-    status === "succeeded"
-      ? "success"
-      : ["failed", "timeout"].includes(status)
-        ? "destructive"
-        : status === "cancelled"
-          ? "default"
-          : "primary";
-  return <Badge variant={variant}>{status}</Badge>;
+  if (status === "succeeded") return <Badge variant="success">OK</Badge>;
+  if (status === "timeout") return <Badge variant="destructive">No reply</Badge>;
+  if (status === "failed") return <Badge variant="destructive">Failed</Badge>;
+  if (status === "cancelled") return <Badge>Cancelled</Badge>;
+  return (
+    <Badge variant="primary" pulse>
+      Waiting
+    </Badge>
+  );
 }

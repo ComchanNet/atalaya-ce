@@ -5,11 +5,12 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ActionButton } from "@/components/action-button";
-import { LiveRefresh } from "@/components/live-refresh";
+import { PageHeader } from "@/components/page-header";
 import { CommandStatusBadge, EdgeStatusBadge, LinkBadge, RadioStatusBadge } from "@/components/status-badges";
 import { Alert } from "@/components/ui/alert";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
+import { cn } from "@/lib/utils";
 import { env } from "@/env";
 import { shortKey, timeAgo } from "@/lib/format";
 import { requireUser } from "@/server/auth/session";
@@ -31,37 +32,72 @@ import { KeyActions } from "./key-actions";
 export const metadata: Metadata = { title: "Edge" };
 
 function transportLabel(t: TransportConfig): string {
-  if (t.kind === "usb") return `USB ${t.path}`;
-  if (t.kind === "tcp") return `TCP ${t.host}:${t.port}`;
-  return `Simulated (${t.seed})`;
+  if (t.kind === "usb") return `USB · ${t.path}`;
+  if (t.kind === "tcp") return `TCP · ${t.host}:${t.port}`;
+  return `Simulated · ${t.seed}`;
 }
 
-function RadioFacts({ info }: { info: RadioInfo }) {
-  const facts: [string, string][] = [
-    ["Name", info.name],
-    ["Public key", shortKey(info.publicKey)],
-    ...(info.firmware ? [["Firmware", info.firmware] as [string, string]] : []),
-    ...(info.radio
-      ? [
-          [
-            "Radio",
-            `${info.radio.freqMHz} MHz · BW ${info.radio.bwKHz} kHz · SF${info.radio.sf} · CR ${info.radio.cr}`,
-          ] as [string, string],
-        ]
-      : []),
-    ...(info.batteryMv ? [["Battery", `${(info.batteryMv / 1000).toFixed(2)} V`] as [string, string]] : []),
-  ];
+function RadioIcon() {
   return (
-    <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
-      {facts.map(([k, v]) => (
-        <div key={k} className="contents">
-          <dt className="text-muted-foreground">{k}</dt>
-          <dd className="font-mono text-xs leading-5">{v}</dd>
-        </div>
-      ))}
-    </dl>
+    <svg
+      viewBox="0 0 32 32"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className="size-8"
+    >
+      <rect x="9" y="8" width="14" height="19" rx="2" />
+      <rect x="13" y="5" width="6" height="3" rx="1" />
+      <rect x="12.5" y="14" width="7" height="7" rx="1" />
+      <path d="M9 12H7M9 16H7M9 20H7M9 24H7M23 12h2M23 16h2M23 20h2M23 24h2" />
+    </svg>
   );
 }
+
+/** The design's stat grid: hairline-separated cells with a label, a value and a note. */
+function StatGrid({ stats }: { stats: { label: string; value: string; sub: string }[] }) {
+  return (
+    <div className="grid grid-cols-[repeat(auto-fit,minmax(140px,1fr))] gap-px overflow-hidden rounded-[14px] border border-border bg-border">
+      {stats.map((st) => (
+        <div key={st.label} className="bg-card px-3.5 py-3">
+          <div className="text-xs text-muted-foreground">{st.label}</div>
+          <div className="font-display text-xl font-semibold tracking-[-0.01em]">{st.value}</div>
+          <div className="text-xs text-muted-foreground">{st.sub}</div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function radioStats(info: RadioInfo) {
+  return [
+    ...(info.radio
+      ? [
+          { label: "Frequency", value: `${info.radio.freqMHz} MHz`, sub: `BW ${info.radio.bwKHz} kHz` },
+          {
+            label: "Modulation",
+            value: `SF${info.radio.sf} · CR${info.radio.cr}`,
+            sub: "spreading · coding",
+          },
+          ...(info.radio.txPowerDbm !== undefined
+            ? [{ label: "TX power", value: `${info.radio.txPowerDbm} dBm`, sub: "transmit" }]
+            : []),
+        ]
+      : []),
+    ...(info.batteryMv
+      ? [{ label: "Battery", value: `${(info.batteryMv / 1000).toFixed(2)} V`, sub: "companion" }]
+      : []),
+  ];
+}
+
+function took(ms: number): string {
+  return ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`;
+}
+
+const timeFmt = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
 function summarize(cmd: { status: string; error: string | null; result: unknown }): string {
   if (cmd.error) return cmd.error;
@@ -123,186 +159,216 @@ export default async function EdgePage({ params }: { params: Promise<{ id: strin
     if (c.targetPublicKey && !lastCheck.has(c.targetPublicKey)) lastCheck.set(c.targetPublicKey, c);
   const revoked = !!edge.revokedAt;
 
+  const transport = (r: (typeof radioRows)[number]) => transportLabel(r.transportConfig as TransportConfig);
+
   return (
-    <div className="grid max-w-5xl gap-6">
-      <LiveRefresh edgeId={edge.id} />
-      <header className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <Link href="/edges" className="text-sm text-muted-foreground hover:text-foreground">
-            ← Edges
-          </Link>
-          <h1 className="flex items-center gap-3 text-2xl font-semibold tracking-tight">
-            {edge.name}
-            <EdgeStatusBadge online={isOnline} revoked={revoked} everSeen={!!edge.lastSeenAt} />
-          </h1>
-          <p className="text-sm text-muted-foreground">
-            Key <span className="font-mono">atl_edge_{edge.keyPrefix}_…</span>
+    <div className="grid max-w-6xl grid-cols-[minmax(0,1fr)] gap-5">
+      <PageHeader
+        crumb={
+          <>
+            <Link href="/edges" className="hover:text-foreground">
+              Connected radios
+            </Link>{" "}
+            / Edge
+          </>
+        }
+        title={edge.name}
+        badge={<EdgeStatusBadge online={isOnline} revoked={revoked} everSeen={!!edge.lastSeenAt} />}
+        description={
+          <>
+            Key <span className="font-mono text-primary-strong">atl_edge_{edge.keyPrefix}_…</span>
             {edge.agentVersion ? ` · agent ${edge.agentVersion}` : ""} · last seen{" "}
             {isOnline ? "now" : timeAgo(edge.lastSeenAt)}
             {edge.radioSetAppliedVersion < edge.radioSetVersion ? " · radio changes not yet applied" : ""}
-          </p>
-        </div>
-        <KeyActions
-          edgeId={edge.id}
-          name={edge.name}
-          revoked={revoked}
-          publicUrl={env().ATALAYA_PUBLIC_URL}
-          image={env().ATALAYA_EDGE_IMAGE}
-        />
-      </header>
+          </>
+        }
+        actions={
+          <KeyActions
+            edgeId={edge.id}
+            name={edge.name}
+            revoked={revoked}
+            publicUrl={env().ATALAYA_PUBLIC_URL}
+            image={env().ATALAYA_EDGE_IMAGE}
+          />
+        }
+      />
 
       {revoked ? (
         <Alert variant="destructive">This edge&apos;s key is revoked. It cannot connect again.</Alert>
       ) : null}
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Radios</CardTitle>
-          <CardDescription>
-            Each radio is tested by the edge before you confirm it. Confirmed radios stay connected and
-            reconnect on their own.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="grid gap-4">
-          {radioRows.length === 0 ? <p className="text-sm text-muted-foreground">No radios yet.</p> : null}
-          {radioRows.map((r) => {
-            const info = r.selfInfo as RadioInfo | null;
-            const radioNodes = nodes.filter((n) => n.radioId === r.id);
-            return (
-              <section
-                key={r.id}
-                className="grid gap-3 rounded-md border border-border p-4"
-                aria-label={r.name}
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="font-medium">{r.name}</h3>
-                    <RadioStatusBadge status={r.status} />
-                    {r.status === "active" ? <LinkBadge state={r.linkStatus} /> : null}
-                    <span className="text-xs text-muted-foreground">
-                      {transportLabel(r.transportConfig as TransportConfig)}
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    {r.status === "tested" ? (
-                      <ActionButton action={confirmRadioAction} fields={{ radioId: r.id }} variant="default">
-                        Confirm radio
-                      </ActionButton>
-                    ) : null}
-                    {["draft", "test_failed", "tested", "disabled"].includes(r.status) ? (
-                      <ActionButton action={testRadioAction} fields={{ radioId: r.id }}>
-                        {r.status === "draft" ? "Test" : "Test again"}
-                      </ActionButton>
-                    ) : null}
-                    {r.status === "active" ? (
-                      <ActionButton
-                        action={disableRadioAction}
-                        fields={{ radioId: r.id }}
-                        confirm={`Disable ${r.name}? The edge closes its link.`}
-                      >
-                        Disable
-                      </ActionButton>
-                    ) : null}
-                    {r.status === "disabled" && r.confirmedAt ? (
-                      <ActionButton action={enableRadioAction} fields={{ radioId: r.id }}>
-                        Enable
-                      </ActionButton>
-                    ) : null}
-                    {r.status !== "active" && r.status !== "testing" ? (
-                      <ActionButton
-                        action={removeRadioAction}
-                        fields={{ radioId: r.id }}
-                        variant="ghost"
-                        className="text-destructive"
-                        confirm={`Remove ${r.name}?`}
-                      >
-                        Remove
-                      </ActionButton>
-                    ) : null}
-                  </div>
+      {radioRows.length === 0 ? (
+        <p className="rounded-[14px] border border-dashed border-primary-selected bg-card p-5 text-[13px] text-muted-foreground">
+          No radios on this edge yet.{" "}
+          {isOnline ? "Add one below; the edge tests it right away." : "Add one once the edge is online."}
+        </p>
+      ) : null}
+
+      {radioRows.map((r) => {
+        const info = r.selfInfo as RadioInfo | null;
+        const radioNodes = nodes.filter((n) => n.radioId === r.id);
+        const showInfo = info && r.status !== "test_failed";
+        return (
+          <section
+            key={r.id}
+            aria-label={r.name}
+            className="grid grid-cols-[minmax(0,1fr)] gap-4 rounded-[20px] border border-border bg-card p-5 max-sm:p-4"
+          >
+            <div className="flex flex-wrap items-center gap-3.5">
+              <span className="relative grid size-[52px] shrink-0 place-items-center rounded-[14px] bg-primary-soft text-primary-strong">
+                <RadioIcon />
+                <span
+                  aria-hidden
+                  className={cn(
+                    "absolute -right-0.5 -bottom-0.5 size-3 rounded-full border-2 border-white",
+                    r.status === "active" && isOnline && r.linkStatus === "connected"
+                      ? "bg-success"
+                      : r.status === "active" && isOnline
+                        ? "bg-warning"
+                        : "bg-neutral",
+                  )}
+                />
+              </span>
+              <div className="grid min-w-44 flex-1 gap-0.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="font-display text-lg font-semibold">{r.name}</h2>
+                  <RadioStatusBadge status={r.status} />
+                  {r.status === "active" && isOnline ? <LinkBadge state={r.linkStatus} /> : null}
                 </div>
-                {r.status === "test_failed" && r.lastTestError ? (
-                  <Alert variant="destructive">{r.lastTestError}</Alert>
-                ) : null}
-                {r.status === "active" && r.linkError ? (
-                  <Alert variant="destructive">{r.linkError}</Alert>
-                ) : null}
-                {info && r.status !== "test_failed" ? <RadioFacts info={info} /> : null}
+                <div className="text-[13px] text-muted-foreground">
+                  {showInfo ? (
+                    <>
+                      {info.model ?? "MeshCore companion"}
+                      {info.firmware ? ` · firmware ${info.firmware}` : ""} · public key{" "}
+                      <span className="font-mono text-primary-strong">{shortKey(info.publicKey)}</span> ·{" "}
+                    </>
+                  ) : null}
+                  {transport(r)}
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2">
                 {r.status === "tested" ? (
-                  <p className="text-sm text-muted-foreground">
-                    If this is the radio you expect, confirm it to connect it for good.
-                  </p>
+                  <ActionButton
+                    action={confirmRadioAction}
+                    fields={{ radioId: r.id }}
+                    variant="default"
+                    size="default"
+                  >
+                    Confirm radio →
+                  </ActionButton>
+                ) : null}
+                {["draft", "test_failed", "tested", "disabled"].includes(r.status) ? (
+                  <ActionButton action={testRadioAction} fields={{ radioId: r.id }} size="default">
+                    {r.status === "draft" ? "Test" : "Test again"}
+                  </ActionButton>
                 ) : null}
                 {r.status === "active" ? (
-                  <div className="grid gap-2">
-                    <div className="flex items-center justify-between">
-                      <h4 className="text-sm font-medium">Nodes this radio has heard</h4>
-                      <ActionButton action={discoverNodesAction} fields={{ radioId: r.id }} variant="ghost">
-                        Refresh
-                      </ActionButton>
-                    </div>
-                    {radioNodes.length === 0 ? (
-                      <p className="text-sm text-muted-foreground">None yet.</p>
-                    ) : (
-                      <Table>
-                        <THead>
-                          <TR>
-                            <TH>Node</TH>
-                            <TH>Type</TH>
-                            <TH>Last advert</TH>
-                            <TH>Last check</TH>
-                            <TH className="text-right">
-                              <span className="sr-only">Actions</span>
-                            </TH>
-                          </TR>
-                        </THead>
-                        <TBody>
-                          {radioNodes.map((n) => {
-                            const check = lastCheck.get(n.publicKey);
-                            return (
-                              <TR key={n.publicKey}>
-                                <TD>
-                                  <p className="font-medium">{n.name}</p>
-                                  <p className="font-mono text-xs text-muted-foreground">
-                                    {shortKey(n.publicKey)}
-                                  </p>
-                                </TD>
-                                <TD className="capitalize text-muted-foreground">{n.nodeType}</TD>
-                                <TD className="text-muted-foreground">{timeAgo(n.lastAdvertAt)}</TD>
-                                <TD className="max-w-64 text-xs">
-                                  {check ? (
-                                    <span className="flex flex-wrap items-center gap-2">
-                                      <CommandStatusBadge status={check.status} />
-                                      <span className="text-muted-foreground">{summarize(check)}</span>
-                                    </span>
-                                  ) : (
-                                    <span className="text-muted-foreground">—</span>
-                                  )}
-                                </TD>
-                                <TD className="text-right">
-                                  {n.nodeType === "repeater" ? (
-                                    <ActionButton
-                                      action={checkNodeStatusAction}
-                                      fields={{ radioId: r.id, publicKey: n.publicKey }}
-                                      variant="ghost"
-                                    >
-                                      Check status
-                                    </ActionButton>
-                                  ) : null}
-                                </TD>
-                              </TR>
-                            );
-                          })}
-                        </TBody>
-                      </Table>
-                    )}
-                  </div>
+                  <ActionButton
+                    action={disableRadioAction}
+                    fields={{ radioId: r.id }}
+                    size="default"
+                    confirm={`Disable ${r.name}? The edge closes its link.`}
+                  >
+                    Disable
+                  </ActionButton>
                 ) : null}
-              </section>
-            );
-          })}
-        </CardContent>
-      </Card>
+                {r.status === "disabled" && r.confirmedAt ? (
+                  <ActionButton action={enableRadioAction} fields={{ radioId: r.id }} size="default">
+                    Enable
+                  </ActionButton>
+                ) : null}
+                {r.status !== "active" && r.status !== "testing" ? (
+                  <ActionButton
+                    action={removeRadioAction}
+                    fields={{ radioId: r.id }}
+                    variant="destructive-outline"
+                    size="default"
+                    confirm={`Remove ${r.name}?`}
+                  >
+                    Remove
+                  </ActionButton>
+                ) : null}
+              </div>
+            </div>
+
+            {r.status === "test_failed" && r.lastTestError ? (
+              <Alert variant="destructive">{r.lastTestError}</Alert>
+            ) : null}
+            {r.status === "active" && r.linkError ? <Alert variant="destructive">{r.linkError}</Alert> : null}
+            {r.status === "tested" ? (
+              <Alert variant="info">
+                This is what answered the test. If it is the radio you expect, confirm it to keep it
+                connected.
+              </Alert>
+            ) : null}
+            {showInfo && radioStats(info).length ? <StatGrid stats={radioStats(info)} /> : null}
+
+            {r.status === "active" ? (
+              <div className="grid gap-2">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="font-display text-base font-semibold">Nodes this radio has heard</h3>
+                  <ActionButton action={discoverNodesAction} fields={{ radioId: r.id }} variant="ghost">
+                    Refresh
+                  </ActionButton>
+                </div>
+                {radioNodes.length === 0 ? (
+                  <p className="text-[13px] text-muted-foreground">None yet.</p>
+                ) : (
+                  <Table>
+                    <THead>
+                      <TR>
+                        <TH>Node</TH>
+                        <TH>Type</TH>
+                        <TH>Last advert</TH>
+                        <TH>Last check</TH>
+                        <TH className="text-right">
+                          <span className="sr-only">Actions</span>
+                        </TH>
+                      </TR>
+                    </THead>
+                    <TBody>
+                      {radioNodes.map((n) => {
+                        const check = lastCheck.get(n.publicKey);
+                        return (
+                          <TR key={n.publicKey}>
+                            <TD>
+                              <p className="font-semibold">{n.name}</p>
+                              <p className="font-mono text-xs text-primary-strong">{shortKey(n.publicKey)}</p>
+                            </TD>
+                            <TD className="capitalize text-foreground-2">{n.nodeType}</TD>
+                            <TD className="whitespace-nowrap text-foreground-2">{timeAgo(n.lastAdvertAt)}</TD>
+                            <TD className="max-w-72 text-xs">
+                              {check ? (
+                                <span className="flex flex-wrap items-center gap-2">
+                                  <CommandStatusBadge status={check.status} />
+                                  <span className="text-foreground-2">{summarize(check)}</span>
+                                </span>
+                              ) : (
+                                <span className="text-muted-foreground">—</span>
+                              )}
+                            </TD>
+                            <TD className="text-right">
+                              {n.nodeType === "repeater" ? (
+                                <ActionButton
+                                  action={checkNodeStatusAction}
+                                  fields={{ radioId: r.id, publicKey: n.publicKey }}
+                                  variant="outline"
+                                >
+                                  Check status
+                                </ActionButton>
+                              ) : null}
+                            </TD>
+                          </TR>
+                        );
+                      })}
+                    </TBody>
+                  </Table>
+                )}
+              </div>
+            ) : null}
+          </section>
+        );
+      })}
 
       {!revoked ? (
         <Card>
@@ -310,7 +376,7 @@ export default async function EdgePage({ params }: { params: Promise<{ id: strin
             <CardTitle>Add a radio</CardTitle>
             <CardDescription>
               {isOnline
-                ? "The edge tests the radio as soon as you add it."
+                ? "The edge tests the radio as soon as you add it, and shows you what answered."
                 : "The edge is offline. You can add a radio now and test it once the edge connects."}
             </CardDescription>
           </CardHeader>
@@ -326,51 +392,59 @@ export default async function EdgePage({ params }: { params: Promise<{ id: strin
       ) : null}
 
       <Card>
-        <CardHeader>
-          <CardTitle>Recent commands</CardTitle>
+        <CardHeader className="flex flex-row flex-wrap items-baseline justify-between gap-2">
+          <CardTitle className="text-[17px]">Command history</CardTitle>
           <CardDescription>
-            Commands are stored before they are sent and replayed if the edge was offline.
+            {recent.length} recent · newest first · saved before sending and replayed if the edge was offline
           </CardDescription>
         </CardHeader>
         <CardContent className="px-2">
           {recent.length === 0 ? (
-            <p className="px-3 pb-2 text-sm text-muted-foreground">No commands yet.</p>
+            <p className="px-3 pb-2 text-[13px] text-muted-foreground">No commands yet.</p>
           ) : (
-            <Table>
+            <Table className="min-w-[760px]">
               <THead>
                 <TR>
-                  <TH>Queued</TH>
-                  <TH>Radio</TH>
+                  <TH>Time</TH>
                   <TH>Command</TH>
+                  <TH>Via</TH>
                   <TH>Status</TH>
-                  <TH>Result</TH>
+                  <TH>Took</TH>
+                  <TH>Reply</TH>
                 </TR>
               </THead>
               <TBody>
-                {recent.map((c) => (
-                  <TR key={c.id}>
-                    <TD className="whitespace-nowrap text-muted-foreground">{timeAgo(c.queuedAt)}</TD>
-                    <TD>{c.radioId ? radioName.get(c.radioId) : "—"}</TD>
-                    <TD>
-                      <span className="font-mono text-xs">{c.kind}</span>
-                      {c.targetPublicKey ? (
-                        <span className="text-xs text-muted-foreground">
-                          {" "}
-                          → {nodeName.get(c.targetPublicKey) ?? shortKey(c.targetPublicKey)}
-                        </span>
-                      ) : null}
-                    </TD>
-                    <TD>
-                      <CommandStatusBadge status={c.status} />
-                    </TD>
-                    <TD className="max-w-72 text-xs text-muted-foreground">
-                      {summarize(c)}
-                      {c.completedAt && c.sentAt
-                        ? ` · ${((c.completedAt.getTime() - c.sentAt.getTime()) / 1000).toFixed(1)} s`
-                        : ""}
-                    </TD>
-                  </TR>
-                ))}
+                {recent.map((c) => {
+                  const pending = !["succeeded", "failed", "timeout", "cancelled"].includes(c.status);
+                  return (
+                    <TR key={c.id} className={pending ? "bg-surface" : undefined}>
+                      <TD className="whitespace-nowrap font-mono text-xs text-muted-foreground">
+                        {timeFmt.format(c.queuedAt)}
+                      </TD>
+                      <TD className="whitespace-nowrap">
+                        <span className="font-mono text-primary-strong">{c.kind}</span>
+                        {c.targetPublicKey ? (
+                          <span className="text-foreground-2">
+                            {" "}
+                            → {nodeName.get(c.targetPublicKey) ?? shortKey(c.targetPublicKey)}
+                          </span>
+                        ) : null}
+                      </TD>
+                      <TD className="whitespace-nowrap text-foreground-2">
+                        {c.radioId ? radioName.get(c.radioId) : "—"}
+                      </TD>
+                      <TD>
+                        <CommandStatusBadge status={c.status} />
+                      </TD>
+                      <TD className="whitespace-nowrap font-mono text-xs text-foreground-2">
+                        {c.completedAt && c.sentAt ? took(c.completedAt.getTime() - c.sentAt.getTime()) : "…"}
+                      </TD>
+                      <TD className="max-w-80 truncate text-foreground-2" title={summarize(c)}>
+                        {summarize(c) || "—"}
+                      </TD>
+                    </TR>
+                  );
+                })}
               </TBody>
             </Table>
           )}
@@ -384,11 +458,11 @@ export default async function EdgePage({ params }: { params: Promise<{ id: strin
         </CardHeader>
         <CardContent>
           {ports.length === 0 ? (
-            <p className="text-sm text-muted-foreground">
+            <p className="text-[13px] text-muted-foreground">
               {isOnline ? "None." : "Reported when the edge connects."}
             </p>
           ) : (
-            <ul className="grid gap-1 text-sm">
+            <ul className="grid gap-1 text-[13px]">
               {ports.map((p) => (
                 <li key={p.path} className="font-mono text-xs">
                   {p.byId ?? p.path}

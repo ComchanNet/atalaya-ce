@@ -42,8 +42,8 @@ export function CreateEdgeForm({ publicUrl, image }: { publicUrl: string; image:
           />
         </Field>
       </div>
-      <Button type="submit" disabled={pending} className="mb-5">
-        {pending ? "Creating…" : "Create edge"}
+      <Button type="submit" disabled={pending} className="mb-[22px]">
+        {pending ? "Creating…" : "Create edge →"}
       </Button>
     </form>
   );

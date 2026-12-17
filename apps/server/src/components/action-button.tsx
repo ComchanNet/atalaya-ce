@@ -36,7 +36,9 @@ export function ActionButton({
       >
         {children}
       </Button>
-      {state && !state.ok ? <span className="max-w-xs text-xs text-destructive">{state.message}</span> : null}
+      {state && !state.ok ? (
+        <span className="max-w-xs text-xs text-destructive-fg">{state.message}</span>
+      ) : null}
     </span>
   );
 }

@@ -3,13 +3,16 @@ import { Check, Copy } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 
-function CopyButton({ text, label }: { text: string; label: string }) {
+function CopyButton({ text, label, dark = false }: { text: string; label: string; dark?: boolean }) {
   const [copied, setCopied] = useState(false);
   return (
     <Button
       type="button"
       variant="outline"
       size="sm"
+      className={
+        dark ? "h-8 rounded-lg border-[#3a3666] bg-[#1e1b3a] text-[#e9e7f5] hover:bg-[#2b2850]" : undefined
+      }
       onClick={async () => {
         await navigator.clipboard.writeText(text);
         setCopied(true);
@@ -44,21 +47,24 @@ export function KeyReveal({
   ].join("\n");
 
   return (
-    <div className="grid gap-3 rounded-md border border-accent/50 bg-accent/10 p-4">
-      <p className="text-sm font-medium">Copy this key now. It is shown only once.</p>
+    <div className="grid gap-3 rounded-2xl border border-[#f5d9a8] bg-warning-bg/60 p-4">
+      <p className="text-[13px] font-semibold text-warning-fg">Copy this key now. It is shown only once.</p>
       <div className="flex flex-wrap items-center gap-2">
-        <code className="min-w-0 flex-1 break-all rounded bg-card px-2 py-1.5 font-mono text-xs">
+        <code className="min-w-0 flex-1 break-all rounded-[10px] border border-input bg-card px-3 py-2 font-mono text-xs text-primary-strong">
           {apiKey}
         </code>
         <CopyButton text={apiKey} label="Copy key" />
       </div>
-      <p className="text-sm text-muted-foreground">
-        Run the edge next to your radios. This form exposes <code>/dev</code> so radios plugged in later can
-        be added without restarting it.
+      <p className="text-[13px] text-foreground-2">
+        Run the edge next to your radios. This command exposes <code className="font-mono">/dev</code> so
+        radios plugged in later can be added without restarting it.
       </p>
-      <pre className="overflow-x-auto rounded bg-card p-3 font-mono text-xs leading-relaxed">{snippet}</pre>
-      <div>
-        <CopyButton text={snippet} label="Copy command" />
+      <div className="overflow-hidden rounded-[18px] border border-[#23203f] bg-ink">
+        <div className="flex items-center justify-between gap-2 border-b border-[#2b2850] px-4 py-2.5">
+          <span className="text-[13px] text-[#b9b5d6]">docker run</span>
+          <CopyButton text={snippet} label="Copy command" dark />
+        </div>
+        <pre className="overflow-x-auto p-4 font-mono text-xs leading-relaxed text-[#e9e7f5]">{snippet}</pre>
       </div>
     </div>
   );

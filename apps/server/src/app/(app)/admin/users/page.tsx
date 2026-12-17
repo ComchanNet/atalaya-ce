@@ -1,6 +1,8 @@
 import { users } from "@atalaya/db";
 import { asc } from "drizzle-orm";
 import type { Metadata } from "next";
+import Link from "next/link";
+import { PageHeader } from "@/components/page-header";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
@@ -32,14 +34,19 @@ export default async function UsersPage() {
   const mailMode = mailer().kind;
 
   return (
-    <div className="grid max-w-5xl gap-6">
-      <header>
-        <h1 className="text-2xl font-semibold tracking-tight">Users</h1>
-        <p className="text-sm text-muted-foreground">
-          Create accounts and manage who can sign in. Site admins manage accounts only; access to edges and
-          repeaters is granted by their owners.
-        </p>
-      </header>
+    <div className="grid max-w-5xl grid-cols-[minmax(0,1fr)] gap-6">
+      <PageHeader
+        crumb={
+          <>
+            <Link href="/settings" className="hover:text-foreground">
+              Settings
+            </Link>{" "}
+            / Users
+          </>
+        }
+        title="Users"
+        description="Create accounts and manage who can sign in. Site admins manage accounts only; access to edges and repeaters is granted by their owners."
+      />
 
       <Card>
         <CardHeader>
@@ -80,7 +87,7 @@ export default async function UsersPage() {
               {rows.map((u) => (
                 <TR key={u.id}>
                   <TD>
-                    <p className="font-medium">{u.name}</p>
+                    <p className="font-semibold">{u.name}</p>
                     <p className="text-xs text-muted-foreground">@{u.username ?? "—"}</p>
                   </TD>
                   <TD className="text-muted-foreground">{u.email}</TD>
