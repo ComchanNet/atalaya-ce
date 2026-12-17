@@ -1,0 +1,51 @@
+import { z } from "zod";
+
+const bool = z
+  .enum(["true", "false", "1", "0"])
+  .optional()
+  .transform((v) => v === "true" || v === "1");
+
+const schema = z.object({
+  NODE_ENV: z.enum(["development", "production", "test"]).default("development"),
+  PORT: z.coerce.number().int().positive().default(3000),
+  DATABASE_URL: z.url(),
+  REDIS_URL: z.url(),
+  ATALAYA_PUBLIC_URL: z.url(),
+  BETTER_AUTH_SECRET: z.string().min(32, "BETTER_AUTH_SECRET must be at least 32 characters"),
+  ATALAYA_ROLE: z.enum(["all", "web", "worker"]).default("all"),
+  ATALAYA_AUTH_STRATEGIES: z.string().default("password"),
+  ATALAYA_ADMIN_PASSWORD: z
+    .string()
+    .min(12, "ATALAYA_ADMIN_PASSWORD must be at least 12 characters")
+    .optional(),
+  ATALAYA_ADMIN_EMAIL: z.email().default("admin@atalaya.invalid"),
+  ATALAYA_MIGRATE_ON_START: bool.default(true),
+  ATALAYA_MIGRATIONS_DIR: z.string().optional(),
+  ATALAYA_DEV_RADIOS: bool,
+  POSTAL_URL: z.string().optional(),
+  POSTAL_API_KEY: z.string().optional(),
+  MAIL_FROM: z.string().optional(),
+  LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).default("info"),
+  OTEL_EXPORTER_OTLP_ENDPOINT: z.string().optional(),
+});
+
+export type Env = z.infer<typeof schema>;
+
+let cached: Env | undefined;
+
+/** Parsed lazily so `next build` can import modules without a runtime environment. */
+export function env(): Env {
+  if (cached) return cached;
+  // Empty variables count as unset (compose passes `VAR: ${VAR:-}` through as "").
+  const raw = Object.fromEntries(Object.entries(process.env).filter(([, v]) => v !== ""));
+  const parsed = schema.safeParse(raw);
+  if (!parsed.success) {
+    const problems = parsed.error.issues.map((i) => `  ${i.path.join(".")}: ${i.message}`).join("\n");
+    throw new Error(`Invalid environment:\n${problems}`);
+  }
+  if (parsed.data.NODE_ENV === "production" && parsed.data.ATALAYA_DEV_RADIOS) {
+    throw new Error("ATALAYA_DEV_RADIOS is for development only");
+  }
+  cached = parsed.data;
+  return cached;
+}

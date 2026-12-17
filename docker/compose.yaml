@@ -1,0 +1,81 @@
+# Local stack: TimescaleDB, Redis and the Atalaya server.
+#   docker compose -f docker/compose.yaml up --build
+# On first start the server logs the generated `admin` password. Open http://localhost:3000.
+name: atalaya
+
+services:
+  postgres:
+    image: timescale/timescaledb:latest-pg17
+    environment:
+      POSTGRES_USER: atalaya
+      POSTGRES_PASSWORD: atalaya
+      POSTGRES_DB: atalaya
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U atalaya -d atalaya"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis:/data
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  server:
+    build:
+      context: ..
+      dockerfile: apps/server/Dockerfile
+    image: atalaya-server:dev
+    restart: unless-stopped
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    environment:
+      DATABASE_URL: postgres://atalaya:atalaya@postgres:5432/atalaya
+      REDIS_URL: redis://redis:6379
+      ATALAYA_PUBLIC_URL: ${ATALAYA_PUBLIC_URL:-http://localhost:3000}
+      # Local development only. Production deployments must set their own secret.
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:-local-dev-only-secret-do-not-use-in-production-0001}
+      ATALAYA_ROLE: all
+      ATALAYA_ADMIN_PASSWORD: ${ATALAYA_ADMIN_PASSWORD:-}
+      POSTAL_URL: ${POSTAL_URL:-}
+      POSTAL_API_KEY: ${POSTAL_API_KEY:-}
+      MAIL_FROM: ${MAIL_FROM:-}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    ports:
+      - "3000:3000"
+
+  # The edge client. Needs an edge API key from the UI (available from milestone 1):
+  #   ATALAYA_EDGE_KEY=atl_edge_... docker compose -f docker/compose.yaml --profile edge up
+  edge:
+    profiles: ["edge"]
+    build:
+      context: ..
+      dockerfile: apps/edge/Dockerfile
+    image: atalaya-edge:dev
+    restart: unless-stopped
+    depends_on: [server]
+    environment:
+      ATALAYA_URL: http://server:3000
+      ATALAYA_ALLOW_INSECURE: "true"
+      ATALAYA_API_KEY: ${ATALAYA_EDGE_KEY:-}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    volumes:
+      - edge-data:/data
+
+volumes:
+  postgres:
+  redis:
+  edge-data:

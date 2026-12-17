@@ -1,0 +1,527 @@
+# Atalaya — Implementation Plan
+
+Atalaya is a hosted service that helps LoRa mesh operators maintain their equipment. It keeps repeater configuration under control and records telemetry over time. MeshCore is supported first. The design keeps every technology-specific concern behind a driver interface, so other mesh stacks (for example Meshtastic) can be added later without touching the core.
+
+**Deliverables:** two Docker images.
+
+| Image | Purpose |
+|---|---|
+| `atalaya/server` | Next.js UI, REST/Server Action APIs, the edge WebSocket gateway, and background workers (scheduler, command dispatcher). Horizontally scalable; Postgres is the source of truth, and Redis carries cache, pub/sub and job queues. |
+| `atalaya/edge` | A small Node.js agent that users run next to one or more MeshCore companion radios (USB serial or TCP). It authenticates with an API key and keeps an outbound WebSocket to the server, so it works behind NAT and firewalls. Radios are added in the UI, then pushed to the edge to be tested and confirmed. |
+
+---
+
+## 1. Architecture overview
+
+```
+                         ┌───────────────────────── Hosted ─────────────────────────┐
+ Browser ──HTTPS──▶  LB  │  atalaya/server  (N replicas)                            │
+ (RSC, Server Actions,   │  ┌──────────────┐  ┌──────────────┐  ┌───────────────┐   │
+  SSE live updates)      │  │ Next.js app  │  │ Edge WS      │  │ Workers       │   │
+                         │  │ UI + API     │  │ gateway      │  │ (BullMQ)      │   │
+                         │  └──────┬───────┘  └──────┬───────┘  └──────┬────────┘   │
+                         │         └────────┬────────┴──────────┬──────┘            │
+                         │            ┌─────▼─────┐       ┌─────▼─────┐             │
+                         │            │PostgreSQL │       │  Redis    │             │
+                         │            │(truth,    │       │(cache,    │             │
+                         │            │ audit,    │       │ pub/sub,  │             │
+                         │            │ telemetry)│       │ queues,   │             │
+                         │            └───────────┘       │ presence) │             │
+                         │                                └───────────┘             │
+                         └──────────────────────────────────────▲───────────────────┘
+                                                                │ WSS (outbound from edge)
+                         ┌──────────── Operator site ───────────┴───────┐
+                         │  atalaya/edge ──USB/TCP──▶ MeshCore companion │
+                         │  (1 queue/radio)          radios (1..n)      │
+                         │                                 │  LoRa      │
+                         │                    repeaters ◀──┴──▶ repeaters│
+                         └──────────────────────────────────────────────┘
+```
+
+Key facts that shape the design (from MeshCore.js):
+
+- The edge connects to a **companion radio** (`NodeJSSerialConnection` for USB, `TCPConnection` for Wi-Fi/TCP firmware). Repeaters are **remote nodes reached over LoRa** through that radio. They appear as contacts (`AdvType.Repeater`) keyed by a 32-byte public key.
+- Remote operations go through `login(pubKey, password)`, then `getStatus`, `getTelemetry` (Cayenne LPP), `getNeighbours`, and CLI commands sent with `sendTextMessage(pubKey, text, TxtTypes.CliData)`. Replies come back as contact messages from that public key.
+- Radio airtime is scarce and the companion matches requests to responses one at a time. **Each radio needs a strict serial command queue**, generous timeouts (10–30 s for multi-hop), and spread-out scheduled work.
+- `serialport` is a native module, so the edge image must be glibc-based and multi-arch (amd64 and arm64 for Raspberry Pi).
+
+---
+
+## 2. Technology choices
+
+| Concern | Choice | Rationale |
+|---|---|---|
+| Runtime | Node.js 24 LTS, TypeScript (strict) | One language for server, edge and shared packages |
+| Monorepo | pnpm workspaces + Turborepo | Shared protocol/driver packages, cached builds |
+| Web framework | Next.js 16 App Router, React 19, RSC | Server Components for data-heavy pages; Server Actions for mutations |
+| UI | Tailwind CSS v4 + shadcn/ui (Radix), lucide icons | Accessible primitives you own; consistent design tokens |
+| Forms | react-hook-form + zod (shared schemas) | Same schema validates client, Server Action and driver |
+| Charts | shadcn/ui charts (Recharts); uPlot for dense time series | Fast rendering of long telemetry windows |
+| CLI console | xterm.js | Real terminal UX for the admin CLI |
+| ORM / migrations | Drizzle ORM + drizzle-kit | Typed SQL, good Postgres feature coverage, plain SQL migrations for TimescaleDB setup |
+| Database | PostgreSQL 17+ with TimescaleDB | Relational truth, JSONB for driver-specific config, append-only audit, hypertables and continuous aggregates for telemetry |
+| Cache / bus | Redis 7+ (or Valkey) | Cache, pub/sub fan-out between replicas, BullMQ queues, edge presence |
+| Jobs | BullMQ (job schedulers for hourly telemetry, email sending) | Distributed, deduplicated, retries, works across replicas |
+| Email | Postal via `@atech/postal`, behind a `Mailer` interface; React Email templates | Self-hosted delivery. The library is untyped CommonJS (v1.0.0), so a small typed wrapper isolates it. A log adapter prints emails and links in local development |
+| Auth | Better Auth (Drizzle adapter): username or email + password, sign-up disabled, `username` and `admin` plugins; OAuth/OIDC addable later as strategies | Self-hosted, session cookies, good Next.js integration |
+| Edge WebSocket | `ws` on a custom Node server | App Router route handlers cannot upgrade to WebSocket |
+| Browser live updates | Server-Sent Events from a route handler, fed by Redis pub/sub | One-way, proxy-friendly, no custom client protocol |
+| Validation | zod 4 | Shared between UI, API, protocol and drivers |
+| Logging / tracing | pino (JSON) + OpenTelemetry (`instrumentation.ts`) | Structured logs, traces across web → Redis → edge |
+| Testing | Vitest, Testing Library, Playwright, Testcontainers (Postgres, Redis) | Unit, integration and end-to-end with a simulated radio |
+
+---
+
+## 3. Repository layout
+
+```
+atalaya/
+├─ apps/
+│  ├─ server/                 # Next.js app + custom server (UI, API, WS gateway, workers)
+│  │  ├─ src/app/             # App Router routes
+│  │  ├─ src/server/          # server-only: dal/, services/, gateway/, workers/, auth/
+│  │  ├─ src/components/      # UI components (shadcn/ui in components/ui)
+│  │  ├─ server.ts            # custom HTTP server: Next handler + WS upgrade + workers
+│  │  └─ Dockerfile
+│  └─ edge/                   # edge agent
+│     ├─ src/                 # main.ts, ws-client.ts, radio/, queue.ts, outbox.ts
+│     └─ Dockerfile
+├─ packages/
+│  ├─ protocol/               # zod schemas + types for the edge⇄server WS protocol (versioned)
+│  ├─ driver-core/            # technology-neutral interfaces, operation types, field descriptors
+│  ├─ driver-meshcore/        # MeshCore implementation (definition + edge runtime)
+│  ├─ db/                     # Drizzle schema, migrations, seed
+│  ├─ auth-policy/            # role/capability matrix, pure functions, heavily unit-tested
+│  ├─ mailer/                 # Mailer interface, Postal adapter, log adapter, React Email templates
+│  └─ config/                 # shared tsconfig, eslint, prettier
+├─ docker/compose.yaml        # local dev: timescaledb, redis, server, edge (simulated radio)
+├─ .github/workflows/         # CI: lint, typecheck, test, build and push multi-arch images
+└─ docs/
+```
+
+---
+
+## 4. Technology driver interface (extensibility)
+
+Each technology is split into two halves. The **definition** is pure, has no I/O, and is safe to import on the server. The **edge runtime** does the I/O and runs only on the edge. The server never talks to a radio. It only plans operations, and the edge only executes them.
+
+```ts
+// packages/driver-core
+export type TechnologyId = 'meshcore' /* | 'meshtastic' | ... */;
+
+export interface TechnologyDefinition<TConfig = unknown, TTelemetry = unknown> {
+  id: TechnologyId;
+  displayName: string;
+  transportSchema: z.ZodType<TransportConfig>;  // fields for the Add radio form (usb path, tcp host/port)
+  capabilities: {
+    cli: boolean; remoteConfig: boolean; telemetry: boolean;
+    neighbours: boolean; reboot: boolean;
+  };
+
+  // Configuration model
+  configSchema: z.ZodType<TConfig>;
+  configFields: ConfigFieldDescriptor[];   // drives the generated config form (group, label, unit,
+                                            // input type, min/max, help text, danger level, needsReboot)
+
+  // Planning (pure)
+  planConfigRead(): Operation[];                              // full read when a repeater is added
+  parseConfigRead(results: OperationResult[]): TConfig;
+  diffConfig(current: TConfig, desired: TConfig): ConfigChange[];   // field-level changes only
+  planConfigApply(changes: ConfigChange[]): Operation[];      // only the commands for changed fields
+  planVerify(changes: ConfigChange[]): Operation[];           // re-read only what changed
+
+  // Telemetry
+  planTelemetryCollect(): Operation[];
+  normalizeTelemetry(results: OperationResult[]): NormalizedTelemetry<TTelemetry>;
+
+  // Safety
+  redact(op: Operation): Operation;     // hide secrets before audit/logging
+  classifyCli(command: string): 'read' | 'write' | 'dangerous';
+}
+
+export interface EdgeRuntime {
+  probe(transport: TransportConfig): Promise<RadioInfo>;     // test a radio, then close the link
+  connect(transport: TransportConfig): Promise<RadioInfo>;   // one runtime instance per radio
+  disconnect(): Promise<void>;
+  discoverNodes(): Promise<DiscoveredNode[]>;                // contacts of type repeater
+  execute(target: NodeRef, op: Operation, signal: AbortSignal): Promise<OperationResult>;
+  on(event: 'advert' | 'disconnected' | 'nodeDiscovered', cb: (e: unknown) => void): void;
+}
+
+export type Operation =
+  | { kind: 'login'; role: 'guest' | 'admin' }
+  | { kind: 'cli'; command: string; expect?: 'ok' | 'value' }
+  | { kind: 'status' } | { kind: 'telemetry' } | { kind: 'neighbours'; count?: number }
+  | { kind: 'reboot' };
+```
+
+A `DriverRegistry` on each side maps `TechnologyId` to its implementation. Repeaters, config snapshots and telemetry rows all carry a `technology` column. Common metrics go in typed columns and technology-specific data goes in JSONB, so a new driver needs no schema changes in the core tables.
+
+The edge runs a `RadioManager` that holds one `EdgeRuntime` instance and one command queue per radio, so an edge can serve several radios of different technologies. It also lists the serial ports it can see, which the UI offers when someone adds a USB radio.
+
+### 4.1 MeshCore driver specifics
+
+- **Edge runtime:** wraps `@liamcottle/meshcore.js`. `NodeJSSerialConnection(path)` for USB, `TCPConnection(host, port)` for TCP. On connect it calls `getSelfInfo`, `syncDeviceTime` and `getContacts`, and reports repeaters (`AdvType.Repeater`) as discovered nodes.
+- **Login session cache:** one login per repeater per session window, always with a blank password, which the repeater answers with the enrolled radio's saved admin rights (repeater v1.9.1 and later). Re-login on auth failure.
+- **CLI correlation:** send with `TxtTypes.CliData`. Wait for the next `CliData` contact message whose `pubKeyPrefix` matches, and allow only one outstanding CLI command per repeater. A timeout produces `timeout`, never a guessed success.
+- **Config fields (initial set):** name; radio (freq, bw, sf, cr); tx power; lat/lon; advert interval; flood advert interval; flood max; repeat on/off; airtime factor; rx/tx/direct tx delay; guest password; allow read-only. Each maps to a `get <key>` / `set <key> <value>` pair. **Pin the supported firmware versions and generate this mapping from a versioned table**, because the repeater CLI changes between releases. Read the firmware version (`ver`) during onboarding. Supported: repeater v1.9.1 and later, companion v1.11.0 and later (latest recommended); onboarding refuses older firmware with an upgrade message. A setting the repeater's version lacks shows as unsupported instead of failing. Repeater v1.18 moved radio settings into an internal settings table, so check the command names from that version on.
+- **Danger levels:** radio parameter changes (freq, bw, sf, cr) can strand a repeater off-mesh once it reboots. Mark these `dangerous`: they need typed confirmation in the UI and are Admin-only.
+- **Telemetry collected:** `getStatus` (battery mV, noise floor, last RSSI/SNR, tx queue, packets sent/received, flood/direct counters, airtime, uptime, error events, dupes) plus `getTelemetry` (LPP sensors such as voltage and temperature). Neighbours are optional, on a slower cadence such as daily.
+
+---
+
+## 5. Edge ⇄ server protocol
+
+Transport: `wss://<host>/api/edge/v1/ws`. The edge sends `Authorization: Bearer atl_edge_<key>`. Every message is a JSON envelope validated by zod on both ends (`packages/protocol`).
+
+```ts
+{ v: 1, type: string, id: string /* uuid */, ts: number, payload: unknown, replyTo?: string }
+```
+
+| Direction | Type | Purpose |
+|---|---|---|
+| edge → server | `hello` | agent and protocol version, supported technologies, serial ports it can see, version of the radio set it is running |
+| server → edge | `welcome` | edge id, heartbeat interval, limits, feature flags |
+| both | `ping` / `pong` | app-level heartbeat every 25 s (plus WS ping frames) |
+| edge → server | `edge.inventory` | serial ports currently visible (path, by-id name, USB vendor/product), sent on connect and on change |
+| server → edge | `radio.test` | `{testId, technology, transport}`; the edge opens a temporary link and does not keep it |
+| edge → server | `radio.test.result` | success with radio self-info (public key, name, firmware, radio params, battery), or the error and the step that failed |
+| server → edge | `radio.sync` | full set of confirmed radios + version; the edge connects new, reconnects changed, closes removed |
+| edge → server | `radio.sync.ack` | version applied + the state of each radio |
+| edge → server | `radio.status` | one radio connected / disconnected / error, with `radioId` |
+| server → edge | `credential.set` | `{publicKey, password}` for a one-time enrolment; held in memory only by the server, discarded by the edge after use |
+| edge → server | `credential.status` | per repeater: whether it trusts this radio as admin or guest, or the last failure; never a password |
+| server → edge | `cmd.request` | `{commandId, radioId, target: {publicKey}, operations: Operation[], timeoutMs}`; never a password; logins use a blank password, which the repeater's access list answers with admin rights |
+| edge → server | `cmd.ack` | accepted into that radio's queue (position) |
+| edge → server | `cmd.progress` | per-operation result as it completes |
+| edge → server | `cmd.result` | final status `succeeded / failed / timeout / cancelled` + results |
+| server → edge | `cmd.cancel` | cancel a queued command |
+| edge → server | `node.discovered`, `node.advert` | contacts and adverts seen by a radio, with `radioId` |
+| server → edge | `edge.revoke` | key revoked; edge disconnects and stops retrying |
+
+Rules:
+
+- **Idempotency:** `commandId` is the idempotency key. The edge remembers recently completed ids and returns the cached result if a command is resent.
+- **Delivery:** commands are persisted in Postgres *before* dispatch. On (re)connect the server replays `queued` and `sent` commands that haven't timed out. The edge persists unsent results to a small outbox file on a volume and flushes it on reconnect.
+- **Back-pressure:** the server caps in-flight commands per radio. The edge runs one serial queue per radio, so radios work in parallel, each with priorities: interactive CLI > config apply > config read > telemetry.
+- **Versioning:** `hello` advertises the protocol version. The server supports N and N-1 and rejects older versions with a clear upgrade message shown in the UI.
+- **Limits:** maximum frame size of 64 KiB, per-key connection limit (one active socket per key, where a newer connection replaces an older one), and rate limiting on handshake failures.
+
+---
+
+## 6. Multi-instance routing (Redis)
+
+- **Presence:** when a server replica accepts an edge socket, it sets `edge:{edgeId}:owner = {instanceId}` with a 60 s TTL, refreshed by heartbeat, and marks the edge online in Postgres (`last_seen_at`).
+- **Dispatch:** any replica that needs to send a command writes the `commands` row and then publishes to `instance:{instanceId}:cmd`. If no owner is present, the command stays `queued` and is replayed on connect.
+- **Results:** the owning replica updates Postgres and publishes to `repeater:{id}:events` and `user:{id}:events`. Browser SSE handlers on any replica subscribe to those channels.
+- **Revocation and kicks:** publish `instance:{id}:control` to close a socket immediately.
+- **Locks:** a Redis lock per repeater (`lock:repeater:{id}:config`) prevents two concurrent config applies.
+- **Cache:** effective-permission cache `perm:{userId}:{resourceId}` (TTL 60 s, deleted on grant changes) and latest telemetry per repeater for dashboards.
+
+---
+
+## 7. Data model (PostgreSQL)
+
+```
+users(id, username, email, name, role ('site_admin'|'user'), must_change_password,
+      disabled_at, created_by, created_at)          -- Better Auth user + username/admin plugins
+sessions, accounts, verifications                  -- Better Auth: one accounts row per sign-in strategy
+
+edges(id, owner_id → users, name, key_prefix, key_hash, created_at, last_seen_at,
+      status, agent_version, protocol_version, inventory jsonb /* serial ports seen */,
+      radio_set_version int, radio_set_applied_version int, revoked_at)
+
+radios(id, edge_id → edges, owner_id → users, name, technology,
+       transport ('usb'|'tcp'|'simulated'), transport_config jsonb /* path | host, port */,
+       status ('draft'|'testing'|'test_failed'|'tested'|'active'|'error'|'disabled'),
+       self_public_key NULL, self_info jsonb /* name, firmware, radio params */,
+       last_test_id NULL, last_tested_at, last_test_error,
+       confirmed_by → users NULL, confirmed_at, last_connected_at, created_at,
+       UNIQUE(owner_id, technology, self_public_key))
+
+properties(id, owner_id → users, name, description, location, created_at)
+
+repeaters(id, owner_id → users, property_id → properties NULL, radio_id → radios /* fixed at creation */,
+          technology, public_key, name, firmware_version,
+          trust_status jsonb /* per role: trusted_at, failed_at, last_error; reported by the edge */,
+          telemetry_enabled bool default true, telemetry_interval_min int default 60,
+          current_snapshot_id → config_snapshots, status, last_seen_at,
+          UNIQUE(owner_id, technology, public_key))
+
+grants(id, user_id → users, resource_type ('property'|'repeater'), resource_id,
+       role ('admin'|'editor'|'viewer'), granted_by → users, created_at,
+       UNIQUE(user_id, resource_type, resource_id))
+email_deliveries(id, kind ('account_setup'|'password_reset'|'share_notice'), to_email, postal_message_id, postal_token,
+                 status, error, created_at)
+
+config_snapshots(id, repeater_id, technology, config jsonb, source ('read'|'apply'|'verify'|'drift'),
+                 captured_at, command_id NULL)
+config_change_sets(id, repeater_id, requested_by, base_snapshot_id, changes jsonb,
+                   status ('pending'|'applying'|'applied'|'partial'|'failed'|'conflict'), created_at, completed_at)
+
+commands(id, repeater_id NULL, edge_id, radio_id, change_set_id NULL, kind ('config.read'|'config.apply'|'enrol'|
+         'cli'|'telemetry'|'discover'|'reboot'), operations jsonb /* redacted */, status,
+         requested_by NULL, origin ('user'|'scheduler'|'system'), attempts,
+         queued_at, sent_at, acked_at, completed_at, result jsonb, error)
+
+audit_events(id bigserial, occurred_at, actor_user_id NULL, actor_kind, action, resource_type,
+             resource_id, command_id NULL, details jsonb, ip inet, user_agent,
+             prev_hash bytea, hash bytea)            -- append-only, hash-chained
+
+telemetry_samples(repeater_id, collected_at, outcome ('ok'|'timeout'|'edge_offline'|'radio_offline'|'error'),
+                  battery_mv, noise_floor, last_rssi, last_snr, uptime_s, tx_airtime_s, rx_airtime_s,
+                  packets_recv, packets_sent, tx_queue_len, err_events, extra jsonb,
+                  PRIMARY KEY (repeater_id, collected_at))   -- TimescaleDB hypertable
+telemetry_daily                                             -- continuous aggregate (min/max/avg per day)
+
+neighbour_snapshots(repeater_id, collected_at, neighbours jsonb)
+```
+
+Notes:
+
+- **Radios:** a radio belongs to one edge, and an edge can have any number of radios. Only `active` radios are in the set pushed to the edge. `radio_set_version` goes up on every confirmed change, and `radio_set_applied_version` records what the edge last acknowledged, so the UI can show a pending sync. A companion's own public key is unique per owner, so the same radio cannot be registered twice.
+- **Users:** accounts are created only by site admins. `role` separates site admins (who manage accounts) from everyone else, and is unrelated to the per-resource Admin/Editor/Viewer roles. Each sign-in strategy a user has is a row in Better Auth's `accounts` table, so strategies can be added later without changing `users`.
+- **Repeaters stay on their radio:** `radio_id` is set when a repeater is added and never changes, because the repeater's trust is tied to that radio's identity. To reach it through another radio, remove it and add it again.
+- **Repeater passwords:** the admin password is stored by neither the server nor the edge. It is used once to enrol the radio with the repeater (§9.2a); from then on the repeater's access list holds the trust. The guest password is an ordinary config setting, hidden from Viewers with the rest of the config and redacted in logs and audit entries. The server keeps only `trust_status`, as the edge reports it.
+- **Edge API keys:** formatted as `atl_edge_<prefix>_<secret>` with 256 bits of entropy. Only a SHA-256 hash and the display prefix are stored. A key is shown once at creation, and users can rotate or revoke it.
+- **Audit immutability:** the app's DB role gets `INSERT, SELECT` only on `audit_events`. A trigger rejects `UPDATE` and `DELETE`. Each row hashes `prev_hash || canonical(row)`, so tampering is detectable. A verification job checks the chain nightly.
+- **Telemetry (TimescaleDB):** `telemetry_samples` is a hypertable on `collected_at` with 30-day chunks. The continuous aggregate `telemetry_daily` holds min, max and average per metric per repeater per day and serves charts longer than 30 days. Chunks older than 30 days are compressed (segmented by `repeater_id`). A retention policy drops raw rows after 13 months; the daily aggregate is kept. Drizzle migrations set these up in raw SQL (`create_hypertable`, `add_continuous_aggregate_policy`, `add_compression_policy`, `add_retention_policy`).
+
+---
+
+## 8. Access control
+
+Roles, from highest to lowest: **Owner** (implicit: `owner_id` on the property or repeater), **Admin**, **Editor**, **Viewer**.
+
+**Effective role** for a user on a repeater = `owner` if they own it; otherwise the highest of (grant on the repeater, grant on its property). Grants never reduce access that ownership gives.
+
+| Capability | Owner | Admin | Editor | Viewer |
+|---|:-:|:-:|:-:|:-:|
+| View telemetry and status | ✓ | ✓ | ✓ | ✓ |
+| View configuration | ✓ | ✓ | ✓ | – |
+| Edit configuration (non-dangerous fields) | ✓ | ✓ | ✓ | – |
+| Edit dangerous fields (radio params), reboot | ✓ | ✓ | – | – |
+| Use CLI console | ✓ | ✓ | – | – |
+| View audit / command history | ✓ | ✓ | own actions + config history | – |
+| Manage grants (admin, editor, viewer) | ✓ | ✓ (within scope) | – | – |
+| Remove or downgrade the owner | – | – | – | – |
+| Transfer ownership, delete repeater or property, manage edges, radios and API keys, enrol repeaters with their password | ✓ | – | – | – |
+
+Rules:
+
+- Owner access is not a grant row, so it can't be revoked through the grants API. That enforces "Admin cannot remove the owner" structurally.
+- An Admin on a **property** can manage grants on the property and on every repeater in it. An Admin on a **repeater** can manage grants only on that repeater.
+- A repeater belongs to at most one property, and the property must have the same owner.
+- All checks live in one **data access layer** (`src/server/dal`) built on pure functions in `packages/auth-policy`, e.g. `can(role, 'config:write', {dangerous})`. Pages, Server Actions, route handlers and the CLI endpoint all call the DAL. Nothing checks permissions ad hoc. `proxy.ts` (Next 16's middleware) only gates "is signed in".
+- Every grant change writes an `audit_events` row.
+- Sharing: a grant names an existing account, found by username or email. There is no sign-up, so an address without an account is refused with a note to ask a site admin. The grantee gets a notice by email through Postal (BullMQ job with retries, recorded in `email_deliveries`).
+- Only the edge's owner can add, test, confirm, change or remove that edge's radios, and enrol repeaters.
+
+### 8.1 Sign-in and site administration
+- **Embedded sign-in, no sign-up:** `/sign-in` is an app page with a username-or-email and password form. There is no sign-up page or endpoint; Better Auth runs with sign-up disabled.
+- **Bootstrap admin:** on first start, if there are no users, the server creates the site admin `admin`. Its password comes from `ATALAYA_ADMIN_PASSWORD`, or is generated and printed once to the server log. The first login must replace it. A Postgres advisory lock makes sure only one replica runs this.
+- **User manager:** site admins get `/admin/users` to list, create, disable and delete accounts, reset passwords, and grant or remove site admin. A new user gets a one-time set-password link by email through Postal, or a temporary password that must be changed at first login. The last site admin cannot be removed or demoted. The bootstrap admin creates the operator's own account here.
+- **Site admin is not resource access:** it allows managing accounts only. Edges, radios and repeaters still need ownership or a grant.
+- **Pluggable strategies:** each sign-in method is an `AuthStrategy` entry (id, label, kind `credentials` | `redirect`, Better Auth plugin), enabled via `ATALAYA_AUTH_STRATEGIES` (default `password`). The sign-in page renders a form or button per enabled strategy. A user can hold several strategies as `accounts` rows. Adding OAuth/OIDC later (Better Auth `genericOAuth` or social providers) is a new entry plus its settings. External sign-in only links to accounts a site admin already created, matched on a verified email, so the no-sign-up rule holds.
+
+---
+
+## 9. Core flows
+
+### 9.1 Edge onboarding
+1. The user creates an edge in the UI and receives the API key once, with a ready-to-copy `docker run` / compose snippet. The edge needs only the key and the server URL, because radios are added later in the UI.
+2. The edge starts, opens the WSS connection and sends `hello` with the serial ports it can see. The server verifies the key hash, binds the socket, marks the edge online, and sends `radio.sync` with any radios already confirmed.
+3. Each connected radio reports the repeater contacts it knows with `node.discovered`. The UI shows them as "available to add".
+
+### 9.1a Adding a radio (test, then confirm)
+1. The owner opens an edge and chooses **Add radio**, then picks the technology, a name and the transport. For USB the form lists the serial ports the edge reported, preferring stable `/dev/serial/by-id/...` paths. For TCP it asks for host and port.
+2. Saving creates the radio as `draft`. **Test** sends `radio.test` to the edge and sets the status to `testing`.
+3. The edge checks the settings against its local rules, opens a temporary link with `probe()`, reads the radio's self-info (for MeshCore `getSelfInfo`, `deviceQuery` and battery), then closes the link. It refuses a port that another active radio is using.
+4. The UI shows the result live: public key, name, firmware, frequency and radio parameters, and battery. On failure it shows the step that failed, such as port not found, permission denied, no response or unsupported firmware. A public key already registered to another radio is flagged.
+5. The owner **confirms**. The radio becomes `active`, `radio_set_version` goes up, and the server sends `radio.sync`. The edge connects the radio for good, starts its queue, reports `radio.status`, and acknowledges the version.
+6. The edge saves the last confirmed set to `/data/radios.json`, so after a restart it reconnects its radios before the server answers. On every sync the server's set wins.
+7. Changing a radio's transport goes through the same test and confirm steps, and the running link stays up until the new settings are confirmed. The test must report the same radio public key, because the radio's repeaters trust that identity. A disabled or removed radio drops out of the next `radio.sync`. Its repeaters show as unreachable until it is enabled again; a radio can be removed only after its repeaters are removed, because repeaters cannot move to another radio.
+
+### 9.2 Adding a repeater (initial config read)
+1. The owner picks a discovered node (or pastes a public key), picks the radio that reaches it and optionally a property, and enters the admin password, which the edge uses once to enrol its radio with the repeater (§9.2a). The chosen radio is permanent for that repeater.
+2. The server creates the repeater, then enqueues a `config.read` command from `planConfigRead()`: login(admin), `ver`, then all `get` commands.
+3. The edge executes it serially and streams progress. The server runs `parseConfigRead`, stores a `config_snapshots(source='read')` row and sets it as `current_snapshot_id`.
+4. The UI shows progress live over SSE. Partial reads are stored with per-field status (unknown fields are greyed out with a "re-read" action).
+5. The hourly telemetry schedule is registered.
+
+### 9.2a Repeater credentials (trust held on the radios)
+1. The owner enters the repeater's admin password once: when adding the repeater, or later if the repeater stops trusting the radio. The server relays it in one `credential.set` message and holds it only in memory; it is never written to the database, logs, job queues or traces. If the edge is offline the request fails instead of being queued.
+2. The edge runs an `enrol` command: it logs in with the password, has the repeater record the companion radio's public key as a trusted admin client in its access list (MeshCore repeater ACL, e.g. `setperm <companion-key> <permissions>`), then drops the password from memory. Nothing is written to the edge's volume.
+3. Later logins use a blank password. From repeater v1.9.1, a blank-password login from a radio in the access list gets that radio's saved rights, so an enrolled radio logs in as admin and Atalaya never needs the guest password. The edge must not log in with a non-empty guest password: through v1.18 that resets the radio's role to guest. The admin password is never sent again.
+4. The edge reports `credential.status`. If the repeater forgets the radio (factory reset, full access list, firmware change), it is marked untrusted and the UI asks the owner to enrol it again.
+5. The CLI `password` command is relayed like `credential.set` and redacted before anything is stored or logged.
+
+### 9.3 Editing configuration (minimal commands)
+1. The config form is generated from `configFields` and pre-filled from the current snapshot. Dirty-field tracking is client-side.
+2. On submit, a Server Action validates with `configSchema`, checks permissions (including danger level) and calls `diffConfig(current, desired)`. **Only changed fields become `ConfigChange`s.**
+3. **Optimistic concurrency:** the change set records `base_snapshot_id`. If the current snapshot has moved on and touches the same fields, the result is `conflict` and the user is asked to review.
+4. A per-repeater Redis lock is taken. `planConfigApply(changes)` emits only the matching `set` commands, followed by `planVerify(changes)` to re-read just those fields.
+5. Results produce a new snapshot (`source='apply'`, with verified values). The change set becomes `applied`, `partial` (some fields failed) or `failed`. The UI shows per-field outcomes and flags fields that need a reboot.
+6. Optional drift detection: a daily `config.read` writes a `drift` snapshot if values differ from what Atalaya last applied, and the UI shows a banner.
+
+### 9.4 CLI console (Admin and Owner only)
+- An xterm.js terminal. Each line is POSTed and the DAL authorizes it. `classifyCli` flags dangerous commands such as `set radio`, `password` and `reboot`, which need confirmation.
+- The command is queued with top priority, and the response streams back over SSE.
+- Every command and response is written to `commands` and `audit_events`, with secrets redacted (e.g. `password ****`).
+- When a CLI `set` changes a modeled config field, the repeater is marked "config may be stale" and a targeted re-read is queued.
+
+### 9.5 Hourly telemetry
+- There is a BullMQ job scheduler per repeater (`telemetry:{repeaterId}`, every `telemetry_interval_min`, default 60). Each repeater gets a **deterministic offset** within the hour, derived from a hash of its id, so one edge's repeaters don't all hit the radio at once.
+- Each job: check whether the repeater's radio is connected. If it is, enqueue a `telemetry` command (login(guest), status, telemetry). If it isn't, write a sample with `outcome='edge_offline'` (or `radio_offline` when only the radio is down) so gaps are explicit.
+- Results are normalized by the driver into `telemetry_samples`. The latest values are cached in Redis and published for live dashboards.
+- Alerting on top of this can come later: low battery, high noise floor, missed N samples.
+
+---
+
+## 10. UI (Next.js App Router)
+
+Routes (`app/`):
+
+```
+(auth)/sign-in, set-password/[token], reset-password   embedded sign-in; no sign-up
+(app)/                         dashboard: fleet health, offline edges, low-battery repeaters, recent activity
+(app)/properties               list + create
+(app)/properties/[id]          repeaters in property, aggregate health, sharing
+(app)/repeaters/[id]           overview (status + sparkline cards)
+(app)/repeaters/[id]/telemetry charts with range picker (24h / 7d / 30d / 1y, rollups for long ranges)
+(app)/repeaters/[id]/config    generated form, diff preview, apply progress, snapshot history and compare
+(app)/repeaters/[id]/console   CLI (admin)
+(app)/repeaters/[id]/history   command and audit log, filterable, CSV export
+(app)/repeaters/[id]/sharing   grants and invitations
+(app)/edges                    edges, status, API key create/rotate/revoke, deploy snippet
+(app)/edges/[id]               radios on the edge: add, test, confirm, disable, sync state; serial port inventory
+(app)/settings                 profile, password, sessions
+(app)/admin/users              site admin user manager: create, disable, delete, reset password, grant site admin
+api/edge/v1/ws                 (custom server upgrade, not a route handler)
+api/events                     SSE stream (per-user subscriptions)
+api/health, api/ready          liveness/readiness
+api/v1/...                     REST for integrations (token-scoped, same DAL)
+```
+
+Practices:
+
+- Server Components fetch through the DAL. Client Components are limited to interactive islands (forms, charts, terminal, live badges).
+- Mutations use Server Actions with zod validation (`next-safe-action`) and return typed results. Pages use `revalidateTag` / `updateTag` for cache invalidation after mutations.
+- `loading.tsx` / `error.tsx` / `not-found.tsx` for each segment, plus Suspense streaming for slow panels such as long telemetry ranges.
+- Anything importing secrets or the DB is marked with `import 'server-only'`. Env vars are validated at boot with zod (`@t3-oss/env-nextjs`).
+- Accessibility targets WCAG 2.2 AA. Dark mode by default with a light option, because field operators often work at night. Layouts are responsive for phone use at a site.
+- Security: strict CSP with nonces, secure/HttpOnly/SameSite cookies, CSRF protection (built into Server Actions; explicit for REST), and rate limiting through Redis on auth and CLI endpoints.
+
+---
+
+## 11. Server process and image (`atalaya/server`)
+
+`server.ts` is a custom Node HTTP server that:
+1. creates the Next request handler (`next({ dev: false })`) and serves all HTTP,
+2. handles `upgrade` on `/api/edge/v1/ws` with `ws` (`noServer: true`): key auth, connection registry, Redis subscription for that instance,
+3. optionally starts BullMQ workers in-process (`ATALAYA_WORKERS=true`), and
+4. shuts down gracefully on SIGTERM: stops accepting connections, sends a close code that tells edges to reconnect to another replica, drains jobs, then closes Postgres and Redis.
+
+All roles run from the same image and are chosen by env: `ATALAYA_ROLE=all|web|worker`. That lets small installs run one container and large ones scale web and gateway separately from workers. Migrations run as a one-off command (`node dist/migrate.js`) from a compose `depends_on` job or a Kubernetes init container, never on every boot.
+
+Dockerfile (multi-stage): `node:24-bookworm-slim` → `pnpm fetch` → `turbo prune server --docker` → build (`next build` with `output: 'standalone'` for traced deps, plus esbuild for `server.ts`) → minimal runtime stage. The image runs as non-root, includes a `HEALTHCHECK` on `/api/health`, uses `tini` as PID 1, has a read-only root filesystem where possible, and carries OCI labels.
+
+Key env: `DATABASE_URL` (PostgreSQL with the TimescaleDB extension), `REDIS_URL`, `ATALAYA_PUBLIC_URL`, `BETTER_AUTH_SECRET`, `ATALAYA_ROLE`, `POSTAL_URL`, `POSTAL_API_KEY`, `MAIL_FROM` (an address on a domain verified in Postal), `OTEL_EXPORTER_OTLP_ENDPOINT`, `LOG_LEVEL`. Optional: `ATALAYA_ADMIN_PASSWORD` (bootstrap admin's first password; generated and logged once if unset), `ATALAYA_AUTH_STRATEGIES` (default `password`). Neither the server nor the edge stores repeater passwords.
+
+Load balancer requirements: WebSocket upgrade support and an idle timeout of at least 60 s. No sticky sessions are needed (see §6).
+
+---
+
+## 12. Edge client and image (`atalaya/edge`)
+
+Behavior:
+- Validate env, open the WSS connection, then connect each radio in the last confirmed set. The server link and every radio link reconnect independently with exponential backoff plus jitter (max 60 s). A lost radio is reported as `radio.status` for that radio only; the others keep working.
+- **Radio manager:** applies `radio.sync` by comparing it with the running set. It connects new radios, reconnects changed ones, closes removed ones, then acknowledges the version. The last confirmed set is saved to `/data/radios.json` so radios reconnect after a restart before the server answers.
+- **Radio tests:** `radio.test` runs `probe()` on a temporary link with a 20 s limit, and never touches a port that a running radio uses.
+- **Radio queues:** one serial priority queue per radio, with per-operation timeouts and `AbortSignal` cancellation. Radios run in parallel.
+- **Local rules:** the edge opens only character devices under `/dev`, and, if `ATALAYA_ALLOWED_TCP_HOSTS` is set, only those TCP hosts or ranges. This keeps a compromised account from using the edge to probe the operator's network.
+- Outbox: results that can't be delivered are appended to `/data/outbox.jsonl` (volume, size-capped) and flushed on reconnect.
+- No inbound ports. Structured JSON logs. A local `/healthz` on `127.0.0.1` for Docker `HEALTHCHECK`.
+- **No stored passwords:** a password from `credential.set` is used for one enrolment and then dropped from memory. The edge's volume holds only the outbox and the last confirmed radio set.
+
+Env:
+
+| Variable | Example | Notes |
+|---|---|---|
+| `ATALAYA_API_KEY` | `atl_edge_…` | required; associates the edge with the user's account |
+| `ATALAYA_URL` | `wss://atalaya.example.com` | required |
+| `ATALAYA_ALLOWED_TCP_HOSTS` | `10.0.0.0/24,radio.lan` | optional; limits which TCP radios the UI can add |
+| `ATALAYA_DATA_DIR` | `/data` | default `/data`; holds the outbox and the last confirmed radio set |
+| `LOG_LEVEL` | `info` | |
+
+Radios are not set in the environment. They are added, tested and confirmed in the UI (§9.1a) and pushed to the edge.
+
+Image: `node:24-bookworm-slim` (glibc for `serialport` prebuilds), multi-arch `linux/amd64` and `linux/arm64` (plus `arm/v7` if Pi 3 support is wanted), non-root user in the `dialout` group, volume `/data`.
+
+```bash
+# Fixed radios: pass each serial device
+docker run -d --name atalaya-edge --restart unless-stopped \
+  --device /dev/ttyACM0 --device /dev/ttyUSB0 --group-add dialout \
+  -v atalaya-edge:/data \
+  -e ATALAYA_API_KEY=atl_edge_xxx -e ATALAYA_URL=wss://atalaya.example.com \
+  ghcr.io/<org>/atalaya-edge:1
+
+# Radios plugged in later: expose /dev and allow USB serial device classes
+docker run -d --name atalaya-edge --restart unless-stopped \
+  -v /dev:/dev --device-cgroup-rule='c 166:* rmw' --device-cgroup-rule='c 188:* rmw' \
+  --group-add dialout -v atalaya-edge:/data \
+  -e ATALAYA_API_KEY=atl_edge_xxx -e ATALAYA_URL=wss://atalaya.example.com \
+  ghcr.io/<org>/atalaya-edge:1
+```
+
+A container sees only the devices passed when it starts. The second form lets the UI add USB radios plugged in later without restarting the container. Device majors 166 (`ttyACM`) and 188 (`ttyUSB`) cover common USB serial radios. TCP radios need neither form.
+
+When the server runs with `ATALAYA_DEV_RADIOS=true`, the Add radio form also offers a `simulated` transport: a fake MeshCore radio with scripted repeaters, used for local development, CI and end-to-end tests.
+
+---
+
+## 13. Quality, operations and security
+
+- **Testing:**
+  - Unit tests: auth-policy matrix (exhaustive), driver diff/plan/parse, protocol schemas, redaction.
+  - Integration tests (Testcontainers): DAL and permissions against real Postgres, Redis routing across two in-process server instances, BullMQ scheduling.
+  - End-to-end (Playwright + compose with the simulated edge): onboard edge → add repeater → edit config (asserting the minimal command set) → telemetry chart → share as viewer (config hidden) → CLI denied for editor.
+  - Contract tests that pin the MeshCore CLI mapping, recorded from real radios: full runs on repeater v1.17.1, v1.18.0 and v1.19.0, and basic checks on v1.9.1 and v1.12.0, including a blank-password login after enrolment.
+- **CI/CD (GitHub Actions):** lint (ESLint + Prettier), typecheck, test, `next build`, buildx multi-arch images, SBOM, Trivy scan, cosign signing, push to GHCR on tags with semver (`1`, `1.2`, `1.2.3`, `edge-latest`). Renovate keeps dependencies current.
+- **Observability:** OpenTelemetry traces propagate the command id from Server Action → Redis → edge → result. Metrics: edges online, command latency and timeout rate, telemetry success rate, queue depth.
+- **Backups:** Postgres PITR (WAL archiving). Redis is treated as rebuildable: job schedulers are re-registered from Postgres at boot.
+- **Retention:** keep audit events indefinitely (configurable). Keep raw telemetry for 13 months (TimescaleDB retention policy) and daily aggregates indefinitely.
+- **Threat model items:** stolen edge key (revoke, scoped to the owner's repeaters, rate limits); malicious edge sending forged results (results accepted only for commands issued to that edge; node ids scoped to the owner); privilege escalation through grants (policy tests); secret leakage (redaction tests, log scanning in CI).
+
+---
+
+## 14. Milestones
+
+| # | Milestone | Scope | Exit criteria |
+|---|---|---|---|
+| 0 | Foundations | Monorepo, tooling, CI, compose (TimescaleDB Postgres + Redis), Drizzle schema v1, embedded sign-in with bootstrap admin, user manager and pluggable auth strategies, app shell, both Dockerfiles building | `docker compose up` logs the admin password; the admin creates a user who signs in to an empty dashboard; images build in CI for amd64 and arm64 |
+| 1 | Edge connectivity | Protocol package, WS gateway on custom server, API keys (create/rotate/revoke), Redis presence and dispatch, radio sync and test messages, edge agent with simulated radios, outbox, reconnects | Simulated edge connects through either of 2 server replicas; a command round-trips; revocation kicks within 1 s |
+| 2 | MeshCore driver + onboarding | `driver-core` interfaces, MeshCore edge runtime (USB + TCP), radios added, tested and confirmed in the UI, several radios per edge, discovery, one-time enrolment so repeaters trust the radio, versioned CLI mapping for repeater v1.9.1 to v1.19.0, add repeater → full config read → snapshot | One edge runs a USB and a TCP radio added from the UI, and a real repeater on each shows its config |
+| 3 | Properties and permissions | Properties CRUD, grants, sharing with existing accounts, Postal notices, DAL plus policy package, sharing UI, permission audit events | Policy matrix tests pass; viewer, editor and admin end-to-end checks pass; owner cannot be removed |
+| 4 | Configuration management | Generated config form, diff, minimal apply, verify, conflict detection, per-repeater lock, snapshot history and compare, danger confirmations | Editing one field sends exactly one `set` (+ one verify `get`); history shows who changed what |
+| 5 | Telemetry | Job schedulers with jitter, collection, normalization, charts, offline gaps, hypertable with continuous aggregate, compression and retention policies, dashboard health cards | 7 days of hourly data render with gaps marked; scheduler survives replica restarts with no duplicate jobs |
+| 6 | CLI and audit | xterm console, CLI classification and confirmations, audit viewer, CSV export, hash-chain verifier | Every CLI line is auditable with redaction; editors are blocked server-side |
+| 7 | Hardening and release | OTel, rate limits, CSP, backup docs, operator docs (edge install for Pi), load test (500 edges, 5k repeaters), security review | v1.0.0 images signed and published |
+
+---
+
+## 15. Decisions made
+
+| Decision | Choice | Where it shows |
+|---|---|---|
+| Repeater passwords | The admin password is stored by neither the server nor the edge. It is used once to enrol the companion radio in the repeater's access list. Later logins use a blank password, which an enrolled radio turns into admin rights on repeater v1.9.1 and later (checked in the firmware source; on hardware a guest-password login also kept admin, which holds only from v1.19) | §7 notes, §5 `credential.set`, §9.2a, §12 |
+| Supported firmware | Repeater v1.9.1+; companion v1.11.0+, latest recommended. Config settings come from a per-version table; a setting a version lacks shows as unsupported. Full tests on v1.17.1, v1.18.0, v1.19.0; basic checks on v1.9.1 and v1.12.0 | §4.1, §13 contract tests, milestone 2 |
+| Moving repeaters between radios | Not supported. A repeater stays on the radio it was added with; to change, remove it and add it again | §7 notes, §9.1a |
+| Who manages radios | Only the edge's owner | §8, §9.1a |
+| Sign-in | Embedded sign-in page, no sign-up. Bootstrap admin created at first start; site admins create accounts in a user manager. Pluggable strategies so OAuth/OIDC can be added later | §8.1, §10, milestone 0 |
+| Telemetry storage | TimescaleDB is available in the target Postgres | §7 hypertable, continuous aggregate, compression and retention |
+| Email delivery | Postal via `@atech/postal`, behind a `Mailer` interface | §2, §8 sharing, §8.1 account emails, §11 env |
+
+## 16. Open decisions
+
+No decisions are open. New questions that come up during the build will be listed here.

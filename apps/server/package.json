@@ -1,0 +1,48 @@
+{
+  "name": "@atalaya/server",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx server.ts",
+    "build": "next build && node scripts/build-server.mjs",
+    "start": "node dist/server.js",
+    "migrate": "tsx src/migrate.ts",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@atalaya/db": "workspace:*",
+    "@atalaya/mailer": "workspace:*",
+    "@atech/postal": "^1.0.0",
+    "better-auth": "^1.7.30",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "drizzle-orm": "^0.45.4",
+    "ioredis": "^6.2.0",
+    "lucide-react": "^1.94.0",
+    "next": "^16.5.3",
+    "pg": "^8.23.1",
+    "pino": "^10.4.0",
+    "radix-ui": "^1.9.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tailwind-merge": "^3.7.3",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.3.5",
+    "@testcontainers/postgresql": "^12.2.3",
+    "@types/node": "^26.6.12",
+    "@types/pg": "^8.15.6",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "esbuild": "^0.28.2",
+    "eslint-config-next": "^16.5.3",
+    "tailwindcss": "^4.3.5",
+    "testcontainers": "^12.2.3",
+    "tsx": "^4.23.16",
+    "vitest": "^5.1.2"
+  }
+}

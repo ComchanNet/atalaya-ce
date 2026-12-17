@@ -1,0 +1,319 @@
+// Atalaya's own tables: edges, radios, properties, repeaters, sharing, config, commands,
+// audit and telemetry. Repeater passwords are deliberately absent: they are never stored.
+import {
+  bigserial,
+  boolean,
+  customType,
+  index,
+  inet,
+  integer,
+  jsonb,
+  pgEnum,
+  pgTable,
+  primaryKey,
+  real,
+  text,
+  timestamp,
+  unique,
+  uuid,
+  type AnyPgColumn,
+} from "drizzle-orm/pg-core";
+import { users } from "./auth";
+
+const bytea = customType<{ data: Buffer }>({ dataType: () => "bytea" });
+
+const createdAt = () => timestamp({ withTimezone: true }).notNull().defaultNow();
+const tstz = () => timestamp({ withTimezone: true });
+
+export const technology = pgEnum("technology", ["meshcore"]);
+export const edgeStatus = pgEnum("edge_status", ["never_connected", "online", "offline"]);
+export const radioTransport = pgEnum("radio_transport", ["usb", "tcp", "simulated"]);
+export const radioStatus = pgEnum("radio_status", [
+  "draft",
+  "testing",
+  "test_failed",
+  "tested",
+  "active",
+  "error",
+  "disabled",
+]);
+export const resourceType = pgEnum("resource_type", ["property", "repeater"]);
+export const grantRole = pgEnum("grant_role", ["admin", "editor", "viewer"]);
+export const emailKind = pgEnum("email_kind", ["account_setup", "password_reset", "share_notice"]);
+export const emailStatus = pgEnum("email_status", ["sent", "failed", "logged"]);
+export const snapshotSource = pgEnum("snapshot_source", ["read", "apply", "verify", "drift"]);
+export const changeSetStatus = pgEnum("change_set_status", [
+  "pending",
+  "applying",
+  "applied",
+  "partial",
+  "failed",
+  "conflict",
+]);
+export const commandKind = pgEnum("command_kind", [
+  "config.read",
+  "config.apply",
+  "cli",
+  "telemetry",
+  "discover",
+  "enrol",
+  "reboot",
+]);
+export const commandStatus = pgEnum("command_status", [
+  "queued",
+  "sent",
+  "acked",
+  "succeeded",
+  "failed",
+  "timeout",
+  "cancelled",
+]);
+export const commandOrigin = pgEnum("command_origin", ["user", "scheduler", "system"]);
+export const actorKind = pgEnum("actor_kind", ["user", "system", "edge"]);
+export const telemetryOutcome = pgEnum("telemetry_outcome", [
+  "ok",
+  "timeout",
+  "edge_offline",
+  "radio_offline",
+  "error",
+]);
+
+export const edges = pgTable(
+  "edges",
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    ownerId: text()
+      .notNull()
+      .references(() => users.id, { onDelete: "restrict" }),
+    name: text().notNull(),
+    keyPrefix: text().notNull().unique(),
+    keyHash: text().notNull(),
+    status: edgeStatus().notNull().default("never_connected"),
+    agentVersion: text(),
+    protocolVersion: integer(),
+    inventory: jsonb().$type<unknown[]>().notNull().default([]),
+    radioSetVersion: integer().notNull().default(0),
+    radioSetAppliedVersion: integer().notNull().default(0),
+    lastSeenAt: tstz(),
+    revokedAt: tstz(),
+    createdAt: createdAt(),
+  },
+  (t) => [index().on(t.ownerId)],
+);
+
+export const radios = pgTable(
+  "radios",
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    edgeId: uuid()
+      .notNull()
+      .references(() => edges.id, { onDelete: "restrict" }),
+    ownerId: text()
+      .notNull()
+      .references(() => users.id, { onDelete: "restrict" }),
+    name: text().notNull(),
+    technology: technology().notNull(),
+    transport: radioTransport().notNull(),
+    transportConfig: jsonb().$type<Record<string, unknown>>().notNull(),
+    status: radioStatus().notNull().default("draft"),
+    selfPublicKey: text(),
+    selfInfo: jsonb().$type<Record<string, unknown>>(),
+    lastTestId: uuid(),
+    lastTestedAt: tstz(),
+    lastTestError: text(),
+    confirmedBy: text().references(() => users.id, { onDelete: "set null" }),
+    confirmedAt: tstz(),
+    lastConnectedAt: tstz(),
+    createdAt: createdAt(),
+  },
+  (t) => [index().on(t.edgeId), unique().on(t.ownerId, t.technology, t.selfPublicKey)],
+);
+
+export const properties = pgTable(
+  "properties",
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    ownerId: text()
+      .notNull()
+      .references(() => users.id, { onDelete: "restrict" }),
+    name: text().notNull(),
+    description: text(),
+    location: text(),
+    createdAt: createdAt(),
+  },
+  (t) => [index().on(t.ownerId)],
+);
+
+export const repeaters = pgTable(
+  "repeaters",
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    ownerId: text()
+      .notNull()
+      .references(() => users.id, { onDelete: "restrict" }),
+    propertyId: uuid().references(() => properties.id, { onDelete: "set null" }),
+    // Fixed at creation: the repeater's trust is tied to this radio's identity.
+    radioId: uuid()
+      .notNull()
+      .references(() => radios.id, { onDelete: "restrict" }),
+    technology: technology().notNull(),
+    publicKey: text().notNull(),
+    name: text().notNull(),
+    firmwareVersion: text(),
+    trustStatus: jsonb().$type<Record<string, unknown>>().notNull().default({}),
+    telemetryEnabled: boolean().notNull().default(true),
+    telemetryIntervalMin: integer().notNull().default(60),
+    currentSnapshotId: uuid().references((): AnyPgColumn => configSnapshots.id, { onDelete: "set null" }),
+    status: text().notNull().default("pending"),
+    lastSeenAt: tstz(),
+    createdAt: createdAt(),
+  },
+  (t) => [index().on(t.radioId), index().on(t.propertyId), unique().on(t.ownerId, t.technology, t.publicKey)],
+);
+
+export const grants = pgTable(
+  "grants",
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    userId: text()
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    resourceType: resourceType().notNull(),
+    resourceId: uuid().notNull(),
+    role: grantRole().notNull(),
+    grantedBy: text().references(() => users.id, { onDelete: "set null" }),
+    createdAt: createdAt(),
+  },
+  (t) => [unique().on(t.userId, t.resourceType, t.resourceId), index().on(t.resourceType, t.resourceId)],
+);
+
+export const emailDeliveries = pgTable(
+  "email_deliveries",
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    kind: emailKind().notNull(),
+    toEmail: text().notNull(),
+    postalMessageId: text(),
+    postalToken: text(),
+    status: emailStatus().notNull(),
+    error: text(),
+    createdAt: createdAt(),
+  },
+  (t) => [index().on(t.toEmail)],
+);
+
+export const configSnapshots = pgTable(
+  "config_snapshots",
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    repeaterId: uuid()
+      .notNull()
+      .references((): AnyPgColumn => repeaters.id, { onDelete: "cascade" }),
+    technology: technology().notNull(),
+    config: jsonb().$type<Record<string, unknown>>().notNull(),
+    source: snapshotSource().notNull(),
+    capturedAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+    commandId: uuid(),
+  },
+  (t) => [index().on(t.repeaterId, t.capturedAt)],
+);
+
+export const configChangeSets = pgTable(
+  "config_change_sets",
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    repeaterId: uuid()
+      .notNull()
+      .references(() => repeaters.id, { onDelete: "cascade" }),
+    requestedBy: text().references(() => users.id, { onDelete: "set null" }),
+    baseSnapshotId: uuid().references(() => configSnapshots.id, { onDelete: "set null" }),
+    changes: jsonb().$type<unknown[]>().notNull(),
+    status: changeSetStatus().notNull().default("pending"),
+    createdAt: createdAt(),
+    completedAt: tstz(),
+  },
+  (t) => [index().on(t.repeaterId, t.createdAt)],
+);
+
+export const commands = pgTable(
+  "commands",
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    repeaterId: uuid().references(() => repeaters.id, { onDelete: "set null" }),
+    edgeId: uuid()
+      .notNull()
+      .references(() => edges.id, { onDelete: "cascade" }),
+    radioId: uuid().references(() => radios.id, { onDelete: "set null" }),
+    changeSetId: uuid().references(() => configChangeSets.id, { onDelete: "set null" }),
+    kind: commandKind().notNull(),
+    // Redacted by the technology driver before it is stored: never holds a password.
+    operations: jsonb().$type<unknown[]>().notNull(),
+    status: commandStatus().notNull().default("queued"),
+    requestedBy: text().references(() => users.id, { onDelete: "set null" }),
+    origin: commandOrigin().notNull(),
+    attempts: integer().notNull().default(0),
+    queuedAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+    sentAt: tstz(),
+    ackedAt: tstz(),
+    completedAt: tstz(),
+    result: jsonb(),
+    error: text(),
+  },
+  (t) => [index().on(t.edgeId, t.status), index().on(t.repeaterId, t.queuedAt)],
+);
+
+// Append-only and hash-chained. A trigger in migration 0001 rejects UPDATE and DELETE.
+export const auditEvents = pgTable(
+  "audit_events",
+  {
+    id: bigserial({ mode: "number" }).primaryKey(),
+    occurredAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+    actorUserId: text(),
+    actorKind: actorKind().notNull(),
+    action: text().notNull(),
+    resourceType: text(),
+    resourceId: text(),
+    commandId: uuid(),
+    details: jsonb().$type<Record<string, unknown>>().notNull().default({}),
+    ip: inet(),
+    userAgent: text(),
+    prevHash: bytea(),
+    hash: bytea().notNull(),
+  },
+  (t) => [index().on(t.resourceType, t.resourceId), index().on(t.actorUserId)],
+);
+
+// TimescaleDB hypertable (migration 0001). The primary key includes the time column, as required.
+export const telemetrySamples = pgTable(
+  "telemetry_samples",
+  {
+    repeaterId: uuid().notNull(),
+    collectedAt: timestamp({ withTimezone: true }).notNull(),
+    outcome: telemetryOutcome().notNull(),
+    batteryMv: integer(),
+    noiseFloor: integer(),
+    lastRssi: integer(),
+    lastSnr: real(),
+    uptimeS: integer(),
+    txAirtimeS: integer(),
+    rxAirtimeS: integer(),
+    packetsRecv: integer(),
+    packetsSent: integer(),
+    txQueueLen: integer(),
+    errEvents: integer(),
+    extra: jsonb().$type<Record<string, unknown>>(),
+  },
+  (t) => [primaryKey({ columns: [t.repeaterId, t.collectedAt] })],
+);
+
+export const neighbourSnapshots = pgTable(
+  "neighbour_snapshots",
+  {
+    repeaterId: uuid()
+      .notNull()
+      .references(() => repeaters.id, { onDelete: "cascade" }),
+    collectedAt: timestamp({ withTimezone: true }).notNull(),
+    neighbours: jsonb().$type<unknown[]>().notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.repeaterId, t.collectedAt] })],
+);
