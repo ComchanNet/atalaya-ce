@@ -15,6 +15,7 @@
   "dependencies": {
     "@atalaya/db": "workspace:*",
     "@atalaya/mailer": "workspace:*",
+    "@atalaya/protocol": "workspace:*",
     "@atech/postal": "^1.0.0",
     "better-auth": "^1.7.30",
     "class-variance-authority": "^0.7.1",
@@ -29,6 +30,7 @@
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "tailwind-merge": "^3.7.3",
+    "ws": "^8.23.3",
     "zod": "^4.6.7"
   },
   "devDependencies": {
@@ -38,6 +40,7 @@
     "@types/pg": "^8.15.6",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
+    "@types/ws": "^8.18.2",
     "esbuild": "^0.28.2",
     "eslint-config-next": "^16.5.3",
     "tailwindcss": "^4.3.5",

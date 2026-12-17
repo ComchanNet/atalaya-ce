@@ -11,9 +11,11 @@ WORKDIR /repo
 FROM base AS build
 COPY pnpm-lock.yaml pnpm-workspace.yaml package.json ./
 COPY apps/edge/package.json apps/edge/
+COPY packages/protocol/package.json packages/protocol/
 RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
     pnpm install --frozen-lockfile --filter atalaya --filter "@atalaya/edge..."
 COPY tsconfig.base.json ./
+COPY packages/protocol packages/protocol
 COPY apps/edge apps/edge
 RUN pnpm --filter @atalaya/edge build
 RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
@@ -33,4 +35,6 @@ COPY --from=build --chown=node:node /out ./
 RUN mkdir -p /data && chown node:node /data
 VOLUME ["/data"]
 USER node
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD ["node", "-e", "fetch('http://127.0.0.1:'+(process.env.ATALAYA_HEALTH_PORT||9721)+'/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
 CMD ["node", "--enable-source-maps", "dist/main.js"]

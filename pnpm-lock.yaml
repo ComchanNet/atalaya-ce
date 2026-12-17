@@ -29,6 +29,9 @@ importers:
 
   apps/edge:
     dependencies:
+      '@atalaya/protocol':
+        specifier: workspace:*
+        version: link:../../packages/protocol
       '@liamcottle/meshcore.js':
         specifier: ^1.15.1
         version: 1.15.1
@@ -69,6 +72,9 @@ importers:
       '@atalaya/mailer':
         specifier: workspace:*
         version: link:../../packages/mailer
+      '@atalaya/protocol':
+        specifier: workspace:*
+        version: link:../../packages/protocol
       '@atech/postal':
         specifier: ^1.0.0
         version: 1.0.0
@@ -111,6 +117,9 @@ importers:
       tailwind-merge:
         specifier: ^3.7.3
         version: 3.7.3
+      ws:
+        specifier: ^8.23.3
+        version: 8.23.3
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -133,6 +142,9 @@ importers:
       '@types/react-dom':
         specifier: ^19.2.0
         version: 19.3.0(@types/react@19.3.4)
+      '@types/ws':
+        specifier: ^8.18.2
+        version: 8.18.2
       esbuild:
         specifier: ^0.28.2
         version: 0.28.2
@@ -185,6 +197,19 @@ importers:
       '@atech/postal':
         specifier: ^1.0.0
         version: 1.0.0
+    devDependencies:
+      '@types/node':
+        specifier: ^26.6.12
+        version: 26.6.12
+      vitest:
+        specifier: ^5.1.2
+        version: 5.1.2(@types/node@26.6.12)(vite@8.4.4(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16)(yaml@2.9.1))
+
+  packages/protocol:
+    dependencies:
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
     devDependencies:
       '@types/node':
         specifier: ^26.6.12

@@ -1,37 +1,132 @@
 import { access, constants, mkdir } from "node:fs/promises";
+import { encode, PROTOCOL_VERSION, type Message, type ServerToEdgeType } from "@atalaya/protocol";
 import { loadConfig } from "./config";
+import { ServerConnection } from "./connection";
+import { startHealthServer } from "./health";
 import { logger } from "./logger";
-import { listSerialDevices } from "./serial";
-import { GatewayClient } from "./ws-client";
+import { Outbox } from "./outbox";
+import { RadioManager, type Send } from "./radio/manager";
+import { parseAllowedHosts } from "./rules";
+import { listSerialDevices, type SerialDevice } from "./serial";
 
 const AGENT_VERSION = process.env.ATALAYA_EDGE_VERSION ?? "0.0.0-dev";
+const INVENTORY_INTERVAL_MS = 15_000;
+
+async function ports(): Promise<SerialDevice[]> {
+  return listSerialDevices().catch((err: Error) => {
+    logger.warn({ err: err.message }, "could not list serial devices");
+    return [];
+  });
+}
 
 async function main() {
   const config = loadConfig();
   logger.level = config.LOG_LEVEL;
   logger.info({ version: AGENT_VERSION, server: config.wsUrl }, "atalaya edge starting");
 
-  // The data dir holds the outbox and dedupe state (milestone 1). Never repeater passwords.
+  // The data dir holds the outbox and the last confirmed radio set. Never repeater passwords.
   await mkdir(config.ATALAYA_DATA_DIR, { recursive: true });
   await access(config.ATALAYA_DATA_DIR, constants.W_OK);
+  const outbox = new Outbox(config.ATALAYA_DATA_DIR);
 
-  const devices = await listSerialDevices().catch((err: Error) => {
-    logger.warn({ err: err.message }, "could not list serial devices");
-    return [];
+  // Set below; radios may report (from the saved set) before the server link exists.
+  const link: { connection?: ServerConnection } = {};
+  const send: Send = (type, payload, opts) => {
+    const frame = encode(type, payload);
+    if (link.connection?.sendFrame(frame)) return;
+    if (opts?.durable)
+      void outbox
+        .append(frame)
+        .catch((err: Error) => logger.error({ err: err.message }, "outbox write failed"));
+  };
+
+  const radios = new RadioManager({
+    dataDir: config.ATALAYA_DATA_DIR,
+    allowedHosts: parseAllowedHosts(config.ATALAYA_ALLOWED_TCP_HOSTS),
+    logger,
+    send,
   });
-  logger.info({ devices }, `found ${devices.length} serial device(s)`);
+  await radios.loadSaved();
 
-  const client = new GatewayClient({
+  let lastInventory = JSON.stringify(await ports());
+
+  // Handle server messages one at a time, so a sync is applied before the commands that follow it.
+  let chain: Promise<unknown> = Promise.resolve();
+  const handle = async (msg: Message<ServerToEdgeType>) => {
+    switch (msg.type) {
+      case "radio.sync":
+        return send("radio.sync.ack", await radios.applySync(msg.payload));
+      case "radio.test":
+        // Tests run alongside other messages; they can take up to 20 s.
+        void radios.test(msg.payload).then((r) => send("radio.test.result", r, { durable: true }));
+        return;
+      case "cmd.request":
+        return radios.command(msg.payload);
+      case "cmd.cancel":
+        return radios.cancel(msg.payload.commandId);
+      case "edge.revoke":
+        logger.error({ reason: msg.payload.reason }, "the server revoked this edge's key");
+        await link.connection?.stop("revoked");
+        return radios.stop();
+    }
+  };
+
+  const connection = new ServerConnection({
     url: config.wsUrl,
     apiKey: config.ATALAYA_API_KEY,
     agentVersion: AGENT_VERSION,
     logger,
+    hello: async () => {
+      const serialPorts = await ports();
+      lastInventory = JSON.stringify(serialPorts);
+      return {
+        protocolVersion: PROTOCOL_VERSION,
+        agentVersion: AGENT_VERSION,
+        technologies: ["meshcore"],
+        serialPorts,
+        radioSetVersion: radios.version,
+      };
+    },
+    onReady: () => {
+      radios.reportAll();
+      void outbox
+        .flush((frame) => connection.sendFrame(frame))
+        .then((n) => {
+          if (n) logger.info({ count: n }, "delivered results from the outbox");
+        });
+    },
+    onMessage: (msg) => {
+      chain = chain
+        .then(() => handle(msg))
+        .catch((err: Error) => logger.error({ type: msg.type, err: err.message }, "message failed"));
+    },
   });
-  client.start();
+  link.connection = connection;
+  connection.start();
+
+  const inventory = setInterval(async () => {
+    const current = await ports();
+    const text = JSON.stringify(current);
+    if (text !== lastInventory && connection.send("edge.inventory", { serialPorts: current }))
+      lastInventory = text;
+  }, INVENTORY_INTERVAL_MS);
+  inventory.unref();
+
+  startHealthServer(config.ATALAYA_HEALTH_PORT, () => ({
+    ok: connection.state !== "revoked" && connection.state !== "unsupported",
+    server: connection.state,
+    radios: [...radios.links.values()].map((l) => ({ radioId: l.spec.radioId, state: l.state })),
+  }));
+
+  // Keep the process alive even when only timers that are unref'd remain (e.g. after revocation).
+  const keepAlive = setInterval(() => undefined, 60 * 60_000);
 
   const shutdown = async (signal: string) => {
     logger.info({ signal }, "shutting down");
-    await client.stop();
+    clearInterval(keepAlive);
+    clearInterval(inventory);
+    await connection.stop();
+    await radios.stop();
     process.exit(0);
   };
   process.once("SIGTERM", () => void shutdown("SIGTERM"));

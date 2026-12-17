@@ -1,6 +1,10 @@
 # Local stack: TimescaleDB, Redis and the Atalaya server.
 #   docker compose -f docker/compose.yaml up --build
 # On first start the server logs the generated `admin` password. Open http://localhost:3000.
+#
+# Profiles:
+#   replicas  a second server on http://localhost:3001, to try edges and commands across replicas
+#   edge      an edge client (set ATALAYA_EDGE_KEY to a key from the UI)
 name: atalaya
 
 services:
@@ -33,7 +37,7 @@ services:
       timeout: 3s
       retries: 20
 
-  server:
+  server: &server
     build:
       context: ..
       dockerfile: apps/server/Dockerfile
@@ -54,11 +58,21 @@ services:
       POSTAL_API_KEY: ${POSTAL_API_KEY:-}
       MAIL_FROM: ${MAIL_FROM:-}
       LOG_LEVEL: ${LOG_LEVEL:-info}
+      # Simulated radios, for trying Atalaya without hardware. Set to false to hide them.
+      ATALAYA_DEV_RADIOS: ${ATALAYA_DEV_RADIOS:-true}
+      ATALAYA_EDGE_IMAGE: atalaya-edge:dev
     ports:
       - "3000:3000"
 
-  # The edge client. Needs an edge API key from the UI (available from milestone 1):
-  #   ATALAYA_EDGE_KEY=atl_edge_... docker compose -f docker/compose.yaml --profile edge up
+  server-2:
+    <<: *server
+    profiles: ["replicas"]
+    ports:
+      - "3001:3000"
+
+  # The edge client. Create an edge in the UI, then:
+  #   ATALAYA_EDGE_KEY=atl_edge_... docker compose -f docker/compose.yaml --profile edge up -d edge
+  # ATALAYA_EDGE_SERVER picks the replica it connects to (default server; server-2 with --profile replicas).
   edge:
     profiles: ["edge"]
     build:
@@ -68,7 +82,7 @@ services:
     restart: unless-stopped
     depends_on: [server]
     environment:
-      ATALAYA_URL: http://server:3000
+      ATALAYA_URL: http://${ATALAYA_EDGE_SERVER:-server}:3000
       ATALAYA_ALLOW_INSECURE: "true"
       ATALAYA_API_KEY: ${ATALAYA_EDGE_KEY:-}
       LOG_LEVEL: ${LOG_LEVEL:-info}

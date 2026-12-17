@@ -21,7 +21,10 @@ const schema = z.object({
   ATALAYA_ADMIN_EMAIL: z.email().default("admin@atalaya.invalid"),
   ATALAYA_MIGRATE_ON_START: bool.default(true),
   ATALAYA_MIGRATIONS_DIR: z.string().optional(),
+  /** Lets users add simulated radios. For development and demos; they touch no device or network. */
   ATALAYA_DEV_RADIOS: bool,
+  /** Image name shown in the edge's docker run snippet. */
+  ATALAYA_EDGE_IMAGE: z.string().default("ghcr.io/OWNER/atalaya-edge:latest"),
   POSTAL_URL: z.string().optional(),
   POSTAL_API_KEY: z.string().optional(),
   MAIL_FROM: z.string().optional(),
@@ -42,9 +45,6 @@ export function env(): Env {
   if (!parsed.success) {
     const problems = parsed.error.issues.map((i) => `  ${i.path.join(".")}: ${i.message}`).join("\n");
     throw new Error(`Invalid environment:\n${problems}`);
-  }
-  if (parsed.data.NODE_ENV === "production" && parsed.data.ATALAYA_DEV_RADIOS) {
-    throw new Error("ATALAYA_DEV_RADIOS is for development only");
   }
   cached = parsed.data;
   return cached;

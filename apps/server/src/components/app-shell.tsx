@@ -1,4 +1,4 @@
-import { LayoutDashboard, Users } from "lucide-react";
+import { LayoutDashboard, Router, Users } from "lucide-react";
 import Link from "next/link";
 import { Wordmark } from "@/components/logo";
 import { NavLink } from "@/components/nav-link";
@@ -22,6 +22,9 @@ export function AppShell({
         <nav className="grid gap-0.5" aria-label="Main">
           <NavLink href="/" icon={<LayoutDashboard />}>
             Dashboard
+          </NavLink>
+          <NavLink href="/edges" icon={<Router />}>
+            Edges
           </NavLink>
           {siteAdmin ? (
             <>

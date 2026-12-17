@@ -1,0 +1,23 @@
+export const PROTOCOL_VERSION = 1;
+/** The server accepts this version and the one before it. */
+export const MIN_PROTOCOL_VERSION = 1;
+export const EDGE_WS_PATH = "/api/edge/v1/ws";
+export const MAX_FRAME_BYTES = 64 * 1024;
+export const HEARTBEAT_INTERVAL_MS = 25_000;
+export const RADIO_TEST_TIMEOUT_MS = 20_000;
+
+/** WebSocket close codes the server uses. The edge decides whether to retry from these. */
+export const CloseCode = {
+  /** Server restarting: reconnect soon (another replica will take the edge). */
+  ServiceRestart: 1012,
+  /** A newer connection with the same key replaced this one. */
+  Replaced: 4000,
+  /** The key was revoked or rotated. Do not retry with this key. */
+  Revoked: 4001,
+  /** A message failed validation. */
+  ProtocolError: 4400,
+  /** The edge speaks a protocol version the server no longer supports. */
+  UnsupportedVersion: 4426,
+} as const;
+
+export const EDGE_KEY_PATTERN = /^atl_edge_([0-9a-f]{8})_([A-Za-z0-9_-]{43})$/;

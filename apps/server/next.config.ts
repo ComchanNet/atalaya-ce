@@ -1,8 +1,10 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  // Tests are typechecked by `pnpm typecheck`; some import the edge, which the server image does not contain.
+  typescript: { tsconfigPath: "tsconfig.build.json" },
   // Workspace packages ship TypeScript sources.
-  transpilePackages: ["@atalaya/db", "@atalaya/mailer"],
+  transpilePackages: ["@atalaya/db", "@atalaya/mailer", "@atalaya/protocol"],
   serverExternalPackages: ["pg", "pino", "ioredis", "@atech/postal"],
   poweredByHeader: false,
   typedRoutes: true,

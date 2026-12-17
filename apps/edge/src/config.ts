@@ -1,12 +1,10 @@
+import { EDGE_KEY_PATTERN, EDGE_WS_PATH } from "@atalaya/protocol";
 import { z } from "zod";
 
 const schema = z.object({
   ATALAYA_API_KEY: z
     .string()
-    .regex(
-      /^atl_edge_[A-Za-z0-9_-]{8,}$/,
-      "ATALAYA_API_KEY must be an edge key (atl_edge_…) from the Atalaya UI",
-    ),
+    .regex(EDGE_KEY_PATTERN, "ATALAYA_API_KEY must be an edge key (atl_edge_…) from the Atalaya UI"),
   ATALAYA_URL: z
     .url()
     .refine((u) => /^(https|wss?|http):/.test(u), "ATALAYA_URL must be an http(s) or ws(s) URL"),
@@ -16,12 +14,12 @@ const schema = z.object({
     .enum(["true", "false"])
     .optional()
     .transform((v) => v === "true"),
+  /** Local health endpoint on 127.0.0.1, for the image's HEALTHCHECK. 0 disables it. */
+  ATALAYA_HEALTH_PORT: z.coerce.number().int().min(0).max(65535).default(9721),
   LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).default("info"),
 });
 
 export type EdgeConfig = z.infer<typeof schema> & { wsUrl: string };
-
-export const EDGE_WS_PATH = "/api/edge/v1/ws";
 
 /** Turns the server's base URL into the gateway URL, refusing plain text unless explicitly allowed. */
 export function gatewayUrl(base: string, allowInsecure: boolean): string {

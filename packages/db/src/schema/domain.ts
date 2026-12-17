@@ -37,6 +37,13 @@ export const radioStatus = pgEnum("radio_status", [
   "error",
   "disabled",
 ]);
+export const radioLinkStatus = pgEnum("radio_link_status", [
+  "connecting",
+  "connected",
+  "disconnected",
+  "error",
+]);
+export const commandPriority = pgEnum("command_priority", ["interactive", "apply", "read", "telemetry"]);
 export const resourceType = pgEnum("resource_type", ["property", "repeater"]);
 export const grantRole = pgEnum("grant_role", ["admin", "editor", "viewer"]);
 export const emailKind = pgEnum("email_kind", ["account_setup", "password_reset", "share_notice"]);
@@ -124,6 +131,10 @@ export const radios = pgTable(
     confirmedBy: text().references(() => users.id, { onDelete: "set null" }),
     confirmedAt: tstz(),
     lastConnectedAt: tstz(),
+    // Live link state reported by the edge (radio.status); separate from the lifecycle status.
+    linkStatus: radioLinkStatus().notNull().default("disconnected"),
+    linkError: text(),
+    linkChangedAt: tstz(),
     createdAt: createdAt(),
   },
   (t) => [index().on(t.edgeId), unique().on(t.ownerId, t.technology, t.selfPublicKey)],
@@ -245,12 +256,16 @@ export const commands = pgTable(
       .references(() => edges.id, { onDelete: "cascade" }),
     radioId: uuid().references(() => radios.id, { onDelete: "set null" }),
     changeSetId: uuid().references(() => configChangeSets.id, { onDelete: "set null" }),
+    /** The node the operations address; null for radio-level commands such as `discover`. */
+    targetPublicKey: text(),
     kind: commandKind().notNull(),
     // Redacted by the technology driver before it is stored: never holds a password.
     operations: jsonb().$type<unknown[]>().notNull(),
     status: commandStatus().notNull().default("queued"),
     requestedBy: text().references(() => users.id, { onDelete: "set null" }),
     origin: commandOrigin().notNull(),
+    priority: commandPriority().notNull().default("read"),
+    timeoutMs: integer().notNull().default(60_000),
     attempts: integer().notNull().default(0),
     queuedAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
     sentAt: tstz(),
@@ -304,6 +319,23 @@ export const telemetrySamples = pgTable(
     extra: jsonb().$type<Record<string, unknown>>(),
   },
   (t) => [primaryKey({ columns: [t.repeaterId, t.collectedAt] })],
+);
+
+// Contacts a radio has heard (node.discovered / node.advert), offered as "available to add".
+export const discoveredNodes = pgTable(
+  "discovered_nodes",
+  {
+    radioId: uuid()
+      .notNull()
+      .references(() => radios.id, { onDelete: "cascade" }),
+    publicKey: text().notNull(),
+    name: text().notNull(),
+    nodeType: text().notNull(),
+    lastAdvertAt: tstz(),
+    details: jsonb().$type<Record<string, unknown>>().notNull().default({}),
+    updatedAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.radioId, t.publicKey] })],
 );
 
 export const neighbourSnapshots = pgTable(

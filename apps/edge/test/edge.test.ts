@@ -24,7 +24,7 @@ describe("edge config", () => {
     expect(message).toMatch(/ATALAYA_API_KEY/);
     expect(message).not.toContain("secret-value");
     expect(
-      loadConfig({ ATALAYA_API_KEY: "atl_edge_abcdefgh123", ATALAYA_URL: "https://a.example" })
+      loadConfig({ ATALAYA_API_KEY: `atl_edge_0123abcd_${"k".repeat(43)}`, ATALAYA_URL: "https://a.example" })
         .ATALAYA_DATA_DIR,
     ).toBe("/data");
   });

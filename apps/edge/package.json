@@ -12,6 +12,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@atalaya/protocol": "workspace:*",
     "@liamcottle/meshcore.js": "^1.15.1",
     "pino": "^10.4.0",
     "serialport": "^13.0.0",

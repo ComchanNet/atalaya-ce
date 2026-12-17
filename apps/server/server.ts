@@ -3,16 +3,16 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { fileURLToPath } from "node:url";
 import { runMigrations } from "@atalaya/db/migrate";
+import { EDGE_WS_PATH } from "@atalaya/protocol";
 import next from "next";
 import { env } from "./src/env";
 import { auth } from "./src/server/auth/auth";
 import { bootstrapAdmin } from "./src/server/auth/bootstrap";
 import { db } from "./src/server/db";
+import { createGateway, type Gateway } from "./src/server/gateway/gateway";
 import { checkHealth } from "./src/server/health";
 import { logger } from "./src/server/logger";
 import { redis } from "./src/server/redis";
-
-const EDGE_WS_PATH = "/api/edge/v1/ws";
 
 async function main() {
   // In development, read apps/server/.env (production gets its environment from the container).
@@ -42,6 +42,14 @@ async function main() {
     password: e.ATALAYA_ADMIN_PASSWORD,
   });
 
+  // The edge gateway runs wherever web traffic is served.
+  let gateway: Gateway | undefined;
+  if (e.ATALAYA_ROLE !== "worker") {
+    gateway = createGateway({ db: db(), redis: redis(), subscriber: redis().duplicate(), logger: log });
+    log.info({ instanceId: gateway.instanceId }, "edge gateway enabled");
+    if (e.ATALAYA_DEV_RADIOS) log.warn("ATALAYA_DEV_RADIOS is on: users can add simulated radios");
+  }
+
   let handle: ((req: IncomingMessage, res: ServerResponse) => Promise<void>) | undefined;
   let upgradeNext: ReturnType<ReturnType<typeof next>["getUpgradeHandler"]> | undefined;
 
@@ -69,8 +77,8 @@ async function main() {
   });
 
   server.on("upgrade", (req, socket, head) => {
-    if (req.url?.startsWith(EDGE_WS_PATH)) {
-      // The edge gateway arrives in milestone 1.
+    if (new URL(req.url ?? "/", "http://x").pathname === EDGE_WS_PATH) {
+      if (gateway) return void gateway.handleUpgrade(req, socket, head);
       socket.end("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
       return;
     }
@@ -89,11 +97,14 @@ async function main() {
     log.info({ signal }, "shutting down");
     const force = setTimeout(() => process.exit(1), 15_000);
     force.unref();
-    server.close(async () => {
+    server.close();
+    server.closeIdleConnections();
+    void (async () => {
+      // Close edge sockets first (code 1012) so edges move to another replica.
+      await gateway?.close().catch(() => undefined);
       await Promise.allSettled([db().$client.end(), redis().quit()]);
       process.exit(0);
-    });
-    server.closeIdleConnections();
+    })();
   };
   process.on("SIGTERM", () => shutdown("SIGTERM"));
   process.on("SIGINT", () => shutdown("SIGINT"));

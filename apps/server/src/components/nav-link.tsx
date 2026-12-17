@@ -8,7 +8,7 @@ export function NavLink({
   icon,
   children,
 }: {
-  href: "/" | "/admin/users";
+  href: "/" | "/edges" | "/admin/users";
   icon: React.ReactNode;
   children: React.ReactNode;
 }) {

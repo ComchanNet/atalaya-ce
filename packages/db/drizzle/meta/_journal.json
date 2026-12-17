@@ -15,6 +15,13 @@
       "when": 1797542028600,
       "tag": "0001_timescale_and_audit",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797543890323,
+      "tag": "0002_edge_connectivity",
+      "breakpoints": true
     }
   ]
 }

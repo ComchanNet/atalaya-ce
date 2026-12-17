@@ -1,0 +1,144 @@
+import { z } from "zod";
+import {
+  discoveredNodeSchema,
+  operationResultSchema,
+  operationSchema,
+  radioInfoSchema,
+  serialPortSchema,
+  technologySchema,
+  transportSchema,
+} from "./radio";
+
+const uuid = z.uuid();
+const pubKey = z.string().regex(/^[0-9a-f]{64}$/);
+
+export const radioLinkStateSchema = z.enum(["connecting", "connected", "disconnected", "error"]);
+export type RadioLinkState = z.infer<typeof radioLinkStateSchema>;
+
+export const commandPriority = z.enum(["interactive", "apply", "read", "telemetry"]);
+export type CommandPriority = z.infer<typeof commandPriority>;
+
+export const syncedRadioSchema = z.object({
+  radioId: uuid,
+  technology: technologySchema,
+  transport: transportSchema,
+  /** The public key the radio reported when it was tested. The edge refuses a radio with another key. */
+  publicKey: pubKey,
+});
+export type SyncedRadio = z.infer<typeof syncedRadioSchema>;
+
+/** Payload schemas, keyed by message type. */
+export const payloads = {
+  // edge -> server
+  hello: z.object({
+    protocolVersion: z.number().int(),
+    agentVersion: z.string().max(64),
+    technologies: z.array(technologySchema),
+    serialPorts: z.array(serialPortSchema).max(64),
+    radioSetVersion: z.number().int().min(0),
+  }),
+  "edge.inventory": z.object({ serialPorts: z.array(serialPortSchema).max(64) }),
+  "radio.test.result": z.discriminatedUnion("ok", [
+    z.object({ testId: uuid, radioId: uuid, ok: z.literal(true), info: radioInfoSchema }),
+    z.object({
+      testId: uuid,
+      radioId: uuid,
+      ok: z.literal(false),
+      step: z.enum(["validate", "open", "self_info", "timeout", "busy", "unsupported"]),
+      error: z.string().max(500),
+    }),
+  ]),
+  "radio.sync.ack": z.object({
+    version: z.number().int().min(0),
+    radios: z.array(
+      z.object({ radioId: uuid, state: radioLinkStateSchema, error: z.string().max(500).optional() }),
+    ),
+  }),
+  "radio.status": z.object({
+    radioId: uuid,
+    state: radioLinkStateSchema,
+    error: z.string().max(500).optional(),
+    info: radioInfoSchema.optional(),
+  }),
+  "cmd.ack": z.object({ commandId: uuid, queuePosition: z.number().int().min(0) }),
+  "cmd.progress": z.object({ commandId: uuid, result: operationResultSchema }),
+  "cmd.result": z.object({
+    commandId: uuid,
+    status: z.enum(["succeeded", "failed", "timeout", "cancelled"]),
+    results: z.array(operationResultSchema).max(200),
+    error: z.string().max(500).optional(),
+  }),
+  "node.discovered": z.object({ radioId: uuid, nodes: z.array(discoveredNodeSchema).max(500) }),
+  "node.advert": z.object({ radioId: uuid, node: discoveredNodeSchema }),
+  // server -> edge
+  welcome: z.object({
+    edgeId: uuid,
+    heartbeatMs: z.number().int().positive(),
+    maxFrameBytes: z.number().int().positive(),
+  }),
+  "radio.test": z.object({
+    testId: uuid,
+    radioId: uuid,
+    technology: technologySchema,
+    transport: transportSchema,
+  }),
+  "radio.sync": z.object({ version: z.number().int().min(0), radios: z.array(syncedRadioSchema).max(64) }),
+  "cmd.request": z.object({
+    commandId: uuid,
+    radioId: uuid,
+    /** Absent for radio-level operations such as `discover`. */
+    target: z.object({ publicKey: pubKey }).optional(),
+    operations: z.array(operationSchema).min(1).max(100),
+    priority: commandPriority,
+    timeoutMs: z.number().int().min(1000).max(600_000),
+  }),
+  "cmd.cancel": z.object({ commandId: uuid }),
+  "edge.revoke": z.object({ reason: z.enum(["revoked", "rotated"]) }),
+  // both
+  ping: z.object({}),
+  pong: z.object({}),
+} as const;
+
+export type MessageType = keyof typeof payloads;
+export type Payload<T extends MessageType> = z.infer<(typeof payloads)[T]>;
+
+export const EDGE_TO_SERVER = [
+  "hello",
+  "edge.inventory",
+  "radio.test.result",
+  "radio.sync.ack",
+  "radio.status",
+  "cmd.ack",
+  "cmd.progress",
+  "cmd.result",
+  "node.discovered",
+  "node.advert",
+  "ping",
+  "pong",
+] as const satisfies readonly MessageType[];
+
+export const SERVER_TO_EDGE = [
+  "welcome",
+  "radio.test",
+  "radio.sync",
+  "cmd.request",
+  "cmd.cancel",
+  "edge.revoke",
+  "ping",
+  "pong",
+] as const satisfies readonly MessageType[];
+
+export type EdgeToServerType = (typeof EDGE_TO_SERVER)[number];
+export type ServerToEdgeType = (typeof SERVER_TO_EDGE)[number];
+
+export interface Envelope<T extends MessageType = MessageType> {
+  v: 1;
+  type: T;
+  id: string;
+  ts: number;
+  payload: Payload<T>;
+  replyTo?: string;
+}
+
+/** A parsed message whose `type` narrows `payload`. */
+export type Message<T extends MessageType = MessageType> = { [K in T]: Envelope<K> }[T];
