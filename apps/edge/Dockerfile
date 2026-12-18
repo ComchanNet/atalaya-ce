@@ -34,10 +34,14 @@ LABEL org.opencontainers.image.title="atalaya-edge" \
       org.opencontainers.image.description="Atalaya edge client for MeshCore companion radios" \
       org.opencontainers.image.version="${VERSION}"
 ENV NODE_ENV=production ATALAYA_DATA_DIR=/data ATALAYA_EDGE_VERSION=${VERSION}
-# tini as PID 1: forwards signals (graceful shutdown on SIGTERM) and reaps zombies.
-# npm, corepack and Yarn come with the base image but are never run here; removing them also
-# removes the old packages they bundle (such as npm's tar) that vulnerability scans report.
+# - Debian security updates the base image has not picked up yet, so a release need not wait.
+# - tini as PID 1: forwards signals (graceful shutdown on SIGTERM) and reaps zombies.
+# - npm, corepack and Yarn come with the base image but are never run here; removing them also
+#   removes old packages they bundle (such as npm's tar) that vulnerability scans report.
+# CI passes the date as SECURITY_UPDATES, so the cached layer is rebuilt with fresh updates daily.
+ARG SECURITY_UPDATES=
 RUN apt-get update \
+ && apt-get upgrade -y --no-install-recommends \
  && apt-get install -y --no-install-recommends tini \
  && rm -rf /var/lib/apt/lists/* \
  && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \

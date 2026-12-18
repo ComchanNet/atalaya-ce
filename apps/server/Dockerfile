@@ -48,10 +48,14 @@ ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
     ATALAYA_MIGRATIONS_DIR=/app/drizzle \
     ATALAYA_VERSION=${VERSION}
-# tini as PID 1: forwards signals (graceful shutdown on SIGTERM) and reaps zombies.
-# npm, corepack and Yarn come with the base image but are never run here; removing them also
-# removes the old packages they bundle (such as npm's tar) that vulnerability scans report.
+# - Debian security updates the base image has not picked up yet, so a release need not wait.
+# - tini as PID 1: forwards signals (graceful shutdown on SIGTERM) and reaps zombies.
+# - npm, corepack and Yarn come with the base image but are never run here; removing them also
+#   removes old packages they bundle (such as npm's tar) that vulnerability scans report.
+# CI passes the date as SECURITY_UPDATES, so the cached layer is rebuilt with fresh updates daily.
+ARG SECURITY_UPDATES=
 RUN apt-get update \
+ && apt-get upgrade -y --no-install-recommends \
  && apt-get install -y --no-install-recommends tini \
  && rm -rf /var/lib/apt/lists/* \
  && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \

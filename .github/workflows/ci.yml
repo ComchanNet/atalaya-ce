@@ -99,6 +99,9 @@ jobs:
         if: matrix.arch == 'arm64' && runner.arch != 'ARM64'
         uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
+      # Changes daily, so the image's Debian security-update layer is not cached for longer.
+      - name: Security-update date
+        run: echo "SECURITY_UPDATES=$(date -u +%F)" >> "$GITHUB_ENV"
       - id: meta
         uses: docker/metadata-action@v5
         with:
@@ -115,7 +118,9 @@ jobs:
           tags: atalaya-${{ matrix.image }}:smoke
           provenance: false
           labels: ${{ steps.meta.outputs.labels }}
-          build-args: VERSION=${{ env.VERSION }}
+          build-args: |
+            VERSION=${{ env.VERSION }}
+            SECURITY_UPDATES=${{ env.SECURITY_UPDATES }}
           cache-from: type=gha,scope=${{ matrix.image }}-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=${{ matrix.image }}-${{ matrix.arch }}
       - name: Smoke test
@@ -148,7 +153,9 @@ jobs:
           file: apps/${{ matrix.image }}/Dockerfile
           platforms: linux/${{ matrix.arch }}
           labels: ${{ steps.meta.outputs.labels }}
-          build-args: VERSION=${{ env.VERSION }}
+          build-args: |
+            VERSION=${{ env.VERSION }}
+            SECURITY_UPDATES=${{ env.SECURITY_UPDATES }}
           cache-from: type=gha,scope=${{ matrix.image }}-${{ matrix.arch }}
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
           sbom: true
