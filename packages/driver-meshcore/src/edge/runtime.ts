@@ -37,6 +37,11 @@ export interface MeshcoreOptions {
   /** Bounds for waiting on one reply over LoRa (the radio's own estimate sits in between). */
   minReplyMs?: number;
   maxReplyMs?: number;
+  /**
+   * How long the radio may take to confirm it sent a request (RESP_CODE_SENT), before any reply.
+   * Some companions take several seconds: an openHop companion over Wi-Fi took about 4.4 s.
+   */
+  sendConfirmMs?: number;
 }
 
 const NODE_TYPES: Record<number, DiscoveredNode["type"]> = {
@@ -89,6 +94,7 @@ function nextFrame<T>(
   match: (f: Frame) => T | null | undefined,
   ms: number,
   signal?: AbortSignal,
+  onTimeout: () => Error = () => new OperationError("timeout", "no answer"),
 ) {
   let onRx: ((f: Frame | number[]) => void) | undefined;
   const found = new Promise<T>((resolve) => {
@@ -101,7 +107,7 @@ function nextFrame<T>(
   const cancel = () => {
     if (onRx) conn.off("rx", onRx);
   };
-  const promise = within(found, ms, () => new OperationError("timeout", "no answer"), signal).finally(cancel);
+  const promise = within(found, ms, onTimeout, signal).finally(cancel);
   promise.catch(() => undefined);
   return { promise, cancel };
 }
@@ -357,8 +363,10 @@ class MeshcoreRadio implements RadioRuntime {
         const s = parseSent(f);
         return s ? { err: false as const, ...s } : null;
       },
-      5000,
+      this.opts.sendConfirmMs,
       signal,
+      // The radio itself, not the repeater, went quiet: not a reply timeout, so it is not retried.
+      () => new OperationError("unreachable", "The radio did not confirm it sent the request."),
     );
   }
 
@@ -406,7 +414,7 @@ class MeshcoreRadio implements RadioRuntime {
     this.#sessions.delete(id);
     let reply: LoginReply;
     try {
-      reply = await this.#login(key, "", signal);
+      reply = await this.#again(() => this.#login(key, "", signal));
     } catch (err) {
       if (err instanceof OperationError && err.code === "timeout")
         throw new OperationError(
@@ -462,6 +470,20 @@ class MeshcoreRadio implements RadioRuntime {
     } finally {
       sent.cancel();
       if (this.#replies.get(prefix) === resolveReply) this.#replies.delete(prefix);
+    }
+  }
+
+  /**
+   * One more try when a reply was lost on the air (a timeout). LoRa drops packets: on a real link
+   * an enrol lost the reply to setperm or to the check login, and failed though the repeater had
+   * done its part. Each step is safe to repeat; a retried message gets a fresh timestamp.
+   */
+  async #again<T>(run: (attempt: number) => Promise<T>): Promise<T> {
+    try {
+      return await run(0);
+    } catch (err) {
+      if (!(err instanceof OperationError) || err.code !== "timeout") throw err;
+      return run(1);
     }
   }
 
@@ -568,7 +590,8 @@ class MeshcoreRadio implements RadioRuntime {
       throw new OperationError("auth", "The admin password did not reach the edge. Enter it again.");
     let login: LoginReply;
     try {
-      login = await this.#login(key, secret, signal);
+      const password = secret;
+      login = await this.#again(() => this.#login(key, password, signal));
     } catch (err) {
       if (err instanceof OperationError && err.code === "timeout")
         throw new OperationError(
@@ -586,19 +609,19 @@ class MeshcoreRadio implements RadioRuntime {
       );
     this.#sessions.set(id, Date.now());
 
-    const ver = await this.#cliOnce(key, "ver", signal, 0);
+    const ver = await this.#again((attempt) => this.#cliOnce(key, "ver", signal, attempt));
     const firmware = firmwareFromVer(ver);
     const check = meshcore.checkFirmware("node", firmware);
     if (!check.ok) throw new OperationError("unsupported", check.message);
 
     // Older builds may not know setperm; the admin login itself may already have saved the radio.
     // The blank-password login below is what decides.
-    const setperm = await this.#cliOnce(key, `setperm ${this.#selfKey} ${ACL_ADMIN}`, signal, 0).catch(
-      (err: Error) => err.message,
-    );
+    const setperm = await this.#again((attempt) =>
+      this.#cliOnce(key, `setperm ${this.#selfKey} ${ACL_ADMIN}`, signal, attempt),
+    ).catch((err: Error) => err.message);
 
     this.#sessions.delete(id);
-    const verify = await this.#login(key, "", signal).catch(() => null);
+    const verify = await this.#again(() => this.#login(key, "", signal)).catch(() => null);
     if (!verify?.ok || !verify.admin) {
       throw new OperationError(
         "untrusted",
@@ -621,6 +644,7 @@ export function createMeshcoreFactory(options: MeshcoreOptions): RuntimeFactory 
     sessionTtlMs: 10 * 60_000,
     minReplyMs: 8000,
     maxReplyMs: 30_000,
+    sendConfirmMs: 15_000,
     ...options,
   };
   return {

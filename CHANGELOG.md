@@ -41,6 +41,9 @@ The first release: configuration management and telemetry history for MeshCore r
   allowlist.
 - Multi-arch image (amd64, arm64) that runs read-only. See the
   [Raspberry Pi guide](docs/edge-raspberry-pi.md).
+- Copes with slow, busy companions: it waits up to 15 s for the radio to confirm each send, and
+  retries an enrol or login step once when its reply is lost on the air. Tested against an
+  openHop repeater-companion over TCP.
 
 ### Operations
 

@@ -291,8 +291,8 @@ export default async function RepeaterPage({
 
       {rep.status === "pending" ? (
         <Alert variant="info">
-          Login sent via {radio.name}. Waiting for {rep.name} to reply over LoRa; this can take up to a
-          minute.
+          Login sent via {radio.name}. Waiting for {rep.name} to reply over LoRa; this can take a minute or
+          two.
         </Alert>
       ) : rep.status === "reading" ? (
         <Alert variant="info">

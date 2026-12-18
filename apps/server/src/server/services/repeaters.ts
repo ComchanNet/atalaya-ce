@@ -37,7 +37,8 @@ import { dropGrants } from "./sharing";
 
 export type { RepeaterStatus, SnapshotConfig } from "./repeater-core";
 
-export const ENROL_TIMEOUT_MS = 120_000;
+/** Room for each of the four enrol steps to be retried once on a busy link (each try ~20 s). */
+export const ENROL_TIMEOUT_MS = 180_000;
 export const READ_TIMEOUT_MS = 300_000;
 
 const notify = (ctx: Ctx, id: string) => notifyAudience(ctx.db, ctx.redis, id, [ctx.userId]);

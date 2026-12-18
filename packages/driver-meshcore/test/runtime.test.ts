@@ -80,6 +80,82 @@ describe("MeshCore runtime", () => {
     expect(await run(rt, nodes[0]!, { kind: "status" })).toMatchObject({ batteryMv: expect.any(Number) });
   });
 
+  it("waits for a radio that is slow to confirm a send, within sendConfirmMs", async () => {
+    // A real companion took about 4.4 s to confirm each send; the runtime used to give up at 5 s.
+    const slow = (sendConfirmMs: number) =>
+      createMeshcoreFactory({
+        createConnection: (t) => {
+          if (t.kind !== "simulated") throw new Error("simulated only");
+          return new SimulatedCompanion(t, { sentDelayMs: 600 });
+        },
+        selfInfoTimeoutMs: 1000,
+        minReplyMs: 1500,
+        maxReplyMs: 3000,
+        sendConfirmMs,
+      });
+    const connect = async (sendConfirmMs: number) => {
+      const rt = slow(sendConfirmMs).create({
+        kind: "simulated",
+        seed: `slow-${process.pid}-${++n}`,
+        repeaters: 1,
+      });
+      open.push(rt);
+      await rt.connect(AbortSignal.timeout(5000));
+      const [node] = await rt.discoverNodes(AbortSignal.timeout(5000));
+      return { rt, node: node! };
+    };
+
+    const tooShort = await connect(300);
+    await expect(run(tooShort.rt, tooShort.node, { kind: "cli", command: "ver" })).rejects.toMatchObject({
+      code: "unreachable",
+      message: "The radio did not confirm it sent the request.",
+    });
+
+    const enough = await connect(2000);
+    await expect(run(enough.rt, enough.node, { kind: "enrol" }, SIM_ADMIN_PASSWORD)).resolves.toMatchObject({
+      role: "admin",
+    });
+  });
+
+  it("enrols though a reply to every step is lost on the air once", async () => {
+    const lossy = createMeshcoreFactory({
+      createConnection: (t) => {
+        if (t.kind !== "simulated") throw new Error("simulated only");
+        return new SimulatedCompanion(t, { lose: ["admin-login", "ver", "setperm", "login"] });
+      },
+      selfInfoTimeoutMs: 1000,
+      minReplyMs: 1500,
+      maxReplyMs: 3000,
+    });
+    const rt = lossy.create({ kind: "simulated", seed: `lossy-${process.pid}-${++n}`, repeaters: 1 });
+    open.push(rt);
+    await rt.connect(AbortSignal.timeout(5000));
+    const [node] = await rt.discoverNodes(AbortSignal.timeout(5000));
+    await expect(
+      rt.execute(node!.publicKey, { kind: "enrol" }, AbortSignal.timeout(30_000), {
+        secret: SIM_ADMIN_PASSWORD,
+      }),
+    ).resolves.toMatchObject({ role: "admin", firmware: "1.19.0" });
+  }, 40_000);
+
+  it("logs in again when the reply to a blank-password login is lost", async () => {
+    const { rt, nodes, transport } = await radio(1);
+    await run(rt, nodes[0]!, { kind: "enrol" }, SIM_ADMIN_PASSWORD);
+    // The same simulated world, through a radio that loses the next login reply.
+    const lossy = createMeshcoreFactory({
+      createConnection: (t) => {
+        if (t.kind !== "simulated") throw new Error("simulated only");
+        return new SimulatedCompanion(t, { lose: ["login"] });
+      },
+      selfInfoTimeoutMs: 1000,
+      minReplyMs: 1500,
+      maxReplyMs: 3000,
+    }).create(transport);
+    open.push(lossy);
+    await lossy.connect(AbortSignal.timeout(5000));
+    await expect(run(lossy, nodes[0]!, { kind: "login", role: "admin" })).resolves.toEqual({ role: "admin" });
+  });
+
   it("enrols the radio with the admin password, then works with blank-password logins", async () => {
     const { rt, nodes, trust, info } = await radio();
     const node = nodes[0]!;

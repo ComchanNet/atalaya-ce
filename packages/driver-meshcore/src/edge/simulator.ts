@@ -218,7 +218,14 @@ export class SimulatedCompanion extends Connection {
   #open = false;
   #advertTimer: NodeJS.Timeout | undefined;
 
-  constructor(private readonly t: Sim) {
+  constructor(
+    private readonly t: Sim,
+    /**
+     * Tests: how long the radio takes to confirm a send, as a slow real companion does; and replies
+     * lost on the air, once each: a CLI command's first word, "admin-login", or "login" (blank password).
+     */
+    private readonly timing: { sentDelayMs?: number; lose?: string[] } = {},
+  ) {
     super();
     this.#world = world(t);
   }
@@ -268,7 +275,15 @@ export class SimulatedCompanion extends Connection {
   }
 
   #sent(estTimeoutMs = 2500) {
-    this.#push(new Out().u8(Code.Sent).u8(1).u32(0).u32(estTimeoutMs).done());
+    this.#push(new Out().u8(Code.Sent).u8(1).u32(0).u32(estTimeoutMs).done(), this.timing.sentDelayMs);
+  }
+
+  /** Whether this reply is lost on the air (each listed kind once). */
+  #lost(kind: string): boolean {
+    const i = this.timing.lose?.indexOf(kind) ?? -1;
+    if (i < 0) return false;
+    this.timing.lose!.splice(i, 1);
+    return true;
   }
 
   #repeater(prefixOrKey: Uint8Array) {
@@ -362,6 +377,7 @@ export class SimulatedCompanion extends Connection {
     else if (!password && r.config["allow.read.only"] === "on") rights = 0;
     if (rights === null) return; // a repeater ignores a wrong password
     r.sessions.set(me, rights);
+    if (this.#lost(password ? "admin-login" : "login")) return;
     const admin = (rights & 3) === 3;
     this.#push(
       new Out()
@@ -388,7 +404,7 @@ export class SimulatedCompanion extends Connection {
     r.lastTs.set(me, ts);
     if (((r.sessions.get(me) ?? 0) & 3) !== 3) return; // CLI is for admins only
     const reply = this.#cli(r, command);
-    if (reply === null) return;
+    if (reply === null || this.#lost(command.split(/\s+/)[0]!)) return;
     this.#later(this.#air(), () => {
       this.#inbox.push(
         new Out()
