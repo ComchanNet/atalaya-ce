@@ -5,7 +5,7 @@ Versions are `YY.MM.CC`: the year, the month, and the commit's number that month
 (the newest that month) and `latest`. A GitHub release is a `vYY.MM.CC` tag on one of those
 commits; its notes start with the section here headed with that version.
 
-## Unreleased — the first release
+## 26.12.18 — the first release
 
 The first release: configuration management and telemetry history for MeshCore repeaters.
 
