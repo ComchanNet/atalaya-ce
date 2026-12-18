@@ -1,0 +1,47 @@
+# Changelog
+
+Releases follow [semantic versioning](https://semver.org). Image tags match: `1.0.0`, `1.0`, `1`
+and `latest`.
+
+## [1.0.0] — not yet released
+
+The first release: configuration management and telemetry history for MeshCore repeaters.
+
+### Server
+
+- Sign-in with usernames, with no sign-up. The first admin is created at startup, and site admins
+  create accounts and send setup links by email (Postal).
+- Edges with hashed, rotatable and revocable keys. Commands reach an edge through any replica,
+  queue while it is offline and replay when it returns.
+- Radios over USB or TCP, tested and confirmed before use. Simulated radios are available for
+  demos.
+- Repeater enrolment. The admin password is used once and never stored, and the radio is added to
+  the repeater's access list, so later logins need no password.
+- Device settings read into versioned snapshots, changes applied field by field with read-back
+  verification, conflict detection, and a settings history with comparison.
+- Telemetry collected on a per-repeater schedule into TimescaleDB, with gap samples and charts
+  from 24 hours to a year.
+- Properties, and sharing with Viewer, Editor and Admin roles.
+- A remote CLI for owners and admins. Dangerous commands need the repeater's name typed, and
+  passwords are redacted everywhere.
+- A hash-chained, append-only audit log, checked every night, with per-repeater activity and CSV
+  export.
+- OpenTelemetry traces and metrics over OTLP (opt-in).
+- Security hardening: a nonce-based CSP, per-user rate limits in Redis, a per-edge message limit,
+  trusted-proxy client addresses, and read-only, capability-free containers. See
+  [docs/security-review.md](docs/security-review.md).
+
+### Edge
+
+- One edge serves several radios, keeps an outbox across restarts, and has an optional TCP host
+  allowlist.
+- Multi-arch image (amd64, arm64) that runs read-only. See the
+  [Raspberry Pi guide](docs/edge-raspberry-pi.md).
+
+### Operations
+
+- [Operations guide](docs/operations.md): configuration, load balancing, backups, upgrades,
+  observability.
+- [Load test](docs/load-test.md): 500 edges and 5,000 repeaters on two replicas.
+- Images are signed with cosign (keyless) and carry an SBOM and SLSA provenance. Releases fail on
+  fixable HIGH or CRITICAL vulnerabilities.

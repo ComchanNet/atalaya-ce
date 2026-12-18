@@ -1,0 +1,223 @@
+# Operating Atalaya
+
+How to run the server in production: what it needs, how to configure it, how to back it up and
+upgrade it, and how to watch it. For edges, see the [Raspberry Pi guide](edge-raspberry-pi.md).
+The [security review](security-review.md) explains the controls this guide relies on.
+
+## What runs
+
+| Part                             | Image or service                                             | Holds state?                                                    |
+| -------------------------------- | ------------------------------------------------------------ | --------------------------------------------------------------- |
+| Server                           | `ghcr.io/<owner>/atalaya-server`                             | No. Any replica can be replaced at any time.                    |
+| PostgreSQL 17 with TimescaleDB 2 | `timescale/timescaledb:latest-pg17`, or a managed equivalent | **Yes.** It is the record of everything, so back it up.         |
+| Redis 7                          | `redis:7-alpine`, or a managed equivalent                    | Working state only, rebuilt after a loss (see [Redis](#redis)). |
+| Edges                            | `ghcr.io/<owner>/atalaya-edge`, next to the radios           | Their outbox and list of confirmed radios.                      |
+
+A server replica has one of three roles, set with `ATALAYA_ROLE`:
+
+- `web` serves the UI, the APIs and the edge WebSocket gateway.
+- `worker` runs the queues: telemetry collection, mail, and the nightly audit-chain check.
+- `all`, the default, does both, which suits a single host.
+
+For more than one host, run two or more `web` replicas behind the load balancer and one or two
+`worker` replicas. Queue jobs run once, whichever worker takes them.
+
+### Sizing
+
+The [load test](load-test.md) held 500 edges and 5,000 repeaters with two `all` replicas, using
+about one core and under 300 MiB each, while PostgreSQL used two to three cores at peak. As a starting
+point:
+
+| Scale                            | Server                                    | PostgreSQL                   | Redis   |
+| -------------------------------- | ----------------------------------------- | ---------------------------- | ------- |
+| Up to 50 edges                   | 1 replica, 1 vCPU, 512 MiB                | 1 vCPU, 1 GiB, 20 GiB SSD    | 256 MiB |
+| Up to 500 edges, 5,000 repeaters | 2 web + 1 worker, 1 vCPU and 512 MiB each | 2–4 vCPU, 4 GiB, 100 GiB SSD | 512 MiB |
+
+Telemetry grows by about 1 KiB per sample before compression. At 5,000 repeaters collected hourly
+that is about 120 MB a day. Chunks older than 30 days are compressed.
+
+## Configuration
+
+The server reads its environment at start and refuses to start if a value is invalid, naming the
+variable.
+
+| Variable                                    | Required | Default                             | Meaning                                                                                                                                                                                                                                                                                                                         |
+| ------------------------------------------- | -------- | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DATABASE_URL`                              | yes      |                                     | `postgres://user:password@host:5432/atalaya`. The user must be able to create the `timescaledb` extension on first start, or a DBA creates it beforehand.                                                                                                                                                                       |
+| `REDIS_URL`                                 | yes      |                                     | `redis://` or `rediss://host:6379`                                                                                                                                                                                                                                                                                              |
+| `ATALAYA_PUBLIC_URL`                        | yes      |                                     | The URL users open, such as `https://atalaya.example.org`. It sets cookie security, HSTS and the allowed origin.                                                                                                                                                                                                                |
+| `BETTER_AUTH_SECRET`                        | yes      |                                     | At least 32 random characters (`openssl rand -base64 48`). It signs sessions and seals repeater passwords in transit. The same value goes on every replica; keep a copy with your backups.                                                                                                                                      |
+| `ATALAYA_ROLE`                              |          | `all`                               | `all`, `web` or `worker`                                                                                                                                                                                                                                                                                                        |
+| `ATALAYA_TRUSTED_PROXIES`                   |          | `0`                                 | How many proxies append to `X-Forwarded-For` in front of the server. Set `1` behind one load balancer; leave `0` when clients connect directly. A wrong value either lets clients choose their own address (too high) or puts every user behind the proxy's address (too low), which matters for rate limits and the audit log. |
+| `ATALAYA_ADMIN_PASSWORD`                    |          | generated                           | The first admin's password. If unset, one is generated and logged once (`initialPassword`) when the database has no users.                                                                                                                                                                                                      |
+| `ATALAYA_ADMIN_EMAIL`                       |          | `admin@atalaya.invalid`             | The first admin's email                                                                                                                                                                                                                                                                                                         |
+| `ATALAYA_MIGRATE_ON_START`                  |          | `true`                              | Apply database migrations at start. Replicas starting together take turns under an advisory lock.                                                                                                                                                                                                                               |
+| `ATALAYA_EDGE_IMAGE`                        |          | `ghcr.io/OWNER/atalaya-edge:latest` | The image shown in the edge's `docker run` snippet. Set it to your registry's image.                                                                                                                                                                                                                                            |
+| `ATALAYA_DEV_RADIOS`                        |          | `false`                             | Lets users add simulated radios. Leave it off in production.                                                                                                                                                                                                                                                                    |
+| `POSTAL_URL`, `POSTAL_API_KEY`, `MAIL_FROM` |          |                                     | Mail through [Postal](https://docs.postalserver.io). Without them, emails are written to the log.                                                                                                                                                                                                                               |
+| `LOG_LEVEL`                                 |          | `info`                              | `fatal` … `trace`                                                                                                                                                                                                                                                                                                               |
+| `OTEL_EXPORTER_OTLP_ENDPOINT`               |          |                                     | Turns on OpenTelemetry export (see [Observability](#observability)).                                                                                                                                                                                                                                                            |
+| `PORT`                                      |          | `3000`                              |                                                                                                                                                                                                                                                                                                                                 |
+
+### Load balancer
+
+- Terminate TLS at the load balancer and forward plain HTTP to port 3000.
+- Pass WebSocket upgrades on `/api/edge/v1/ws`, and allow idle connections of at least 60
+  seconds. Edges and the server ping every 25 seconds.
+- `/api/events` is a server-sent event stream: turn off response buffering for it.
+- Sticky sessions are not needed. Any replica can serve any request, and commands reach an edge
+  through Redis whichever replica holds its connection.
+- Health check: `GET /api/health` returns 200 when PostgreSQL and Redis answer, and 503
+  otherwise.
+- Set `ATALAYA_TRUSTED_PROXIES=1`, and make sure the load balancer _appends_ the client's address
+  to `X-Forwarded-For`, which most do.
+
+### Running the container
+
+Run the images read-only, with no capabilities:
+
+```bash
+docker run -d --name atalaya --restart unless-stopped \
+  --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
+  --env-file /etc/atalaya/server.env -p 3000:3000 \
+  ghcr.io/<owner>/atalaya-server:1
+```
+
+The image runs as uid 1000 with tini as PID 1. `docker/compose.yaml` shows the same settings. On
+Kubernetes, use `readOnlyRootFilesystem: true`, `runAsNonRoot: true`, `allowPrivilegeEscalation:
+false`, `capabilities: {drop: [ALL]}` and an `emptyDir` at `/tmp`.
+
+### Verifying images
+
+Release images are signed with Sigstore keyless signing from this repository's release workflow,
+and carry an SBOM and SLSA provenance:
+
+```bash
+cosign verify ghcr.io/<owner>/atalaya-server:1.0.0 \
+  --certificate-identity-regexp '^https://github.com/<owner>/atalaya/\.github/workflows/ci\.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+gh attestation verify oci://ghcr.io/<owner>/atalaya-server:1.0.0 --owner <owner>
+```
+
+Tags: `1.0.0` is fixed. `1.0` and `1` move to the newest patch or minor release, and `latest`
+to the newest release.
+
+## Backups
+
+### PostgreSQL
+
+PostgreSQL holds everything that matters: accounts, edges and their key hashes, radios, repeaters,
+settings snapshots, commands, telemetry and the audit log.
+
+- **Point-in-time recovery (recommended).** Use continuous WAL archiving with
+  [pgBackRest](https://pgbackrest.org) or [WAL-G](https://github.com/wal-g/wal-g), or the PITR
+  your managed database offers. Take a full backup weekly, keep WAL for at least 14 days, and
+  store backups off the host.
+- **Nightly dumps (smaller installs).** TimescaleDB needs its pre- and post-restore steps:
+
+  ```bash
+  pg_dump -Fc -d "$DATABASE_URL" -f atalaya-$(date +%F).dump
+  ```
+
+  To restore into an empty database:
+
+  ```bash
+  psql -d atalaya -c "CREATE EXTENSION IF NOT EXISTS timescaledb; SELECT timescaledb_pre_restore();"
+  pg_restore -Fc -d atalaya --no-owner atalaya-2026-12-17.dump
+  psql -d atalaya -c "SELECT timescaledb_post_restore();"
+  ```
+
+  Restore with the same TimescaleDB version the dump was taken with, then upgrade.
+
+- **Test a restore** at least every quarter. Start a server against the restored database and
+  open **Settings → Audit log → Check now**. An intact chain shows the restore is complete and
+  untampered.
+- **Keep `BETTER_AUTH_SECRET` with the backup**, but stored separately from it. Without the secret
+  the data restores, but every user must sign in again.
+
+### Redis
+
+Redis holds only working state. All of it is rebuilt or harmlessly lost when Redis is replaced:
+
+| In Redis                               | After a loss                                                         |
+| -------------------------------------- | -------------------------------------------------------------------- |
+| Which replica holds each edge          | Rebuilt as edges reconnect, within a minute                          |
+| Telemetry schedules                    | Rebuilt from the database by the worker at start and every 5 minutes |
+| Queued mail                            | Lost; resend setup links from **Users** if needed                    |
+| Sessions (cached), rate-limit counters | Users may need to sign in again; counters restart                    |
+| Last audit-chain check                 | Shown as "not yet checked" until the next check                      |
+
+Redis persistence (`appendonly yes`) shortens recovery, but Redis needs no backup. Restart the
+servers after replacing Redis, so every replica resubscribes.
+
+### Edges
+
+An edge's `/data` holds its outbox (results not yet delivered) and its list of confirmed radios.
+It holds no passwords. A lost volume means radios show as needing confirmation again; nothing
+else is lost.
+
+## Upgrades
+
+1. Read the release notes. They say when a release has a migration, and whether edges must be
+   upgraded too.
+2. Back up the database, or check that PITR is current.
+3. Roll the server replicas one at a time. On SIGTERM a replica stops accepting work, closes its
+   edge connections with "service restart" so the edges move to another replica within seconds,
+   finishes its queue jobs, and exits within 15 seconds. Allow a grace period of at least 20
+   seconds.
+4. Migrations run on the first new replica to start. From 1.0 on, a release's migrations keep
+   working with the previous release's code, so old and new replicas can run side by side during
+   the roll. A release that cannot do this says so and needs a short stop instead.
+5. Upgrade edges afterwards. The server accepts edges from protocol version 1 upwards and tells
+   an edge that is too old to upgrade. To upgrade an edge, pull the image and re-create the
+   container (see the [Raspberry Pi guide](edge-raspberry-pi.md#upgrading)); a plain
+   `docker restart` keeps the old image.
+
+Rolling back: start the previous image. If the release had a migration, restore the database from
+just before the upgrade first.
+
+## Observability
+
+### Logs
+
+Both images write JSON lines (pino) to stdout. Passwords, cookies and authorization headers are
+redacted. Useful fields are `edgeId`, `commandId`, `repeaterId`, `instanceId` (the replica) and
+`err`. Level 50 or above is an error.
+
+### Health
+
+- Server: `GET /api/health`, which reports PostgreSQL and Redis.
+- Edge: `http://127.0.0.1:9721/healthz` inside the container, used by the image's HEALTHCHECK.
+
+### Traces and metrics
+
+Set `OTEL_EXPORTER_OTLP_ENDPOINT` (for example `http://otel-collector:4318`) to export OTLP over
+HTTP every 30 seconds. The standard `OTEL_*` variables (`OTEL_SERVICE_NAME`,
+`OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_TRACES_SAMPLER`, …) apply. With no endpoint set, nothing is
+collected.
+
+Traces cover each HTTP request (apart from health checks), Next.js rendering, and each command
+end to end. `command.issue` (in the request that asked for it), `command.deliver` (on the
+replica holding the edge) and `command.result` share one trace, even across replicas, and carry
+`atalaya.command_id`.
+
+| Metric                         | Type               | Labels                     | Watch for                                                                  |
+| ------------------------------ | ------------------ | -------------------------- | -------------------------------------------------------------------------- |
+| `atalaya.edges.connected`      | gauge, per replica |                            | A sudden drop: a network or load-balancer problem                          |
+| `atalaya.commands.issued`      | counter            | `kind`, `origin`           |                                                                            |
+| `atalaya.commands.completed`   | counter            | `kind`, `status`           | A rising share of `timeout` or `failed`                                    |
+| `atalaya.commands.duration`    | histogram (ms)     | `kind`, `status`           | p95 of `telemetry` well above the usual few seconds: radios are overloaded |
+| `atalaya.telemetry.samples`    | counter            | `outcome`                  | `edge_offline`, `radio_offline` or `timeout` growing                       |
+| `atalaya.queue.jobs`           | gauge              | `queue`, `state`           | `waiting` growing steadily, or any `failed`                                |
+| `atalaya.http.server.duration` | histogram (ms)     | `method`, `area`, `status` | 5xx responses, slow pages                                                  |
+
+`docker compose --profile otel` starts an OpenTelemetry Collector that logs what it receives,
+for checking the export. In production, point the endpoint at your collector or vendor.
+
+### Alerts worth having
+
+- `/api/health` failing on any replica for 2 minutes.
+- `atalaya.queue.jobs{state="failed"}` above zero.
+- The nightly audit-chain check reporting a break. The server logs it at level 50 with
+  `"audit chain check failed"`, and **Settings → Audit log** shows it.
+- Disk usage on PostgreSQL above 80 %.

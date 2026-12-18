@@ -108,6 +108,17 @@ passwords are never stored on the edge or the server: the server relays one seal
 (AES-256-GCM, keyed from `BETTER_AUTH_SECRET`), and the edge keeps it in memory for at most two
 minutes. If the edge is offline, adding fails instead of queueing the password.
 
+## Run it in production
+
+- [Operations guide](docs/operations.md): configuration, load balancer, backups, upgrades and
+  observability.
+- [Running an edge on a Raspberry Pi](docs/edge-raspberry-pi.md).
+- [Security review](docs/security-review.md) and [load test results](docs/load-test.md).
+- [Changelog](CHANGELOG.md).
+
+Release images are published to GHCR when a `v*` tag is pushed, signed with cosign and shipped with
+an SBOM and provenance.
+
 ## Develop
 
 Requires Node.js 22.12+ (24 recommended), pnpm 10 and Docker.

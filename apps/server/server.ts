@@ -15,9 +15,14 @@ import { startAuditWorker } from "./src/server/jobs/audit";
 import { startTelemetryWorker } from "./src/server/jobs/telemetry";
 import { deliver } from "./src/server/mail";
 import { sealKeyFrom } from "./src/server/secrets";
+import { settleClientIp } from "./src/server/client-ip";
 import { checkHealth } from "./src/server/health";
 import { logger } from "./src/server/logger";
+import { areaOf, instruments, observe, resetInstruments, tracer } from "./src/server/observability";
+import { startObservability } from "./src/server/observability-sdk";
 import { redis } from "./src/server/redis";
+import { context, SpanKind, SpanStatusCode, trace } from "@opentelemetry/api";
+import { Queue, type ConnectionOptions } from "bullmq";
 
 async function main() {
   // In development, read apps/server/.env (production gets its environment from the container).
@@ -31,6 +36,15 @@ async function main() {
   const e = env();
   const dev = e.NODE_ENV !== "production";
   const log = logger.child({ role: e.ATALAYA_ROLE });
+  const stopObservability = startObservability({
+    endpoint: e.OTEL_EXPORTER_OTLP_ENDPOINT,
+    version: process.env.ATALAYA_VERSION ?? "dev",
+    role: e.ATALAYA_ROLE,
+  });
+  if (stopObservability) {
+    resetInstruments();
+    log.info("OpenTelemetry export enabled");
+  }
 
   if (e.ATALAYA_MIGRATE_ON_START) {
     const folder =
@@ -91,11 +105,44 @@ async function main() {
       redis: redis(),
       logger: log,
     });
+    const queues = ["mail", "telemetry", "audit"].map(
+      (name) => new Queue(name, { connection: redis() as unknown as ConnectionOptions }),
+    );
+    observe("atalaya.queue.jobs", "Jobs in each queue, by state", async () => {
+      const out: [number, Record<string, string>][] = [];
+      for (const q of queues) {
+        const counts = await q.getJobCounts("waiting", "active", "delayed", "failed");
+        for (const [state, n] of Object.entries(counts)) out.push([n, { queue: q.name, state }]);
+      }
+      return out;
+    });
     log.info("worker role enabled: mail queue, telemetry schedule, audit chain check");
   }
 
   const server = createServer((req, res) => {
-    if (handle) return void handle(req, res);
+    settleClientIp(req, e.ATALAYA_TRUSTED_PROXIES);
+    // Health checks every few seconds would drown the traces.
+    if (handle && req.url?.startsWith("/api/health")) return void handle(req, res);
+    if (handle) {
+      const h = handle;
+      const started = performance.now();
+      const area = areaOf(req.url);
+      const span = tracer.startSpan(`${req.method} ${area}`, {
+        kind: SpanKind.SERVER,
+        attributes: { "http.request.method": req.method ?? "", "url.path": (req.url ?? "/").split("?")[0] },
+      });
+      res.once("finish", () => {
+        span.setAttribute("http.response.status_code", res.statusCode);
+        if (res.statusCode >= 500) span.setStatus({ code: SpanStatusCode.ERROR });
+        span.end();
+        instruments.httpDuration.record(performance.now() - started, {
+          method: req.method ?? "",
+          area,
+          status: `${Math.floor(res.statusCode / 100)}xx`,
+        });
+      });
+      return void context.with(trace.setSpan(context.active(), span), () => h(req, res));
+    }
     // Worker-only processes still answer health checks.
     if (req.url?.startsWith("/api/health")) {
       void checkHealth().then((h) => {
@@ -108,6 +155,7 @@ async function main() {
   });
 
   server.on("upgrade", (req, socket, head) => {
+    settleClientIp(req, e.ATALAYA_TRUSTED_PROXIES);
     if (new URL(req.url ?? "/", "http://x").pathname === EDGE_WS_PATH) {
       if (gateway) return void gateway.handleUpgrade(req, socket, head);
       socket.end("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
@@ -136,6 +184,7 @@ async function main() {
       await mailWorker?.close().catch(() => undefined);
       await telemetryWorker?.close().catch(() => undefined);
       await auditWorker?.close().catch(() => undefined);
+      await stopObservability?.().catch(() => undefined);
       await Promise.allSettled([db().$client.end(), redis().quit()]);
       process.exit(0);
     })();

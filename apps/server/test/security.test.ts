@@ -1,0 +1,44 @@
+import { clientIpOf } from "@/server/client-ip";
+import { describe, expect, it } from "vitest";
+import { contentSecurityPolicy, newNonce } from "@/lib/security-headers";
+
+describe("content security policy", () => {
+  it("allows only this request's scripts, no framing, no plugins", () => {
+    const csp = contentSecurityPolicy("abc123", { dev: false, https: true });
+    const d = Object.fromEntries(csp.split("; ").map((x) => [x.split(" ")[0], x.split(" ").slice(1)]));
+    expect(d["script-src"]).toEqual(["'self'", "'nonce-abc123'", "'strict-dynamic'"]);
+    expect(d["script-src"]).not.toContain("'unsafe-inline'");
+    expect(d["frame-ancestors"]).toEqual(["'none'"]);
+    expect(d["object-src"]).toEqual(["'none'"]);
+    expect(d["connect-src"]).toEqual(["'self'"]);
+    expect(csp).toContain("upgrade-insecure-requests");
+  });
+
+  it("relaxes only what the dev server needs, and only in development", () => {
+    const dev = contentSecurityPolicy("n", { dev: true, https: false });
+    expect(dev).toContain("'unsafe-eval'");
+    expect(dev).not.toContain("upgrade-insecure-requests");
+    expect(contentSecurityPolicy("n", { dev: false, https: false })).not.toContain("unsafe-eval");
+  });
+
+  it("makes a fresh 128-bit nonce each time", () => {
+    const a = newNonce();
+    expect(atob(a)).toHaveLength(16);
+    expect(newNonce()).not.toBe(a);
+  });
+});
+
+describe("client address", () => {
+  it("ignores X-Forwarded-For unless proxies are trusted", () => {
+    expect(clientIpOf("6.6.6.6", "10.0.0.5", 0)).toBe("10.0.0.5");
+  });
+  it("takes the address our own proxy appended, not one the client wrote", () => {
+    // The client sent "X-Forwarded-For: 6.6.6.6"; the load balancer (10.0.0.2) appended 203.0.113.9.
+    expect(clientIpOf("6.6.6.6, 203.0.113.9", "10.0.0.2", 1)).toBe("203.0.113.9");
+    expect(clientIpOf("6.6.6.6, 203.0.113.9, 10.0.0.2", "10.0.0.3", 2)).toBe("203.0.113.9");
+  });
+  it("falls back to the socket when the header is missing or short", () => {
+    expect(clientIpOf(undefined, "10.0.0.5", 1)).toBe("10.0.0.5");
+    expect(clientIpOf("203.0.113.9", "10.0.0.2", 3)).toBe("203.0.113.9");
+  });
+});

@@ -23,6 +23,7 @@ import {
   type SyncedRadio,
   type TransportConfig,
 } from "@atalaya/protocol";
+import { SpanKind } from "@opentelemetry/api";
 import { and, asc, eq, inArray, isNotNull, isNull, lt, ne, sql } from "drizzle-orm";
 import type { Redis } from "ioredis";
 import type { Logger } from "pino";
@@ -37,6 +38,7 @@ import {
   type UserEvent,
 } from "./bus";
 import { definitions } from "../drivers";
+import { forgetTrace, instruments, observe, traceOf, withSpan } from "../observability";
 import { unseal, type SealKey } from "../secrets";
 import type { SealedCommand } from "../services/edges";
 import { onRepeaterCommandFinished, onTrustReport } from "../services/repeaters";
@@ -67,7 +69,14 @@ interface Connection {
   alive: boolean;
   ready: boolean;
   protocolVersion: number;
+  /** Token bucket for incoming frames. */
+  tokens: number;
+  refilledAt: number;
 }
+
+/** Frames an edge may send in a burst, and per second after that. Real edges send a few a second. */
+export const MESSAGE_BURST = 300;
+export const MESSAGES_PER_SECOND = 100;
 
 export interface Gateway {
   instanceId: string;
@@ -80,6 +89,7 @@ export interface Gateway {
 const REFRESH_IF_OWNER = `if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("expire", KEYS[1], ARGV[2]) else return 0 end`;
 const DELETE_IF_OWNER = `if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("del", KEYS[1]) else return 0 end`;
 
+/** server.ts has already reduced X-Forwarded-For to the trusted client address (client-ip.ts). */
 function clientIp(req: IncomingMessage): string {
   const fwd = req.headers["x-forwarded-for"];
   const first = (Array.isArray(fwd) ? fwd[0] : fwd)?.split(",")[0]?.trim();
@@ -154,6 +164,8 @@ export function createGateway(deps: GatewayDeps): Gateway {
       alive: true,
       ready: false,
       protocolVersion: 0,
+      tokens: MESSAGE_BURST,
+      refilledAt: Date.now(),
     };
     // Listeners first, so no frame is missed while presence is being recorded.
     const helloTimer = setTimeout(() => {
@@ -162,6 +174,13 @@ export function createGateway(deps: GatewayDeps): Gateway {
     ws.on("pong", () => (c.alive = true));
     ws.on("message", (data, isBinary) => {
       c.alive = true;
+      if (!takeToken(c)) {
+        if (ws.readyState === WebSocket.OPEN) {
+          log.warn({ edgeId }, "edge sent too many messages; closing");
+          ws.close(CloseCode.TooManyMessages, "too many messages");
+        }
+        return;
+      }
       if (isBinary) return void ws.close(CloseCode.ProtocolError, "binary frames are not supported");
       let msg: Message;
       try {
@@ -221,10 +240,23 @@ export function createGateway(deps: GatewayDeps): Gateway {
 
   // ---- messages from the edge -----------------------------------------------------------
 
+  function takeToken(c: Connection): boolean {
+    const now = Date.now();
+    c.tokens = Math.min(MESSAGE_BURST, c.tokens + ((now - c.refilledAt) / 1000) * MESSAGES_PER_SECOND);
+    c.refilledAt = now;
+    if (c.tokens < 1) return false;
+    c.tokens -= 1;
+    return true;
+  }
+
   async function handleMessage(c: Connection, msg: Message) {
     if (msg.type === "ping") return send(c, "pong", {}, msg.id);
     if (msg.type === "pong") return;
-    if (msg.type === "hello") return onHello(c, msg.payload);
+    if (msg.type === "hello") {
+      // One hello per connection: each one re-sends the radio set and replays pending commands.
+      if (c.ready) return void c.ws.close(CloseCode.ProtocolError, "hello already received");
+      return onHello(c, msg.payload);
+    }
     if (!c.ready) return void c.ws.close(CloseCode.ProtocolError, "hello expected");
 
     switch (msg.type) {
@@ -412,7 +444,37 @@ export function createGateway(deps: GatewayDeps): Gateway {
     return results.map((r) => driver.redactResult(ops[r.index], r));
   }
 
+  /** Counts finished commands and how long they took, from queued to finished. */
+  async function recordFinished(ids: string[]) {
+    if (!ids.length) return;
+    const rows = await db
+      .select({
+        kind: commands.kind,
+        status: commands.status,
+        queuedAt: commands.queuedAt,
+        completedAt: commands.completedAt,
+      })
+      .from(commands)
+      .where(inArray(commands.id, ids));
+    for (const r of rows) {
+      const attrs = { kind: r.kind, status: r.status };
+      instruments.commandsCompleted.add(1, attrs);
+      if (r.completedAt)
+        instruments.commandDuration.record(r.completedAt.getTime() - r.queuedAt.getTime(), attrs);
+    }
+  }
+
   async function onCommandResult(c: Connection, r: Payload<"cmd.result">) {
+    await withSpan(
+      "command.result",
+      { "atalaya.command_id": r.commandId, "atalaya.edge_id": c.edgeId, "atalaya.command_status": r.status },
+      () => handleCommandResult(c, r),
+      { parent: await traceOf(redis, r.commandId), kind: SpanKind.CONSUMER },
+    );
+    await forgetTrace(redis, r.commandId);
+  }
+
+  async function handleCommandResult(c: Connection, r: Payload<"cmd.result">) {
     const results = await redactResults(c, r.commandId, r.results);
     // Results are accepted only for commands issued to this edge.
     const updated = await db
@@ -432,7 +494,9 @@ export function createGateway(deps: GatewayDeps): Gateway {
       )
       .returning({ id: commands.id });
     void notify(c, { kind: "command", id: r.commandId, edgeId: c.edgeId });
-    if (updated.length) await onRepeaterCommandFinished(db, redis, r.commandId);
+    if (!updated.length) return;
+    await recordFinished([r.commandId]);
+    await onRepeaterCommandFinished(db, redis, r.commandId);
   }
 
   async function upsertNodes(c: Connection, radioId: string, nodes: DiscoveredNode[]) {
@@ -620,7 +684,13 @@ export function createGateway(deps: GatewayDeps): Gateway {
           if (!deps.sealKey) throw new Error("a sealed command arrived but this replica has no seal key");
           sealed = JSON.parse(unseal(deps.sealKey, msg.sealed, msg.commandId)) as SealedCommand;
         }
-        if (c?.ready) await sendCommand(c, msg.commandId, sealed);
+        if (c?.ready)
+          await withSpan(
+            "command.deliver",
+            { "atalaya.command_id": msg.commandId, "atalaya.edge_id": c.edgeId },
+            () => sendCommand(c, msg.commandId, sealed),
+            { parent: await traceOf(redis, msg.commandId), kind: SpanKind.PRODUCER },
+          );
       } else if (msg.type === "radio.test") {
         const [radio] = await db
           .select({ edgeId: radios.edgeId })
@@ -633,7 +703,13 @@ export function createGateway(deps: GatewayDeps): Gateway {
         if (c?.ready) await sendSync(c);
       }
     };
-    run().catch((err: Error) => log.error({ err: err.message, msg }, "bus message failed"));
+    run().catch((err: Error) =>
+      // The type and ids only: a command message carries the sealed (encrypted) operations.
+      log.error(
+        { err: err.message, type: msg.type, ...("commandId" in msg ? { commandId: msg.commandId } : {}) },
+        "bus message failed",
+      ),
+    );
   };
   subscriber.on("message", onBusMessage);
   const subscribed = subscriber.subscribe(channels.instance(instanceId), channels.control);
@@ -695,7 +771,9 @@ export function createGateway(deps: GatewayDeps): Gateway {
         .returning({ id: radios.id, ownerId: radios.ownerId, edgeId: radios.edgeId });
       for (const t of staleTests)
         await publishUserEvent(redis, t.ownerId, { kind: "radio", id: t.id, edgeId: t.edgeId });
+      await recordFinished(timedOut.map((t) => t.id));
       for (const t of timedOut) {
+        void forgetTrace(redis, t.id);
         if (t.requestedBy)
           await publishUserEvent(redis, t.requestedBy, { kind: "command", id: t.id, edgeId: t.edgeId });
         if (t.repeaterId) await onRepeaterCommandFinished(db, redis, t.id);
@@ -704,6 +782,8 @@ export function createGateway(deps: GatewayDeps): Gateway {
   }, SWEEP_INTERVAL_MS);
   heartbeat.unref();
   sweeper.unref();
+
+  observe("atalaya.edges.connected", "Edges connected to this replica", async () => conns.size);
 
   void subscribed.then(() => log.info("edge gateway ready"));
 

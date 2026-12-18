@@ -1,22 +1,48 @@
 import { getSessionCookie } from "better-auth/cookies";
 import { NextResponse, type NextRequest } from "next/server";
+import { contentSecurityPolicy, HSTS, newNonce } from "@/lib/security-headers";
 
 const PUBLIC_PREFIXES = ["/sign-in", "/forgot-password", "/reset-password", "/api/auth", "/api/health"];
 
 /**
- * Only checks that a session cookie is present, to send signed-out visitors to /sign-in.
- * Real authorisation happens in pages, actions and route handlers.
+ * Sets a per-request Content Security Policy (Next reads the nonce from the request's header and
+ * puts it on its scripts), and sends signed-out visitors to /sign-in. Only the presence of a
+ * session cookie is checked here: real authorisation happens in pages, actions and route handlers.
  */
 export function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
-  if (PUBLIC_PREFIXES.some((p) => pathname === p || pathname.startsWith(`${p}/`))) return NextResponse.next();
-  if (getSessionCookie(request)) return NextResponse.next();
-  if (pathname.startsWith("/api/")) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
-  const url = new URL("/sign-in", request.url);
-  if (pathname !== "/") url.searchParams.set("next", `${pathname}${search}`);
-  return NextResponse.redirect(url);
+  const nonce = newNonce();
+  const https = (process.env.ATALAYA_PUBLIC_URL ?? "").startsWith("https:");
+  const csp = contentSecurityPolicy(nonce, { dev: process.env.NODE_ENV === "development", https });
+  const secure = (res: NextResponse) => {
+    res.headers.set("Content-Security-Policy", csp);
+    if (https) res.headers.set("Strict-Transport-Security", HSTS);
+    return res;
+  };
+
+  const isPublic = PUBLIC_PREFIXES.some((p) => pathname === p || pathname.startsWith(`${p}/`));
+  if (!isPublic && !getSessionCookie(request)) {
+    if (pathname.startsWith("/api/"))
+      return secure(NextResponse.json({ error: "unauthorized" }, { status: 401 }));
+    const url = new URL("/sign-in", request.url);
+    if (pathname !== "/") url.searchParams.set("next", `${pathname}${search}`);
+    return secure(NextResponse.redirect(url));
+  }
+  const headers = new Headers(request.headers);
+  headers.set("x-nonce", nonce);
+  headers.set("Content-Security-Policy", csp);
+  return secure(NextResponse.next({ request: { headers } }));
 }
 
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|favicon.ico|robots.txt).*)"],
+  matcher: [
+    {
+      source: "/((?!_next/static|_next/image|favicon.ico|robots.txt).*)",
+      // Prefetches render nothing that runs scripts; skipping them saves a nonce each.
+      missing: [
+        { type: "header", key: "next-router-prefetch" },
+        { type: "header", key: "purpose", value: "prefetch" },
+      ],
+    },
+  ],
 };

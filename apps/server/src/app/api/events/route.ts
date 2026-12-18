@@ -4,10 +4,30 @@ import { subscribe } from "@/server/events";
 
 export const dynamic = "force-dynamic";
 
+/** Open streams per user on this replica: enough for many tabs, not for a flood. */
+const MAX_STREAMS_PER_USER = 12;
+const open = new Map<string, number>();
+
 /** Server-sent events for the signed-in user: edge, radio and command changes. */
 export async function GET(req: Request) {
   const session = await auth().api.getSession({ headers: req.headers });
   if (!session) return Response.json({ error: "unauthorized" }, { status: 401 });
+
+  const userId = session.user.id;
+  if ((open.get(userId) ?? 0) >= MAX_STREAMS_PER_USER)
+    return Response.json(
+      { error: "too many open streams" },
+      { status: 429, headers: { "retry-after": "30" } },
+    );
+  open.set(userId, (open.get(userId) ?? 0) + 1);
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    const n = (open.get(userId) ?? 1) - 1;
+    if (n > 0) open.set(userId, n);
+    else open.delete(userId);
+  };
 
   const encoder = new TextEncoder();
   let cleanup = () => {};
@@ -26,6 +46,7 @@ export async function GET(req: Request) {
       cleanup = () => {
         clearInterval(keepAlive);
         unsubscribe();
+        release();
       };
       req.signal.addEventListener("abort", () => {
         cleanup();

@@ -29,7 +29,7 @@ import {
 } from "@atalaya/db";
 import { SIM_ADMIN_PASSWORD } from "@atalaya/driver-meshcore/edge";
 import { runMigrations } from "@atalaya/db/migrate";
-import { EDGE_WS_PATH, encode, PROTOCOL_VERSION } from "@atalaya/protocol";
+import { EDGE_WS_PATH, encode, PROTOCOL_VERSION, type Payload } from "@atalaya/protocol";
 import { eq } from "drizzle-orm";
 import { Redis } from "ioredis";
 import pino from "pino";
@@ -39,7 +39,7 @@ import WebSocket from "ws";
 import { ServerConnection } from "../../edge/src/connection";
 import { RadioManager, type Send } from "../../edge/src/radio/manager";
 import { keys } from "@/server/gateway/bus";
-import { createGateway, type Gateway } from "@/server/gateway/gateway";
+import { createGateway, MESSAGE_BURST, type Gateway } from "@/server/gateway/gateway";
 import { sealKeyFrom } from "@/server/secrets";
 import * as svc from "@/server/services/edges";
 import * as auditSvc from "@/server/services/audit";
@@ -292,6 +292,36 @@ describe("edge connectivity across replicas", () => {
       ws.on("close", (c) => resolve(c));
     });
     expect(code).toBe(4400);
+  });
+
+  it("closes a socket that floods messages, or says hello twice", async () => {
+    const { key } = await svc.createEdge(ctx, "flooding edge");
+    const flood = await new Promise<number>((resolve) => {
+      const ws = new WebSocket(replicas[0]!.url, { headers: { authorization: `Bearer ${key}` } });
+      ws.on("open", () => {
+        for (let i = 0; i < MESSAGE_BURST + 50; i++)
+          ws.send(JSON.stringify({ v: 1, type: "ping", id: randomUUID(), ts: 1, payload: {} }));
+      });
+      ws.on("close", (c) => resolve(c));
+    });
+    expect(flood).toBe(4429);
+
+    const hello: Payload<"hello"> = {
+      protocolVersion: PROTOCOL_VERSION,
+      agentVersion: "test",
+      technologies: ["meshcore"],
+      serialPorts: [],
+      radioSetVersion: 0,
+    };
+    const twice = await new Promise<number>((resolve) => {
+      const ws = new WebSocket(replicas[0]!.url, { headers: { authorization: `Bearer ${key}` } });
+      ws.on("open", () => ws.send(encode("hello", hello)));
+      ws.on("message", (raw) => {
+        if (JSON.parse(raw.toString()).type === "welcome") ws.send(encode("hello", hello));
+      });
+      ws.on("close", (c) => resolve(c));
+    });
+    expect(twice).toBe(4400);
   });
 });
 

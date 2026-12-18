@@ -1,5 +1,6 @@
 // Telemetry: one collection per repeater per interval (plan §9.5). When the edge or radio is down, a
 // sample with that outcome is written instead, so gaps in the charts are explicit, not guessed.
+import { instruments } from "../observability";
 import { commands, radios, repeaters, telemetrySamples, type Database } from "@atalaya/db";
 import { and, asc, desc, eq, gte, inArray, sql } from "drizzle-orm";
 import { definitions } from "../drivers";
@@ -27,6 +28,7 @@ export async function collectTelemetry(
       .insert(telemetrySamples)
       .values({ repeaterId: rep.id, collectedAt: new Date(), outcome })
       .onConflictDoNothing();
+    instruments.telemetrySamples.add(1, { outcome });
     return outcome as CollectResult;
   };
   if (!(await edgesOnline(redis, [radio.edgeId])).size) return gap("edge_offline");
@@ -82,6 +84,7 @@ export async function recordTelemetry(db: Database, commandId: string) {
       ? definitions.get(rep.technology).normalizeTelemetry(cmd.operations as never, results as never)
       : undefined;
   const int = (v: number | undefined) => (v === undefined ? null : Math.round(v));
+  instruments.telemetrySamples.add(1, { outcome });
   await db
     .insert(telemetrySamples)
     .values({

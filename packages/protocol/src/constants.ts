@@ -19,6 +19,8 @@ export const CloseCode = {
   Revoked: 4001,
   /** A message failed validation. */
   ProtocolError: 4400,
+  /** The edge sent messages faster than the server accepts. Reconnect after a pause. */
+  TooManyMessages: 4429,
   /** The edge speaks a protocol version the server no longer supports. */
   UnsupportedVersion: 4426,
 } as const;

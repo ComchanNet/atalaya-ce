@@ -5,6 +5,8 @@
 # Profiles:
 #   replicas  a second server on http://localhost:3001, to try edges and commands across replicas
 #   edge      an edge client (set ATALAYA_EDGE_KEY to a key from the UI)
+#   otel      an OpenTelemetry Collector that logs the traces and metrics it receives; start the
+#             servers with OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318
 name: atalaya
 
 services:
@@ -43,6 +45,11 @@ services:
       dockerfile: apps/server/Dockerfile
     image: atalaya-server:dev
     restart: unless-stopped
+    # Hardening: nothing in the image needs to write outside /tmp, or any capability.
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
@@ -58,6 +65,9 @@ services:
       POSTAL_API_KEY: ${POSTAL_API_KEY:-}
       MAIL_FROM: ${MAIL_FROM:-}
       LOG_LEVEL: ${LOG_LEVEL:-info}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      # Set to the number of proxies in front (1 behind a load balancer) so client addresses are real.
+      ATALAYA_TRUSTED_PROXIES: ${ATALAYA_TRUSTED_PROXIES:-0}
       # Simulated radios, for trying Atalaya without hardware. Set to false to hide them.
       ATALAYA_DEV_RADIOS: ${ATALAYA_DEV_RADIOS:-true}
       ATALAYA_EDGE_IMAGE: atalaya-edge:dev
@@ -80,6 +90,10 @@ services:
       dockerfile: apps/edge/Dockerfile
     image: atalaya-edge:dev
     restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     depends_on: [server]
     environment:
       ATALAYA_URL: http://${ATALAYA_EDGE_SERVER:-server}:3000
@@ -92,6 +106,13 @@ services:
     # devices:
     #   - /dev/serial/by-id/usb-Your_Radio-if00:/dev/serial/by-id/usb-Your_Radio-if00
     # group_add: [dialout]
+
+  otel-collector:
+    profiles: ["otel"]
+    image: otel/opentelemetry-collector:0.120.0
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes:
+      - ./otel-collector.yaml:/etc/otelcol/config.yaml:ro
 
 volumes:
   postgres:

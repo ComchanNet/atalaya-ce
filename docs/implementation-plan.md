@@ -431,7 +431,7 @@ All roles run from the same image and are chosen by env: `ATALAYA_ROLE=all|web|w
 
 Dockerfile (multi-stage): `node:24-bookworm-slim` → `pnpm fetch` → `turbo prune server --docker` → build (`next build` with `output: 'standalone'` for traced deps, plus esbuild for `server.ts`) → minimal runtime stage. The image runs as non-root, includes a `HEALTHCHECK` on `/api/health`, uses `tini` as PID 1, has a read-only root filesystem where possible, and carries OCI labels.
 
-Key env: `DATABASE_URL` (PostgreSQL with the TimescaleDB extension), `REDIS_URL`, `ATALAYA_PUBLIC_URL`, `BETTER_AUTH_SECRET`, `ATALAYA_ROLE`, `POSTAL_URL`, `POSTAL_API_KEY`, `MAIL_FROM` (an address on a domain verified in Postal), `OTEL_EXPORTER_OTLP_ENDPOINT`, `LOG_LEVEL`. Optional: `ATALAYA_ADMIN_PASSWORD` (bootstrap admin's first password; generated and logged once if unset), `ATALAYA_AUTH_STRATEGIES` (default `password`). Neither the server nor the edge stores repeater passwords.
+Key env: `DATABASE_URL` (PostgreSQL with the TimescaleDB extension), `REDIS_URL`, `ATALAYA_PUBLIC_URL`, `BETTER_AUTH_SECRET`, `ATALAYA_ROLE`, `POSTAL_URL`, `POSTAL_API_KEY`, `MAIL_FROM` (an address on a domain verified in Postal), `OTEL_EXPORTER_OTLP_ENDPOINT`, `LOG_LEVEL`, `ATALAYA_TRUSTED_PROXIES` (proxy hops in front; 0 ignores `X-Forwarded-For`). Optional: `ATALAYA_ADMIN_PASSWORD` (bootstrap admin's first password; generated and logged once if unset), `ATALAYA_AUTH_STRATEGIES` (default `password`). Neither the server nor the edge stores repeater passwords.
 
 Load balancer requirements: WebSocket upgrade support and an idle timeout of at least 60 s. No sticky sessions are needed (see §6).
 
@@ -492,11 +492,11 @@ When the server runs with `ATALAYA_DEV_RADIOS=true`, the Add radio form also off
   - Integration tests (Testcontainers): DAL and permissions against real Postgres, Redis routing across two in-process server instances, BullMQ scheduling.
   - End-to-end (Playwright + compose with the simulated edge): onboard edge → add repeater → edit config (asserting the minimal command set) → telemetry chart → share as viewer (config hidden) → CLI denied for editor.
   - Contract tests that pin the MeshCore CLI mapping, recorded from real radios: full runs on repeater v1.17.1, v1.18.0 and v1.19.0, and basic checks on v1.9.1 and v1.12.0, including a blank-password login after enrolment.
-- **CI/CD (GitHub Actions):** lint (ESLint + Prettier), typecheck, test, `next build`, buildx multi-arch images, SBOM, Trivy scan, cosign signing, push to GHCR on tags with semver (`1`, `1.2`, `1.2.3`, `edge-latest`). Renovate keeps dependencies current.
-- **Observability:** OpenTelemetry traces propagate the command id from Server Action → Redis → edge → result. Metrics: edges online, command latency and timeout rate, telemetry success rate, queue depth.
-- **Backups:** Postgres PITR (WAL archiving). Redis is treated as rebuildable: job schedulers are re-registered from Postgres at boot.
+- **CI/CD (GitHub Actions):** lint (ESLint + Prettier), typecheck, test, `next build`, buildx multi-arch images (amd64, arm64), SBOM and SLSA provenance, Trivy scan (a release fails on fixable HIGH or CRITICAL findings), keyless cosign signing, and a GitHub release from `CHANGELOG.md`. Images go to GHCR as `atalaya-server` and `atalaya-edge`, tagged `1.2.3`, `1.2`, `1` and `latest` on `v*` tags, and by branch and commit otherwise. Renovate keeps dependencies current.
+- **Observability:** OpenTelemetry over OTLP/HTTP, on when `OTEL_EXPORTER_OTLP_ENDPOINT` is set. A command's spans (`command.issue` in the Server Action, `command.deliver` on the replica holding the edge, `command.result` wherever the result lands) share one trace: its context is kept in Redis under the command id. The edge has no tracing and logs the command id instead. Metrics: edges connected per replica, commands issued and completed, command duration, telemetry samples by outcome, queue depth by state, HTTP duration. See `docs/operations.md`.
+- **Backups:** Postgres PITR (WAL archiving), or nightly `pg_dump` with TimescaleDB's pre- and post-restore steps on small installs. Redis is treated as rebuildable: job schedulers are re-registered from Postgres at boot. `docs/operations.md` has the procedures.
 - **Retention:** keep audit events indefinitely (configurable). Keep raw telemetry for 13 months (TimescaleDB retention policy) and daily aggregates indefinitely.
-- **Threat model items:** stolen edge key (revoke, scoped to the owner's repeaters, rate limits); malicious edge sending forged results (results accepted only for commands issued to that edge; node ids scoped to the owner); privilege escalation through grants (policy tests); secret leakage (redaction tests, log scanning in CI).
+- **Threat model items:** stolen edge key (revoke, scoped to the owner's repeaters, handshake and per-connection message limits); malicious edge sending forged results (results accepted only for commands issued to that edge; node ids scoped to the owner); privilege escalation through grants (policy tests); secret leakage (redaction tests, log redaction); spoofed client addresses (only `ATALAYA_TRUSTED_PROXIES` hops of `X-Forwarded-For` are believed). The v1.0 review and its findings are in `docs/security-review.md`.
 
 ---
 
@@ -526,7 +526,9 @@ When the server runs with `ATALAYA_DEV_RADIOS=true`, the Add radio form also off
 | Sign-in | Embedded sign-in page, no sign-up. Bootstrap admin created at first start; site admins create accounts in a user manager. Pluggable strategies so OAuth/OIDC can be added later | §8.1, §10, milestone 0 |
 | Telemetry storage | TimescaleDB is available in the target Postgres | §7 hypertable, continuous aggregate, compression and retention |
 | Email delivery | Postal via `@atech/postal`, behind a `Mailer` interface | §2, §8 sharing, §8.1 account emails, §11 env |
+| Load target | 500 edges and 5,000 repeaters on two replicas. Met: all 500 edges online in 1.6 s, and telemetry for all 5,000 repeaters at once in 29 s with no errors (`docs/load-test.md`) | §13, milestone 7 |
+| Publishing | Images are published only from a pushed `v*` tag, by CI. Tagging v1.0.0 is a deliberate manual step | §13 CI/CD, milestone 7 |
 
 ## 16. Open decisions
 
-No decisions are open. New questions that come up during the build will be listed here.
+- **Where to publish.** v1.0.0 is ready to tag, but the repository has no GitHub remote yet. Publishing needs the GitHub repository (its owner replaces `OWNER` in image names and `ATALAYA_EDGE_IMAGE`), GHCR enabled for it, and the `v1.0.0` tag pushed.

@@ -33,6 +33,10 @@ LABEL org.opencontainers.image.title="atalaya-edge" \
       org.opencontainers.image.description="Atalaya edge client for MeshCore companion radios" \
       org.opencontainers.image.version="${VERSION}"
 ENV NODE_ENV=production ATALAYA_DATA_DIR=/data ATALAYA_EDGE_VERSION=${VERSION}
+# tini as PID 1: forwards signals (graceful shutdown on SIGTERM) and reaps zombies.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends tini \
+ && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=build --chown=node:node /out ./
 # Serial devices are usually group dialout; run with --group-add dialout (see docs).
@@ -41,4 +45,5 @@ VOLUME ["/data"]
 USER node
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
   CMD ["node", "-e", "fetch('http://127.0.0.1:'+(process.env.ATALAYA_HEALTH_PORT||9721)+'/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["node", "--enable-source-maps", "dist/main.js"]

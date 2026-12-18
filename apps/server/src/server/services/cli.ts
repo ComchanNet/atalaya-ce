@@ -5,6 +5,7 @@ import { appendAuditEvent, commands, users, type Database } from "@atalaya/db";
 import type { Operation } from "@atalaya/protocol";
 import { and, desc, eq } from "drizzle-orm";
 import { requireRepeater } from "../dal";
+import { limit, RULES } from "../rate-limit";
 import { definitions } from "../drivers";
 import { audit } from "./audit";
 import { assertNotApplying } from "./config";
@@ -14,7 +15,7 @@ import { commandRepeater, TRUSTED, type RepeaterStatus } from "./repeater-core";
 export const CLI_TIMEOUT_MS = 60_000;
 export const CLI_MAX_LENGTH = 160;
 /** Lines per user per minute, across all repeaters. */
-export const CLI_RATE_LIMIT = 30;
+export const CLI_RATE_LIMIT = RULES.cli.limit;
 
 export type CliClass = "read" | "write" | "dangerous";
 
@@ -46,14 +47,6 @@ export function cleanCliLine(line: string): string {
   return command;
 }
 
-async function rateLimit(ctx: Ctx) {
-  const key = `atalaya:rate:cli:${ctx.userId}`;
-  const n = await ctx.redis.incr(key);
-  if (n === 1) await ctx.redis.expire(key, 60);
-  if (n > CLI_RATE_LIMIT)
-    throw new ConflictError("Too many commands in a minute. Wait a moment and try again.");
-}
-
 /** Sends one CLI line to a repeater through its owner's radio. */
 export async function runCli(
   ctx: Ctx,
@@ -72,7 +65,7 @@ export async function runCli(
   if (classification === "dangerous" && opts.confirm?.trim() !== rep.name)
     return { status: "confirm", classification, command: shownCommand, repeaterName: rep.name };
   if (classification !== "read") await assertNotApplying(ctx.redis, rep.id);
-  await rateLimit(ctx);
+  await limit(ctx.redis, "cli", ctx.userId);
   const { command: cmd } = await commandRepeater(ctx, rep, {
     kind: "cli",
     operations: [{ kind: "login", role: "admin" }, op],

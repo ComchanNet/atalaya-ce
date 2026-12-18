@@ -2,6 +2,8 @@
 // function takes the acting user and checks ownership itself (except `issueCommand`, whose caller
 // has authorized the actor through the data access layer). Sockets live in the gateway: these
 // functions write rows, then hand work to the replica holding the edge via Redis.
+import { trace } from "@opentelemetry/api";
+import { instruments, rememberTrace, withSpan } from "../observability";
 import { commands, edges, radios, repeaters, type Database } from "@atalaya/db";
 import type { CommandPriority, Operation, TechnologyId, TransportConfig } from "@atalaya/protocol";
 import { and, count, eq, sql } from "drizzle-orm";
@@ -241,6 +243,14 @@ export async function issueCommand(
   radio: typeof radios.$inferSelect,
   input: Omit<CommandInput, "radioId">,
 ) {
+  return withSpan(
+    "command.issue",
+    { "atalaya.command_kind": input.kind, "atalaya.edge_id": radio.edgeId, "atalaya.radio_id": radio.id },
+    () => issue(ctx, radio, input),
+  );
+}
+
+async function issue(ctx: Ctx, radio: typeof radios.$inferSelect, input: Omit<CommandInput, "radioId">) {
   if (radio.status !== "active") throw new ConflictError("The radio is not active.");
   const driver = definitions.get(radio.technology);
   // Stored redacted. When redaction hid something (e.g. `password …`), the edge gets the real
@@ -271,6 +281,9 @@ export async function issueCommand(
       origin: input.origin ?? "user",
     })
     .returning();
+  instruments.commandsIssued.add(1, { kind: input.kind, origin: input.origin ?? "user" });
+  trace.getActiveSpan()?.setAttribute("atalaya.command_id", cmd!.id);
+  await rememberTrace(ctx.redis, cmd!.id, input.timeoutMs ?? 60_000);
   const delivered = await sendToEdgeOwner(ctx.redis, radio.edgeId, {
     type: "command",
     commandId: cmd!.id,

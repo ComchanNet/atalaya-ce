@@ -2,6 +2,7 @@
 // email (there is no sign-up). Owners and Admins manage grants within their reach; the owner is
 // never a grant, so cannot be removed or downgraded. Every change is audited, and a new grantee
 // gets an email notice through the mail queue.
+import { limit } from "../rate-limit";
 import {
   checkGrantChange,
   roleLabel,
@@ -83,6 +84,7 @@ async function findAccount(ctx: Ctx, identifier: string) {
 
 /** Gives someone access, or changes the role they already have. */
 export async function share(ctx: Ctx, resource: ResourceRef, identifier: string, role: GrantRole) {
+  await limit(ctx.redis, "share", ctx.userId);
   // Seeing the resource is enough to ask; the policy check below decides, with a clear reason.
   const r = await requireResource(ctx, resource, viewCapability(resource.type));
   const target = await findAccount(ctx, identifier);

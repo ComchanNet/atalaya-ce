@@ -23,6 +23,11 @@ const schema = z.object({
   ATALAYA_MIGRATIONS_DIR: z.string().optional(),
   /** Lets users add simulated radios. For development and demos; they touch no device or network. */
   ATALAYA_DEV_RADIOS: bool,
+  /**
+   * How many proxies (load balancers, ingress) sit in front of the server and append to
+   * X-Forwarded-For. 0 ignores the header and uses the connection's address.
+   */
+  ATALAYA_TRUSTED_PROXIES: z.coerce.number().int().min(0).max(5).default(0),
   /** Image name shown in the edge's docker run snippet. */
   ATALAYA_EDGE_IMAGE: z.string().default("ghcr.io/OWNER/atalaya-edge:latest"),
   POSTAL_URL: z.string().optional(),

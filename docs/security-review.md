@@ -1,0 +1,127 @@
+# Security review, v1.0
+
+Reviewed 17 December 2026, before the first release. It covers the server, the edge client, the
+edge protocol and the container images. Anything fixed during the review is marked **fixed**, and
+anything accepted is marked **accepted**, with the reason.
+
+## What Atalaya protects
+
+- **Control of repeaters.** Anyone who can issue commands through an edge can reconfigure or
+  reboot repeaters on a mesh that other people rely on.
+- **Repeater admin passwords.** They live on the radios. The server and the edge never store them.
+- **Accounts, edge keys and the audit trail.** The audit trail is what an operator relies on to
+  find out who changed what.
+
+## Design controls
+
+| Area               | Control                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Sign-in            | Better Auth with usernames, no sign-up. Accounts are created by site admins, and the first admin password is generated at startup. Passwords are hashed with scrypt. Sign-in is rate limited per IP through Redis. Session cookies are `HttpOnly` and `SameSite=Lax`, and `Secure` over HTTPS.                                                                                                                                 |
+| Authorization      | Every Server Action and route starts by resolving the session (`actionCtx`, `requireUser`, `requireSiteAdmin`). Repeater access goes through `requireRepeater(ctx, id, capability)`. A missing role gives "not found", so a probe learns nothing. Capabilities are tested in `packages/auth-policy` (31 tests).                                                                                                                |
+| Repeater passwords | A password the user enters is sealed with AES-256-GCM, bound to the command id. It is unsealed only on the replica that holds the edge, and sent once in `credential.set` just before its command. The edge keeps it in memory for that one command. Stored command operations are redacted by the driver, and replies that echo a password (`get guest.password`, `password …`) are redacted before they are stored or shown. |
+| Edge keys          | 256 random bits. Only a SHA-256 hash and an 8-character prefix are stored, and the key is shown once. Revoking or rotating a key closes the edge's connection within a second on every replica. Failed handshakes are limited per IP (429).                                                                                                                                                                                    |
+| Edge protocol      | Every frame is validated against a zod schema and is at most 64 KiB (`maxPayload`). Binary frames are refused. Every message an edge sends (results, acks, test results, link status, discovered nodes, trust reports) is matched against rows that belong to that edge, so an edge cannot report on another edge's commands or radios.                                                                                        |
+| Remote CLI         | Only owners and admins of a repeater can use it. Lines are a single printable line of at most 160 characters. Dangerous commands (`reboot`, `erase`, `set tx`, …) need the repeater's name typed, and each user may send 30 lines a minute.                                                                                                                                                                                    |
+| Audit              | `audit_events` is append-only (a trigger rejects UPDATE and DELETE) and hash-chained. The whole chain is checked every night, and site admins can check it on demand.                                                                                                                                                                                                                                                          |
+| Browser            | A nonce-based CSP with `strict-dynamic`, no inline script, `frame-ancestors 'none'`, `form-action 'self'`, HSTS over HTTPS, `nosniff`, a strict referrer policy, COOP and CORP `same-origin`, and a Permissions-Policy that denies the camera, microphone, geolocation, USB and serial. Server Actions check the Origin header (Next.js).                                                                                      |
+| Containers         | Non-root (`node`, uid 1000). tini runs as PID 1. Both images run with a read-only root filesystem and no Linux capabilities (verified). Multi-arch images get signatures, an SBOM, provenance and a vulnerability scan in CI (see the release workflow).                                                                                                                                                                       |
+
+## Findings
+
+### 1. Client IP addresses could be spoofed (fixed, medium)
+
+The edge gateway, Better Auth's rate limiter and the audit log all took the client address from
+the leftmost `X-Forwarded-For` entry, and the client chooses that entry. A client could avoid
+the per-IP limits on sign-in and edge handshakes by changing the header on each request, and
+could write any address into the audit log.
+
+**Fix.** `server.ts` now settles the address once per request and upgrade
+(`src/server/client-ip.ts`). It trusts only the hops that `ATALAYA_TRUSTED_PROXIES` declares
+(default 0, which ignores the header), rewrites `X-Forwarded-For` to that one address, and drops
+`X-Real-IP`. Tests are in `test/security.test.ts`. Behind a load balancer, operators set
+`ATALAYA_TRUSTED_PROXIES=1`; see [operations](operations.md).
+
+### 2. A connected edge could flood the server (fixed, medium)
+
+Frames were size-limited but not rate-limited. A stolen or misbehaving edge key could send
+thousands of valid frames a second, each one a database write (for example `node.advert`
+upserts). A repeated `hello` re-sent the radio set and replayed pending commands each time.
+
+**Fix.** Each connection has a token bucket: 300 frames in a burst, then 100 a second. Beyond
+that the connection is closed with a new close code, 4429, and the edge reconnects after its
+backoff. A second `hello` on one connection closes it with 4400. Real edges send a few frames a
+second; the load test stayed far below the limit. Tested in `test/gateway.test.ts`.
+
+### 3. No server-side limits on sharing, exports or SSE streams (fixed, low)
+
+The CLI had a limit kept in each replica's memory. Invitations, CSV exports and event streams
+had none.
+
+**Fix.** There is one Redis-backed limiter for all replicas (`src/server/rate-limit.ts`):
+
+| What                          | Limit                                                |
+| ----------------------------- | ---------------------------------------------------- |
+| CLI lines                     | 30 per user per minute                               |
+| Activity CSV exports          | 10 per user per minute (HTTP 429 with `Retry-After`) |
+| Share invitations             | 30 per user per hour                                 |
+| Event streams (`/api/events`) | 12 open per user per replica                         |
+
+### 4. No Content Security Policy (fixed, low)
+
+The app sent security headers but no CSP, so an XSS bug would have had no second line of defence.
+
+**Fix.** A per-request nonce CSP is set in `src/proxy.ts` (see the table above). Checked in the
+browser: every script carries the nonce and the console shows no violations.
+
+### 5. Containers ran with default privileges (fixed, low)
+
+**Fix.** tini runs as PID 1, so SIGTERM reaches Node and a shutdown hands edges to other
+replicas. The compose file runs both images `read_only` with a tmpfs `/tmp`,
+`cap_drop: [ALL]` and `no-new-privileges`. The operations guide recommends the same.
+
+### 6. A failed bus message logged its whole payload (fixed, informational)
+
+A command message carries its sealed operations. They are encrypted, but the log line had no
+need for them, and now records only the message type and command id.
+
+### 7. TCP radios can point at any host on the edge's network (accepted, with a control)
+
+A radio's TCP transport takes any host and port, and the edge connects from the network it runs
+on. Only the owner of an edge can add radios to it, so this gives a user no reach beyond their
+own network. The edge then speaks only the MeshCore companion protocol.
+
+Edge operators who want a tighter boundary set `ATALAYA_ALLOWED_TCP_HOSTS` (host names, IP
+addresses and IPv4 CIDR ranges). The edge then refuses any other host before opening a socket.
+The [Raspberry Pi guide](edge-raspberry-pi.md) recommends it. Unset, any host is allowed, which
+keeps the first setup simple.
+
+### 8. esbuild advisory GHSA-67mh-4wv8-2f99 (accepted)
+
+`pnpm audit --prod` reports one moderate advisory. esbuild ≤ 0.24.2 reaches us through
+`better-auth → drizzle-kit → @esbuild-kit`. The issue affects esbuild's development server,
+which Atalaya never runs. It will go away when Better Auth updates drizzle-kit.
+
+### 9. Edge-reported data is trusted for display (accepted)
+
+Telemetry, discovered node names and CLI replies come from the edge, and from the mesh behind
+it. They are validated for shape and size and rendered as text (React escaping, plus CSV formula
+defusing in exports), but their content is believed. A hostile edge owner can only falsify
+readings about their own repeaters.
+
+## Checked with no finding
+
+- CSRF: Server Actions check the Origin header. The three GET routes (`/api/health`,
+  `/api/events`, `/api/repeaters/[id]/activity.csv`) change nothing.
+- `/api/health` reveals only whether PostgreSQL and Redis answer: no versions and no errors.
+- Secrets in logs: pino redacts passwords and the cookie and authorization headers. The edge
+  and the MeshCore driver never log operations, CLI lines or `credential.set`.
+- A user who loses access mid-session is refused on their next action: every action re-checks
+  the role.
+- Edge key comparison is constant-time (`timingSafeEqual`).
+- Migrations run under an advisory lock, so replicas starting together do not race.
+
+## Before and after each release
+
+- CI fails the release on Trivy findings rated HIGH or CRITICAL that have a fix available.
+- `pnpm audit --prod` before tagging, with any new advisory triaged here.
+- Re-run the load test when the protocol or the command path changes.

@@ -3,6 +3,8 @@ import { CSV_HEADER, csvRow } from "@/lib/audit-format";
 import { getSession } from "@/server/auth/session";
 import { isUserError, requireRepeater } from "@/server/dal";
 import { db } from "@/server/db";
+import { limit, TooManyRequestsError } from "@/server/rate-limit";
+import { redis } from "@/server/redis";
 import { ACTIVITY_KINDS, repeaterActivity, type ActivityKind } from "@/server/services/audit";
 
 export const dynamic = "force-dynamic";
@@ -24,6 +26,16 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   } catch (error) {
     if (!isUserError(error)) throw error;
     return Response.json({ error: error.message }, { status: error.name === "ForbiddenError" ? 403 : 404 });
+  }
+  try {
+    await limit(redis(), "export", userId);
+  } catch (error) {
+    if (error instanceof TooManyRequestsError)
+      return Response.json(
+        { error: error.message },
+        { status: 429, headers: { "retry-after": String(error.retryAfterS) } },
+      );
+    throw error;
   }
   const full = capabilitiesOf(role).has("history:read");
   const k = new URL(req.url).searchParams.get("kind") ?? "all";
