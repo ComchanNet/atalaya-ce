@@ -59,10 +59,12 @@ jobs:
           - arch: arm64
             runner: ${{ vars.ARM64_RUNNER || 'ubuntu-24.04-arm' }}
     env:
-      IMAGE: ghcr.io/${{ github.repository_owner }}/atalaya-${{ matrix.image }}
       PUBLISH: ${{ github.event_name != 'pull_request' }}
     steps:
       - uses: actions/checkout@v4
+      # GHCR names must be lowercase (the owner is ComchanNet): ghcr.io/comchannet/atalaya-….
+      - name: Image name
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/atalaya-${{ matrix.image }}" >> "$GITHUB_ENV"
       - name: Set up QEMU (only when the runner is not arm64)
         if: matrix.arch == 'arm64' && runner.arch != 'ARM64'
         uses: docker/setup-qemu-action@v3
@@ -158,9 +160,9 @@ jobs:
       fail-fast: false
       matrix:
         image: [server, edge]
-    env:
-      IMAGE: ghcr.io/${{ github.repository_owner }}/atalaya-${{ matrix.image }}
     steps:
+      - name: Image name
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/atalaya-${{ matrix.image }}" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v4
         with:
           pattern: digests-${{ matrix.image }}-*

@@ -11,3 +11,6 @@ coverage
 next-env.d.ts
 test-results
 playwright-report
+
+# Database dumps from deploy/compose.yaml
+deploy/backups/

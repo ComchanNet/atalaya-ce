@@ -40,6 +40,7 @@ RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
 FROM node:${NODE_VERSION}-bookworm-slim AS runtime
 ARG VERSION=dev
 LABEL org.opencontainers.image.title="atalaya-server" \
+      org.opencontainers.image.source="https://github.com/ComchanNet/atalaya-ce" \
       org.opencontainers.image.description="Atalaya UI, APIs and edge gateway" \
       org.opencontainers.image.version="${VERSION}"
 ENV NODE_ENV=production \

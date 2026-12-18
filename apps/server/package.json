@@ -1,6 +1,11 @@
 {
   "name": "@atalaya/server",
   "version": "1.0.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ComchanNet/atalaya-ce.git",
+    "directory": "apps/server"
+  },
   "private": true,
   "type": "module",
   "scripts": {

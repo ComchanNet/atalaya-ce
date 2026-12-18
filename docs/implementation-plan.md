@@ -469,14 +469,14 @@ docker run -d --name atalaya-edge --restart unless-stopped \
   --device /dev/ttyACM0 --device /dev/ttyUSB0 --group-add dialout \
   -v atalaya-edge:/data \
   -e ATALAYA_API_KEY=atl_edge_xxx -e ATALAYA_URL=wss://atalaya.example.com \
-  ghcr.io/<org>/atalaya-edge:1
+  ghcr.io/comchannet/atalaya-edge:1
 
 # Radios plugged in later: expose /dev and allow USB serial device classes
 docker run -d --name atalaya-edge --restart unless-stopped \
   -v /dev:/dev --device-cgroup-rule='c 166:* rmw' --device-cgroup-rule='c 188:* rmw' \
   --group-add dialout -v atalaya-edge:/data \
   -e ATALAYA_API_KEY=atl_edge_xxx -e ATALAYA_URL=wss://atalaya.example.com \
-  ghcr.io/<org>/atalaya-edge:1
+  ghcr.io/comchannet/atalaya-edge:1
 ```
 
 A container sees only the devices passed when it starts. The second form lets the UI add USB radios plugged in later without restarting the container. Device majors 166 (`ttyACM`) and 188 (`ttyUSB`) cover common USB serial radios. TCP radios need neither form.
@@ -531,4 +531,4 @@ When the server runs with `ATALAYA_DEV_RADIOS=true`, the Add radio form also off
 
 ## 16. Open decisions
 
-- **Where to publish.** v1.0.0 is ready to tag, but the repository has no GitHub remote yet. Publishing needs the GitHub repository (its owner replaces `OWNER` in image names and `ATALAYA_EDGE_IMAGE`), GHCR enabled for it, and the `v1.0.0` tag pushed.
+- **Where to publish.** The repository is [ComchanNet/atalaya-ce](https://github.com/ComchanNet/atalaya-ce), and the images are `ghcr.io/comchannet/atalaya-server` and `ghcr.io/comchannet/atalaya-edge`. The repository is public, so the images can be pulled without signing in, and attestations and the free arm64 runners are available to it. Remaining steps for v1.0.0: push `main` and let CI pass; after the first publish, check that both GHCR packages show as public (an organization's settings can make new packages private); then push the `v1.0.0` tag.

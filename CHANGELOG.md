@@ -43,6 +43,8 @@ The first release: configuration management and telemetry history for MeshCore r
 
 - [Operations guide](docs/operations.md): configuration, load balancing, backups, upgrades,
   observability.
+- [Docker Compose example](deploy/README.md) for one host: server, TimescaleDB, Redis, optional
+  HTTPS through Caddy, an optional edge, and backup and restore.
 - [Load test](docs/load-test.md): 500 edges and 5,000 repeaters on two replicas.
 - Images are signed with cosign (keyless) and carry an SBOM and SLSA provenance. Releases fail on
   fixable HIGH or CRITICAL vulnerabilities.

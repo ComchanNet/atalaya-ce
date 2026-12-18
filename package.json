@@ -1,6 +1,10 @@
 {
   "name": "atalaya",
   "private": true,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ComchanNet/atalaya-ce.git"
+  },
   "packageManager": "pnpm@10.30.3",
   "engines": {
     "node": ">=22.12"

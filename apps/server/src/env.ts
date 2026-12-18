@@ -29,7 +29,7 @@ const schema = z.object({
    */
   ATALAYA_TRUSTED_PROXIES: z.coerce.number().int().min(0).max(5).default(0),
   /** Image name shown in the edge's docker run snippet. */
-  ATALAYA_EDGE_IMAGE: z.string().default("ghcr.io/OWNER/atalaya-edge:latest"),
+  ATALAYA_EDGE_IMAGE: z.string().default("ghcr.io/comchannet/atalaya-edge:latest"),
   POSTAL_URL: z.string().optional(),
   POSTAL_API_KEY: z.string().optional(),
   MAIL_FROM: z.string().optional(),

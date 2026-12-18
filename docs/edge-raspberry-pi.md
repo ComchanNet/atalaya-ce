@@ -90,7 +90,7 @@ docker run -d --name atalaya-edge --restart unless-stopped \
   --group-add dialout -v atalaya-edge:/data \
   --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
   --env-file /etc/atalaya/edge.env \
-  ghcr.io/<owner>/atalaya-edge:1
+  ghcr.io/comchannet/atalaya-edge:1
 ```
 
 What the options do:
@@ -124,7 +124,7 @@ its name and public key. Check them and press **Confirm radio**. Then add repeat
 ## Upgrading
 
 ```bash
-docker pull ghcr.io/<owner>/atalaya-edge:1
+docker pull ghcr.io/comchannet/atalaya-edge:1
 docker rm -f atalaya-edge
 ```
 

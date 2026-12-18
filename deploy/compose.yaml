@@ -1,0 +1,150 @@
+# Atalaya on one host, from the published images. See deploy/README.md.
+#
+#   cp .env.example .env        # then fill it in
+#   docker compose up -d        # server on http://127.0.0.1:3000
+#
+# Profiles:
+#   https   Caddy in front, with automatic HTTPS for ATALAYA_DOMAIN
+#   edge    an edge client on this host (set ATALAYA_EDGE_KEY)
+#   tools   one-off jobs: `docker compose run --rm backup`
+# Its own project name, so it never shares containers or volumes with docker/compose.yaml.
+name: atalaya-deploy
+
+x-hardening: &hardening
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+x-logging: &logging
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
+services:
+  postgres:
+    image: timescale/timescaledb:latest-pg17
+    restart: unless-stopped
+    <<: *logging
+    environment:
+      POSTGRES_USER: atalaya
+      POSTGRES_DB: atalaya
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U atalaya -d atalaya"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    <<: *logging
+    # Working state only (see docs/operations.md#redis); append-only shortens recovery after a restart.
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  server:
+    image: ${ATALAYA_SERVER_IMAGE:-ghcr.io/comchannet/atalaya-server:1}
+    restart: unless-stopped
+    <<: [*hardening, *logging]
+    # Allow a replica's graceful shutdown (it hands edges to other replicas and finishes jobs).
+    stop_grace_period: 30s
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    environment:
+      DATABASE_URL: postgres://atalaya:${POSTGRES_PASSWORD}@postgres:5432/atalaya
+      REDIS_URL: redis://redis:6379
+      ATALAYA_PUBLIC_URL: ${ATALAYA_PUBLIC_URL:?set ATALAYA_PUBLIC_URL in .env}
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?set BETTER_AUTH_SECRET in .env}
+      ATALAYA_ROLE: all
+      # 1 when Caddy (the https profile) or another proxy is in front, 0 when clients connect directly.
+      ATALAYA_TRUSTED_PROXIES: ${ATALAYA_TRUSTED_PROXIES:-0}
+      ATALAYA_ADMIN_PASSWORD: ${ATALAYA_ADMIN_PASSWORD:-}
+      ATALAYA_EDGE_IMAGE: ${ATALAYA_EDGE_IMAGE:-ghcr.io/comchannet/atalaya-edge:1}
+      POSTAL_URL: ${POSTAL_URL:-}
+      POSTAL_API_KEY: ${POSTAL_API_KEY:-}
+      MAIL_FROM: ${MAIL_FROM:-}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    ports:
+      # Loopback only by default: put a proxy in front (the https profile) or change the bind address.
+      - "${ATALAYA_HTTP_BIND:-127.0.0.1:3000}:3000"
+
+  caddy:
+    profiles: ["https"]
+    image: caddy:2-alpine
+    restart: unless-stopped
+    <<: *logging
+    depends_on: [server]
+    environment:
+      ATALAYA_DOMAIN: ${ATALAYA_DOMAIN:-localhost}
+    ports:
+      - "${ATALAYA_HTTP_PORT:-80}:80"
+      - "${ATALAYA_HTTPS_PORT:-443}:443"
+      - "${ATALAYA_HTTPS_PORT:-443}:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+  # An edge on the same host as the server, e.g. a single Raspberry Pi running everything.
+  # Usually edges run elsewhere: see docs/edge-raspberry-pi.md.
+  edge:
+    profiles: ["edge"]
+    image: ${ATALAYA_EDGE_IMAGE:-ghcr.io/comchannet/atalaya-edge:1}
+    restart: unless-stopped
+    <<: [*hardening, *logging]
+    depends_on: [server]
+    environment:
+      ATALAYA_URL: http://server:3000
+      # Plain HTTP stays inside the compose network.
+      ATALAYA_ALLOW_INSECURE: "true"
+      # From Atalaya's Connected radios page. Without one the edge stops with "Invalid environment".
+      ATALAYA_API_KEY: ${ATALAYA_EDGE_KEY:-}
+      ATALAYA_ALLOWED_TCP_HOSTS: ${ATALAYA_ALLOWED_TCP_HOSTS:-}
+    volumes:
+      - edge-data:/data
+      # USB radios: the edge may open ttyACM (166) and ttyUSB (188) devices, including ones
+      # plugged in later.
+      - /dev:/dev
+    device_cgroup_rules:
+      - "c 166:* rmw"
+      - "c 188:* rmw"
+    group_add: [dialout]
+
+  # docker compose run --rm backup  →  ./backups/atalaya-<date>.dump (restore: deploy/README.md)
+  backup:
+    profiles: ["tools"]
+    image: timescale/timescaledb:latest-pg17
+    # Dumps are owned by this user, not root (the default fits the first user on most hosts).
+    user: ${ATALAYA_BACKUP_USER:-1000:1000}
+    depends_on:
+      postgres: { condition: service_healthy }
+    environment:
+      PGHOST: postgres
+      PGUSER: atalaya
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - ./backups:/backups
+    entrypoint: ["sh", "-c"]
+    command:
+      - >-
+        pg_dump -d atalaya -Fc -f /backups/atalaya-$$(date +%F-%H%M).dump
+        && ls -lh /backups | tail -n 5
+
+volumes:
+  postgres:
+  redis:
+  edge-data:
+  caddy-data:
+  caddy-config:

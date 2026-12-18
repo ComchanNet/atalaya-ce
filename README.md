@@ -8,9 +8,14 @@ It ships as two images:
 - **server** (`apps/server`): Next.js UI and APIs, the edge WebSocket gateway and background workers.
 - **edge** (`apps/edge`): runs next to your companion radios (USB or TCP) and connects them to the server.
 
+Source: [github.com/ComchanNet/atalaya-ce](https://github.com/ComchanNet/atalaya-ce). Images:
+`ghcr.io/comchannet/atalaya-server` and `ghcr.io/comchannet/atalaya-edge`.
+
 ## Run it locally
 
 ```bash
+git clone https://github.com/ComchanNet/atalaya-ce.git atalaya
+cd atalaya
 docker compose -f docker/compose.yaml up --build
 ```
 
@@ -116,6 +121,8 @@ minutes. If the edge is offline, adding fails instead of queueing the password.
 
 ## Run it in production
 
+- [Docker Compose example](deploy/README.md): the server, TimescaleDB and Redis on one host from the
+  published images, with optional HTTPS (Caddy), an edge on the same host, and backups.
 - [Operations guide](docs/operations.md): configuration, load balancer, backups, upgrades and
   observability.
 - [Running an edge on a Raspberry Pi](docs/edge-raspberry-pi.md).
@@ -161,5 +168,6 @@ packages/driver-meshcore  MeshCore: CLI table per firmware version, planning and
                           USB, TCP and simulated radio runtimes (edge, from ./edge)
 packages/db      Drizzle schema, migrations (TimescaleDB), audit log helper
 packages/mailer  Postal and log mailers, email templates
-docker/          Compose stack for local use
+docker/          Compose stack for development, smoke test, collector config
+deploy/          Compose example for running the published images
 ```

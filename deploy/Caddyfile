@@ -1,0 +1,12 @@
+# HTTPS in front of Atalaya. Caddy gets and renews a certificate for ATALAYA_DOMAIN by itself
+# (ports 80 and 443 must reach this host). With "localhost" it uses its own local CA instead.
+{$ATALAYA_DOMAIN} {
+	encode zstd gzip
+
+	# Server-sent events (/api/events) must not be buffered.
+	reverse_proxy server:3000 {
+		flush_interval -1
+		# Caddy appends the client's address to X-Forwarded-For; the server trusts one hop
+		# (ATALAYA_TRUSTED_PROXIES=1).
+	}
+}

@@ -30,6 +30,7 @@ RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
 FROM node:${NODE_VERSION}-bookworm-slim AS runtime
 ARG VERSION=dev
 LABEL org.opencontainers.image.title="atalaya-edge" \
+      org.opencontainers.image.source="https://github.com/ComchanNet/atalaya-ce" \
       org.opencontainers.image.description="Atalaya edge client for MeshCore companion radios" \
       org.opencontainers.image.version="${VERSION}"
 ENV NODE_ENV=production ATALAYA_DATA_DIR=/data ATALAYA_EDGE_VERSION=${VERSION}
