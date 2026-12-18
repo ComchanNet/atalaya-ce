@@ -18,7 +18,8 @@ export interface ConfigFieldDescriptor {
   key: string;
   group: string;
   label: string;
-  type: "text" | "number" | "boolean" | "select";
+  /** `regions`: region scope text (see regions.ts); `max` is the most regions, `maxLength` the longest name. */
+  type: "text" | "number" | "boolean" | "select" | "regions";
   unit?: string;
   min?: number;
   max?: number;
@@ -31,6 +32,10 @@ export interface ConfigFieldDescriptor {
   needsReboot?: boolean;
   /** Never read back or stored, e.g. passwords. It can only be set. */
   writeOnly?: boolean;
+  /** Text that may be left empty (e.g. "none"). */
+  allowEmpty?: boolean;
+  /** Text chosen from the region names of this `regions` field, as the form offers them. */
+  optionsFrom?: string;
 }
 
 /** What became of one field during a read. */

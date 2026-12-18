@@ -28,7 +28,24 @@ commits; its notes start with the section here headed with that version.
   property around it to scale. It is drawn from the coordinates alone, with no map service, so no
   one else learns where the repeaters are. It shows only to people who can read the settings, and
   plots only the neighbours whose settings they can read too. Farther neighbours are named with
-  their distance and direction.
+  their distance and direction. Distances are measured on the globe, so they read the same from
+  either repeater.
+
+### Region scopes
+
+- Device Settings has a Regions section for a repeater's region scopes (firmware v1.10 or later).
+  The regions show as an outline, each indented under its parent as the `region` command prints
+  them, with a switch for whether floods are allowed and a choice of home region. Regions can be
+  added, renamed, removed with what is inside them, and moved in or out a level. Saving sends only
+  the `region` commands the change needs, then `region save`, and reads the tree back.
+- The default scope, for the floods the repeater starts itself, can be set to any listed region that
+  allows floods, or to none.
+- The review before saving and snapshot comparisons list region changes in words, such as "Add
+  coast under west, allowing floods". The change history sums them up, such as "2 regions → 3
+  regions · home coast".
+- A change that sends many commands gets more time, up to 10 minutes.
+- A region list too long for the repeater's 159-character reply is shown as unreadable, to be
+  changed with the CLI.
 
 ### Server
 

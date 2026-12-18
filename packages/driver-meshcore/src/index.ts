@@ -9,3 +9,4 @@ export {
   REPEATER_FIRMWARE,
   stripReplyPrefix,
 } from "./cli-table";
+export { MAX_REGION_COMMANDS, MAX_REGIONS, regionCommands } from "./regions";

@@ -1,5 +1,13 @@
 "use client";
-import type { ConfigFieldDescriptor, ConfigValue, ConfigValues } from "@atalaya/driver-core";
+import {
+  describeRegionChanges,
+  describeRegions,
+  flattenRegions,
+  parseRegions,
+  type ConfigFieldDescriptor,
+  type ConfigValue,
+  type ConfigValues,
+} from "@atalaya/driver-core";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { Alert } from "@/components/ui/alert";
@@ -9,11 +17,14 @@ import { Input, Select } from "@/components/ui/input";
 import { atStep } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { applyConfigAction, type ApplyConfigState } from "../actions";
+import { RegionsEditor, sameRegions } from "./regions-editor";
 
 export interface FieldView extends ConfigFieldDescriptor {
   /** Why it cannot be edited here (shown instead of an input), or its read state. */
   readState: "ok" | "unsupported" | "missing";
   readLabel?: string;
+  /** Why the read failed, when the repeater said. */
+  readDetail?: string;
   /** Set when this person may not change the field, e.g. radio settings for an Editor. */
   locked?: string;
 }
@@ -31,6 +42,7 @@ function changed(f: FieldView, edit: Edit | undefined, base: ConfigValue | undef
   if (edit === undefined) return false;
   if (f.writeOnly) return edit !== "";
   if (f.type === "boolean") return edit !== (base === true);
+  if (f.type === "regions") return !sameRegions(String(edit), base === undefined ? undefined : String(base));
   const typed = String(edit).trim();
   if (f.type === "number") return typed === "" || Number(typed) !== Number(text(f, Number(base)));
   if (f.type === "select" && typeof base === "number") return typed === "" || Number(typed) !== base;
@@ -38,10 +50,23 @@ function changed(f: FieldView, edit: Edit | undefined, base: ConfigValue | undef
 }
 
 function shown(f: FieldView, v: Edit | ConfigValue | undefined): string {
-  if (v === undefined || v === "") return "—";
+  if (v === undefined || v === "") return nothing(f);
   if (f.writeOnly) return "••••••";
   if (f.type === "boolean") return v === true ? "On" : "Off";
+  if (f.type === "regions") return describeRegions(String(v));
   return f.unit ? `${text(f, v)} ${f.unit}` : text(f, v);
+}
+
+/** What a field shows when nothing is set. */
+const nothing = (f: FieldView) => (f.allowEmpty ? "None" : "—");
+
+/** The region names a field may choose from: those of the `regions` field it names, as edited. */
+function regionChoices(text: string | undefined): string[] {
+  try {
+    return text === undefined ? [] : flattenRegions(parseRegions(text)).map((r) => r.name);
+  } catch {
+    return [];
+  }
 }
 
 export function SettingsForm({
@@ -72,6 +97,8 @@ export function SettingsForm({
   const [confirm, setConfirm] = useState("");
   const [result, setResult] = useState<ApplyConfigState>(null);
   const [pending, start] = useTransition();
+  // Bumped to start editors that keep their own state (region scopes) over again.
+  const [generation, setGeneration] = useState(0);
 
   const current = base ?? { id: snapshotId, values };
   const byKey = new Map(fields.map((f) => [f.key, f]));
@@ -87,6 +114,7 @@ export function SettingsForm({
     setResult(null);
   };
   const reset = () => {
+    setGeneration((g) => g + 1);
     setEdits({});
     setBase(null);
     setReview(false);
@@ -109,6 +137,7 @@ export function SettingsForm({
   const rebase = () => {
     const clashing = new Set(result?.conflicts?.map((c) => c.key));
     setEdits((e) => Object.fromEntries(Object.entries(e).filter(([k]) => !clashing.has(k))));
+    setGeneration((g) => g + 1);
     setBase({ id: snapshotId, values });
     setResult(null);
   };
@@ -162,6 +191,49 @@ export function SettingsForm({
                 const isDirty = dirty.includes(f);
                 const editable = canWrite && !f.locked && f.readState === "ok";
                 const value = edits[f.key] ?? initialOf(f, current.values[f.key]);
+                if (f.type === "regions")
+                  return (
+                    <div key={f.key} className="grid gap-2 py-2.5">
+                      <div className="text-sm">
+                        <span className="font-medium">{f.label}</span>
+                        {isDirty ? (
+                          <Badge variant="primary" dot={false} className="ml-2 align-middle">
+                            Changed
+                          </Badge>
+                        ) : null}
+                        {f.help ? (
+                          <span className="block text-xs text-muted-foreground">{f.help}</span>
+                        ) : null}
+                        {errors[f.key] ? (
+                          <span className="block text-xs text-destructive-fg">{errors[f.key]}</span>
+                        ) : null}
+                      </div>
+                      {f.readState === "unsupported" ? (
+                        <span className="text-sm text-muted-foreground">Not on this firmware</span>
+                      ) : f.readState === "missing" ? (
+                        <span className="text-sm text-warning-fg">
+                          {f.readLabel ?? "Not read"}
+                          {f.readDetail ? `: ${f.readDetail}` : ""}
+                          {f.readDetail && /cannot be read in full/.test(f.readDetail)
+                            ? ""
+                            : ". Re-read the settings to change them."}
+                        </span>
+                      ) : editable ? (
+                        <RegionsEditor
+                          key={`${generation}:${current.id}`}
+                          value={String(value)}
+                          onChange={(t) => edit(f.key, t)}
+                          maxRegions={f.max ?? 32}
+                          maxName={f.maxLength ?? 30}
+                          invalid={!!errors[f.key]}
+                        />
+                      ) : (
+                        <pre className="overflow-x-auto rounded-xl border border-border bg-surface px-4 py-3 font-mono text-[13px]">
+                          {String(current.values[f.key] ?? "")}
+                        </pre>
+                      )}
+                    </div>
+                  );
                 return (
                   <div
                     key={f.key}
@@ -194,7 +266,9 @@ export function SettingsForm({
                       {f.readState === "unsupported" ? (
                         <span className="text-sm text-muted-foreground">Not on this firmware</span>
                       ) : f.readState === "missing" && !f.writeOnly ? (
-                        <span className="text-sm text-warning-fg">{f.readLabel ?? "Not read"}</span>
+                        <span className="text-sm text-warning-fg" title={f.readDetail}>
+                          {f.readLabel ?? "Not read"}
+                        </span>
                       ) : !editable ? (
                         <span className="text-sm font-medium">{shown(f, current.values[f.key])}</span>
                       ) : f.type === "boolean" ? (
@@ -217,6 +291,28 @@ export function SettingsForm({
                             )}
                           />
                         </button>
+                      ) : f.optionsFrom ? (
+                        <Select
+                          id={id}
+                          value={String(value)}
+                          onChange={(e) => edit(f.key, e.target.value)}
+                          aria-invalid={!!errors[f.key]}
+                        >
+                          <option value="">None</option>
+                          {[
+                            ...new Set([
+                              ...regionChoices(
+                                (edits[f.optionsFrom] as string | undefined) ??
+                                  (current.values[f.optionsFrom] as string | undefined),
+                              ),
+                              ...(value ? [String(value)] : []),
+                            ]),
+                          ].map((n) => (
+                            <option key={n} value={n}>
+                              {n}
+                            </option>
+                          ))}
+                        </Select>
                       ) : f.type === "select" ? (
                         <Select
                           id={id}
@@ -278,11 +374,20 @@ export function SettingsForm({
                   <span className="sr-only">to</span>
                   <span className="font-semibold">{shown(f, edits[f.key])}</span>
                   {f.needsReboot ? <span className="text-xs text-warning-fg">after a reboot</span> : null}
+                  {f.type === "regions" ? (
+                    <ul className="w-full list-disc pl-5 text-[13px] text-foreground-2">
+                      {describeRegionChanges(String(current.values[f.key] ?? ""), String(edits[f.key])).map(
+                        (c) => (
+                          <li key={c}>{c}</li>
+                        ),
+                      )}
+                    </ul>
+                  ) : null}
                 </li>
               ))}
             </ul>
             <p className="text-[13px] text-foreground-2">
-              Each value goes to {repeaterName} as one set command over LoRa through {radioName}, and is then
+              Each value goes to {repeaterName} as CLI commands over LoRa through {radioName}, and is then
               read back to check it.
             </p>
             {dangerous.length ? (
@@ -326,8 +431,8 @@ export function SettingsForm({
               {paused
                 ? paused
                 : dirty.length
-                  ? `${dirty.length} unsaved change${dirty.length === 1 ? "" : "s"}. Saving sends each changed value to ${repeaterName} as a set command over LoRa through ${radioName}.`
-                  : `Saving sends each changed value to ${repeaterName} as a set command over LoRa through ${radioName}. Radio changes apply after a reboot.`}
+                  ? `${dirty.length} unsaved change${dirty.length === 1 ? "" : "s"}. Saving sends each changed value to ${repeaterName} as CLI commands over LoRa through ${radioName}.`
+                  : `Saving sends each changed value to ${repeaterName} as CLI commands over LoRa through ${radioName}. Radio changes apply after a reboot.`}
             </p>
             <div className="flex gap-2">
               <Button variant="outline" onClick={reset} disabled={!dirty.length && !base}>

@@ -5,8 +5,21 @@
 // Written for repeater firmware v1.9.1 to v1.19.0. A setting the repeater does not know is shown
 // as unsupported instead of failing the read. Repeater v1.18 moved radio settings into an internal
 // settings table: re-check these names against real hardware for each new release.
-import type { ConfigFieldDescriptor, ConfigValue } from "@atalaya/driver-core";
-import { compareVersions, parseVersion } from "@atalaya/driver-core";
+import type { ConfigFieldDescriptor, ConfigValue, ConfigValues } from "@atalaya/driver-core";
+import {
+  compareVersions,
+  flattenRegions,
+  formatRegions,
+  parseRegions,
+  parseVersion,
+} from "@atalaya/driver-core";
+import {
+  defaultScopeFromReply,
+  MAX_REGION_NAME,
+  MAX_REGIONS,
+  regionCommands,
+  regionsFromReply,
+} from "./regions";
 
 export const REPEATER_FIRMWARE = { min: "1.9.1", knownMax: "1.19.0" } as const;
 export const COMPANION_FIRMWARE = { min: "1.11.0", knownMax: "1.19.0" } as const;
@@ -26,7 +39,40 @@ export interface FieldSpec extends ConfigFieldDescriptor {
   part?: number;
   parse(raw: string): ConfigValue;
   format(value: ConfigValue): string;
+  /** Reads with this command instead of `get <name>`. */
+  read?: string;
+  /** `parse` gets the reply as it came, not trimmed: to tell a reply cut short. */
+  raw?: boolean;
+  /**
+   * Writes with these commands instead of `set <name> <value>`. `values` are the repeater's
+   * values with this change's new ones.
+   */
+  write?(from: ConfigValue | undefined, to: ConfigValue, values: ConfigValues): string[];
+  /** The commands `write` sends, to tell which change a command carried. */
+  writes?: RegExp;
+  /** Fields a change to this one can change too, read again to verify it. */
+  alsoRead?: string[];
 }
+
+/**
+ * The default scope must be a region in the list that allows floods: the repeater turns floods on
+ * for the region it is set to. Checked against the values a change leaves.
+ */
+function checkDefaultScope(values: ConfigValues, what: "regions" | "default") {
+  const name = String(values["region.default"] ?? "");
+  if (!name || values.regions === undefined) return;
+  const region = flattenRegions(parseRegions(String(values.regions))).find((r) => r.name === name);
+  if (!region)
+    throw new Error(
+      what === "default"
+        ? `Add "${name}" to the region scopes before making it the default.`
+        : `${name} is the default scope. Choose another default scope before removing it.`,
+    );
+  if (!region.floods) throw new Error(`${name} is the default scope, so it must allow floods (F).`);
+}
+
+/** A reply that is a value, but one Atalaya cannot use: its message is shown as it is. */
+export class ReadError extends Error {}
 
 const since = (name: string, version: string = REPEATER_FIRMWARE.min): CliName[] => [
   { since: version, name },
@@ -312,6 +358,61 @@ export const FIELDS: FieldSpec[] = [
     names: since("allow.read.only"),
     parse: bool,
     format: fmtBool,
+  },
+  {
+    key: "regions",
+    group: "Regions",
+    label: "Region scopes",
+    type: "regions",
+    max: MAX_REGIONS,
+    maxLength: MAX_REGION_NAME,
+    danger: "caution",
+    help:
+      "Floods scoped to a region this repeater allows are repeated; others are dropped. The root * " +
+      "stands for floods with no scope. The tree is for reading: a region's parent changes nothing " +
+      "on the air.",
+    names: since("region", "1.10.0"),
+    read: "region",
+    raw: true,
+    parse: (raw) => {
+      try {
+        return formatRegions(regionsFromReply(raw));
+      } catch (err) {
+        throw new ReadError((err as Error).message);
+      }
+    },
+    format: fmtText,
+    write: (from, to, values) => {
+      if (from === undefined) throw new Error("Read the region scopes before changing them.");
+      checkDefaultScope(values, "regions");
+      return regionCommands(parseRegions(String(from)), parseRegions(String(to)));
+    },
+    writes: /^region\s+(put|remove|allowf|denyf|home\s+\S|save)\b/i,
+  },
+  {
+    key: "region.default",
+    group: "Regions",
+    label: "Default scope",
+    type: "text",
+    allowEmpty: true,
+    optionsFrom: "regions",
+    maxLength: MAX_REGION_NAME,
+    danger: "caution",
+    help:
+      "The scope of floods this repeater starts itself, such as its adverts. It must allow floods. " +
+      "None leaves them unscoped.",
+    names: since("region default", "1.10.0"),
+    read: "region default",
+    parse: defaultScopeFromReply,
+    format: fmtText,
+    write: (_from, to, values) => {
+      // The repeater takes the last region whose name starts with this, and adds one when none
+      // does: name a region in the list.
+      checkDefaultScope(values, "default");
+      return [`region default ${String(to) || "<null>"}`];
+    },
+    writes: /^region\s+default\s+\S/i,
+    alsoRead: ["regions"],
   },
   {
     key: "guest.password",

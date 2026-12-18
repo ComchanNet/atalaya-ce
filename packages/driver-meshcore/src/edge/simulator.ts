@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { Connection } from "@liamcottle/meshcore.js";
 import type { Route, TransportConfig } from "@atalaya/protocol";
 import { Cmd, Code, CONTACT, encodeRoute, hex, routeOf, TXT_CLI } from "./frames";
+import { cloneRegions, regionCli, seedRegions, type SimRegions } from "./sim-regions";
 import { OWN_FRAMES, TRANSPORT_ERROR, TRANSPORT_OPEN } from "./transports";
 
 type Sim = Extract<TransportConfig, { kind: "simulated" }>;
@@ -45,6 +46,9 @@ interface SimRepeater {
   bootedAt: number;
   /** How the mesh reaches it: see `setSimulatedNetwork`. */
   net: SimNetwork;
+  /** Region scopes as they are now, and as `region save` last stored them (what a reboot loads). */
+  regions: SimRegions;
+  regionsSaved: SimRegions;
 }
 
 /**
@@ -92,7 +96,7 @@ function world(t: Sim): World {
     try {
       return JSON.parse(readFileSync(f, "utf8")) as Record<
         string,
-        { acl: Record<string, number>; config: Record<string, string> }
+        { acl: Record<string, number>; config: Record<string, string>; regions?: SimRegions }
       >;
     } catch {
       return {};
@@ -132,6 +136,8 @@ function world(t: Sim): World {
       lastTs: new Map(),
       bootedAt: Date.now() - (i + 2) * 86_400_000,
       net: { floodPath, working: [floodPath] },
+      regions: cloneRegions(keep?.regions ?? seedRegions()),
+      regionsSaved: cloneRegions(keep?.regions ?? seedRegions()),
     };
   });
   const w: World = {
@@ -151,7 +157,10 @@ function save(t: Sim, w: World) {
   try {
     mkdirSync(stateDir!, { recursive: true });
     const out = Object.fromEntries(
-      w.repeaters.map((r) => [r.key.toString("hex"), { acl: r.acl, config: r.config }]),
+      w.repeaters.map((r) => [
+        r.key.toString("hex"),
+        { acl: r.acl, config: r.config, regions: r.regionsSaved },
+      ]),
     );
     writeFileSync(f, JSON.stringify(out));
   } catch {
@@ -563,6 +572,7 @@ export class SimulatedCompanion extends Connection {
       case "reboot":
         r.sessions.clear();
         r.bootedAt = Date.now();
+        r.regions = cloneRegions(r.regionsSaved); // what was not saved is gone
         return null; // reboots without answering
       case "get":
         return key in r.config ? `> ${r.config[key]}` : `??: ${key}`;
@@ -610,6 +620,12 @@ export class SimulatedCompanion extends Connection {
       case "neighbours":
         return "-none-";
       default:
+        // The firmware matches the first six letters, so "regions" works too. From v1.10.
+        if (verb.toLowerCase().startsWith("region") && !/^v1\.[0-9]\./.test(r.firmware))
+          return regionCli(r.regions, command, () => {
+            r.regionsSaved = cloneRegions(r.regions);
+            save(this.t, this.#world);
+          });
         return "Unknown command";
     }
   }

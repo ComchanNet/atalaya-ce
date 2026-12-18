@@ -23,6 +23,15 @@ export function offsetOf(from: { lat: number; lon: number }, to: { lat: number; 
   return { east, north };
 }
 
+/** Great-circle distance in metres: the same from either end, at any range. */
+export function distanceBetween(a: { lat: number; lon: number }, b: { lat: number; lon: number }): number {
+  const rad = Math.PI / 180;
+  const dLat = (b.lat - a.lat) * rad;
+  const dLon = (b.lon - a.lon) * rad;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(dLon / 2) ** 2;
+  return 2 * 6_371_000 * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
 export function distanceText(m: number): string {
   return m < 1_000 ? `${Math.round(m)} m` : `${(m / 1_000).toFixed(m < 10_000 ? 1 : 0)} km`;
 }
@@ -73,7 +82,7 @@ export function LocationMap({ here, others }: { here: Place; others: (Place & { 
   const placed = offsets.map((o) => ({
     ...o,
     ...at(o.east, o.north),
-    where: `${distanceText(Math.hypot(o.east, o.north))} ${direction(o.east, o.north)}`,
+    where: `${distanceText(distanceBetween(here, o))} ${direction(o.east, o.north)}`,
   }));
   const shown = placed.filter((o) => inView(o, span));
   const beyond = placed.filter((o) => !inView(o, span));

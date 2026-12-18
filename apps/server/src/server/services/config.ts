@@ -32,6 +32,13 @@ import type { Ctx } from "./edges";
 import { commandRepeater, mergeWithCurrent, notifyAudience, type SnapshotConfig } from "./repeater-core";
 
 export const APPLY_TIMEOUT_MS = 180_000;
+/** Each command over LoRa takes seconds, and some changes (region scopes) send many. */
+const PER_OPERATION_MS = 12_000;
+const MAX_APPLY_TIMEOUT_MS = 600_000;
+
+/** How long a change of `operations` may take: at least APPLY_TIMEOUT_MS, at most 10 minutes. */
+export const applyTimeoutMs = (operations: number) =>
+  Math.min(MAX_APPLY_TIMEOUT_MS, Math.max(APPLY_TIMEOUT_MS, operations * PER_OPERATION_MS));
 const LOCK_MARGIN_MS = 30_000;
 
 export const applyLockKey = (repeaterId: string) => `atalaya:lock:repeater:${repeaterId}`;
@@ -196,7 +203,8 @@ export async function applyConfig(ctx: Ctx, repeaterId: string, input: ApplyInpu
   }
 
   const id = randomUUID();
-  const locked = await ctx.redis.set(applyLockKey(rep.id), id, "PX", APPLY_TIMEOUT_MS + LOCK_MARGIN_MS, "NX");
+  const timeoutMs = applyTimeoutMs(operations.length);
+  const locked = await ctx.redis.set(applyLockKey(rep.id), id, "PX", timeoutMs + LOCK_MARGIN_MS, "NX");
   if (!locked)
     throw new ConflictError(
       "Another settings change is being applied to this repeater. Wait for it to finish.",
@@ -222,7 +230,7 @@ export async function applyConfig(ctx: Ctx, repeaterId: string, input: ApplyInpu
       kind: "config.apply",
       operations,
       priority: "apply",
-      timeoutMs: APPLY_TIMEOUT_MS,
+      timeoutMs,
       changeSetId: id,
     });
     // A command carrying a secret fails at once when the edge dropped off in the meantime.

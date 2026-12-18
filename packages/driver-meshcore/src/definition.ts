@@ -20,6 +20,7 @@ import {
   COMPANION_FIRMWARE,
   FIELD_BY_KEY,
   FIELDS,
+  ReadError,
   REPEATER_FIRMWARE,
   stripReplyPrefix,
   type FieldSpec,
@@ -28,7 +29,18 @@ import {
 type CliOp = Extract<Operation, { kind: "cli" }>;
 
 const describe = (f: FieldSpec): ConfigFieldDescriptor => {
-  const { names: _n, part: _p, parse: _parse, format: _format, ...d } = f;
+  const {
+    names: _n,
+    part: _p,
+    parse: _parse,
+    format: _format,
+    read: _r,
+    raw: _raw,
+    write: _w,
+    writes: _ws,
+    alsoRead: _a,
+    ...d
+  } = f;
   return d;
 };
 
@@ -44,6 +56,12 @@ function byCommand(fields: FieldSpec[], firmware?: string | null): Map<string, F
 }
 
 const login: Operation = { kind: "login", role: "admin" };
+
+/** The command that reads a field under one of its CLI names. */
+const readCommand = (f: FieldSpec, name: string) => f.read ?? `get ${name}`;
+
+/** A reply firmware gives for a command it does not know (MeshCore's region handler answers this). */
+const UNKNOWN_SUBCOMMAND = /^Err - \?\?/;
 
 /** Version from a `ver` reply such as "v1.9.1-6cd8bde (Build: 03-Oct-2025)". */
 export function firmwareFromVer(reply: string): string | undefined {
@@ -69,15 +87,16 @@ function parseCommand(
   }
   const parts = fields.some((f) => f.part !== undefined) ? body.split(",") : [body];
   for (const f of fields) {
-    const raw = parts[f.part ?? 0];
+    const raw = f.raw ? reply : parts[f.part ?? 0];
     try {
       if (raw === undefined) throw new Error("missing value");
       values[f.key] = f.parse(raw);
       states[f.key] = { status: "ok" };
     } catch (err) {
+      const message = (err as Error).message;
       states[f.key] = {
         status: "error",
-        detail: `Unexpected reply: ${(err as Error).message}`.slice(0, 200),
+        detail: (err instanceof ReadError ? message : `Unexpected reply: ${message}`).slice(0, 200),
       };
     }
   }
@@ -99,11 +118,11 @@ const TELEMETRY_KEYS: Record<string, keyof Omit<NormalizedTelemetry, "extra">> =
 
 // CLI commands by risk. Anything not listed as read or dangerous is a write.
 const READ_COMMANDS =
-  /^(ver|board|clock|neighbors|neighbours|stats-core|stats-radio|stats-packets|get\s+\S+)$/i;
+  /^(ver|board|clock|neighbors|neighbours|stats-core|stats-radio|stats-packets|get\s+\S+|region(\s+(home|default))?|region\s+(get|list)\s+\S+)$/i;
 /** Commands whose replies can carry a secret: the new password is echoed, or read back. */
 const SECRET_REPLY = /^(password\b|(get|set)\s+guest\.password\b)/i;
 const DANGEROUS_COMMANDS =
-  /^(reboot|erase|start\s+ota|password\b|setperm\b|set\s+(radio|freq|bw|sf|cr|repeat|tx|flood\.max)\b|clear\s+stats)/i;
+  /^(reboot|erase|start\s+ota|password\b|setperm\b|set\s+(radio|freq|bw|sf|cr|repeat|tx|flood\.max)\b|clear\s+stats|region\s+load\b)/i;
 
 export const meshcore: TechnologyDefinition = {
   id: "meshcore",
@@ -123,8 +142,8 @@ export const meshcore: TechnologyDefinition = {
   planConfigRead(ctx = {}) {
     const wanted = FIELDS.filter((f) => !f.writeOnly && (!ctx.fields || ctx.fields.includes(f.key)));
     const ops: Operation[] = [login, { kind: "cli", command: "ver", expect: "value" }];
-    for (const name of byCommand(wanted, ctx.firmware).keys())
-      ops.push({ kind: "cli", command: `get ${name}`, expect: "value", optional: true });
+    for (const [name, specs] of byCommand(wanted, ctx.firmware))
+      ops.push({ kind: "cli", command: readCommand(specs[0]!, name), expect: "value", optional: true });
     return ops;
   },
 
@@ -138,8 +157,10 @@ export const meshcore: TechnologyDefinition = {
     const readable = FIELDS.filter((f) => !f.writeOnly);
     const commands = new Map<string, FieldSpec[]>();
     for (const f of readable)
-      for (const n of f.names)
-        commands.set(n.name, [...(commands.get(n.name) ?? []).filter((x) => x.key !== f.key), f]);
+      for (const n of f.names) {
+        const cmd = readCommand(f, n.name);
+        commands.set(cmd, [...(commands.get(cmd) ?? []).filter((x) => x.key !== f.key), f]);
+      }
 
     operations.forEach((op, index) => {
       if (op.kind !== "cli") return;
@@ -148,13 +169,17 @@ export const meshcore: TechnologyDefinition = {
         if (r?.ok && typeof r.data === "string") firmware = firmwareFromVer(r.data);
         return;
       }
-      const name = op.command.match(/^get\s+(\S+)$/)?.[1];
-      const specs = name ? commands.get(name) : undefined;
+      const specs = commands.get(op.command);
       if (!specs) return;
       if (!r) {
         for (const f of specs) fields[f.key] = { status: "not_read" };
       } else if (!r.ok) {
-        const status = r.code === "timeout" ? "timeout" : r.code === "unsupported" ? "unsupported" : "error";
+        const status =
+          r.code === "timeout"
+            ? "timeout"
+            : r.code === "unsupported" || UNKNOWN_SUBCOMMAND.test(r.error ?? "")
+              ? "unsupported"
+              : "error";
         for (const f of specs)
           fields[f.key] = { status, ...(r.error ? { detail: r.error.slice(0, 200) } : {}) };
       } else {
@@ -182,8 +207,15 @@ export const meshcore: TechnologyDefinition = {
   planConfigApply(changes, current, ctx = {}) {
     const ops: Operation[] = [login];
     const touched = changes.map((c) => FIELD_BY_KEY.get(c.key)).filter((f): f is FieldSpec => !!f);
+    const after = { ...current, ...Object.fromEntries(changes.map((c) => [c.key, c.to])) };
     for (const [name, specs] of byCommand(touched, ctx.firmware)) {
-      if (specs.some((f) => f.part !== undefined)) {
+      if (specs.some((f) => f.write)) {
+        for (const f of specs) {
+          const change = changes.find((c) => c.key === f.key)!;
+          for (const command of f.write!(current[f.key], change.to, after))
+            ops.push({ kind: "cli", command, expect: "ok", optional: true });
+        }
+      } else if (specs.some((f) => f.part !== undefined)) {
         // A shared command needs all its parts: changed ones from `changes`, the rest from `current`.
         const all = FIELDS.filter((f) => cliName(f, ctx.firmware) === name).sort(
           (a, b) => (a.part ?? 0) - (b.part ?? 0),
@@ -211,7 +243,9 @@ export const meshcore: TechnologyDefinition = {
   },
 
   planVerify(changes, ctx = {}) {
-    const fields = changes.map((c) => c.key);
+    const fields = [
+      ...new Set(changes.flatMap((c) => [c.key, ...(FIELD_BY_KEY.get(c.key)?.alsoRead ?? [])])),
+    ];
     return meshcore
       .planConfigRead({ ...ctx, fields })
       .filter((op) => !(op.kind === "cli" && op.command === "ver"));
@@ -230,7 +264,12 @@ export const meshcore: TechnologyDefinition = {
     operations.forEach((op, index) => {
       if (op.kind !== "cli") return;
       const name = op.command.match(/^set\s+(\S+)\s/)?.[1];
-      if (!name) return;
+      const carried = changes.filter((c) => {
+        const f = FIELD_BY_KEY.get(c.key);
+        if (!f) return false;
+        return f.writes ? f.writes.test(op.command) : !!name && cliName(f, ctx.firmware) === name;
+      });
+      if (!carried.length) return;
       const r = resultAt.get(index);
       const state = !r
         ? { ok: false, detail: "Not sent: the command stopped before this setting." }
@@ -240,9 +279,16 @@ export const meshcore: TechnologyDefinition = {
               ok: false,
               detail: (r.error ?? (r.code === "timeout" ? "No reply." : "Refused.")).slice(0, 200),
             };
-      for (const c of changes) {
-        const f = FIELD_BY_KEY.get(c.key);
-        if (f && cliName(f, ctx.firmware) === name) setResult.set(c.key, state);
+      for (const c of carried) {
+        // A setting sent as several commands failed if any of them did: keep the first failure.
+        if (setResult.get(c.key)?.ok === false) continue;
+        const f = FIELD_BY_KEY.get(c.key)!;
+        setResult.set(
+          c.key,
+          !state.ok && f.writes
+            ? { ok: false, detail: `${op.command}: ${state.detail}`.slice(0, 200) }
+            : state,
+        );
       }
     });
     const verified = meshcore.parseConfigRead(operations, results, ctx);
@@ -317,7 +363,10 @@ export const meshcore: TechnologyDefinition = {
   },
 
   cliTouches(command, ctx = {}) {
-    const m = command.trim().match(/^set\s+(\S+)/i);
+    const c = command.trim();
+    const written = FIELDS.filter((f) => f.writes?.test(c) && cliName(f, ctx.firmware));
+    if (written.length) return [...new Set(written.flatMap((f) => [f.key, ...(f.alsoRead ?? [])]))];
+    const m = c.match(/^set\s+(\S+)/i);
     if (!m) return [];
     const name = m[1]!.toLowerCase();
     return [...byCommand(FIELDS, ctx.firmware).entries()]

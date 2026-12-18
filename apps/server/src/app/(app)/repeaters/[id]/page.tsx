@@ -1,6 +1,11 @@
 import type { RadioInfo } from "@atalaya/protocol";
 import { capabilitiesOf, roleLabel } from "@atalaya/auth-policy";
-import type { ConfigFieldDescriptor, ConfigValue } from "@atalaya/driver-core";
+import {
+  describeRegionChanges,
+  describeRegions,
+  type ConfigFieldDescriptor,
+  type ConfigValue,
+} from "@atalaya/driver-core";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -86,6 +91,8 @@ function commandLabel(c: { kind: string; operations: unknown }) {
 function show(field: ConfigFieldDescriptor, value: ConfigValue | undefined): string {
   if (value === undefined) return "—";
   if (field.type === "boolean") return value ? "On" : "Off";
+  if (field.type === "regions") return describeRegions(String(value));
+  if (field.allowEmpty && value === "") return "None";
   // Options are text; values read from a node can be numbers.
   if (field.options) return field.options.find((o) => o.value === String(value))?.label ?? String(value);
   const text = typeof value === "number" ? atStep(value, field.step) : String(value);
@@ -103,10 +110,14 @@ function commandSummary(c: { kind: string; operations: unknown; error: string | 
     return failed.length ? `${total - failed.length} of ${total} read` : `${total} values read`;
   }
   if (c.kind === "config.apply") {
-    const ops = (c.operations ?? []) as { kind: string; command?: string }[];
-    const sets = ops.filter((o) => o.command?.startsWith("set ")).length;
-    const refused = results.filter((r) => !r.ok).length;
-    return `${sets} sent${refused ? ` · ${refused} step${refused === 1 ? "" : "s"} failed` : ", read back"}`;
+    // The commands that change something (a `set`, or a `region` change); the rest log in and read back.
+    const ops = (c.operations ?? []) as { kind: string; expect?: string }[];
+    const writes = ops.filter((o) => o.kind === "cli" && o.expect === "ok").length;
+    const sent = `${writes} command${writes === 1 ? "" : "s"}`;
+    const refused = failed.length;
+    return refused
+      ? `${sent} · ${refused} step${refused === 1 ? "" : "s"} failed`
+      : `${sent} sent, read back`;
   }
   if (failed.length) return failed[0]!.error ?? "failed";
   const last = results.at(-1)?.data;
@@ -190,6 +201,7 @@ export default async function RepeaterPage({
         ...f,
         readState: f.writeOnly || st === "ok" ? "ok" : st === "unsupported" ? "unsupported" : "missing",
         ...(st === "timeout" ? { readLabel: "No reply" } : st === "error" ? { readLabel: "Error" } : {}),
+        ...(config?.fields[f.key]?.detail ? { readDetail: config.fields[f.key]!.detail! } : {}),
         ...(f.danger === "dangerous" && !caps.has("config:write:dangerous")
           ? { locked: "Only an Admin or the owner can change it." }
           : {}),
@@ -542,6 +554,16 @@ export default async function RepeaterPage({
                                     </TD>
                                     <TD className="font-medium">
                                       {show(f, compared.to.config.values[f.key])}
+                                      {f.type === "regions" ? (
+                                        <ul className="mt-1 list-disc pl-5 text-xs font-normal text-foreground-2">
+                                          {describeRegionChanges(
+                                            String(compared.from.config.values[f.key] ?? ""),
+                                            String(compared.to.config.values[f.key] ?? ""),
+                                          ).map((c) => (
+                                            <li key={c}>{c}</li>
+                                          ))}
+                                        </ul>
+                                      ) : null}
                                     </TD>
                                   </TR>
                                 ))}
@@ -697,9 +719,11 @@ const outcomeLabel: Record<NonNullable<ChangeRecord["outcome"]>, string> = {
 };
 
 function valueText(v: ConfigValue | null, unit?: string, field?: ConfigFieldDescriptor): string {
+  if (v === "" && field?.allowEmpty) return "None";
   if (v === null || v === undefined || v === "") return "—";
   const option = field?.options?.find((o) => o.value === String(v));
   if (option) return option.label;
+  if (field?.type === "regions") return describeRegions(String(v));
   if (typeof v === "boolean") return v ? "On" : "Off";
   return unit ? `${v} ${unit}` : String(v);
 }

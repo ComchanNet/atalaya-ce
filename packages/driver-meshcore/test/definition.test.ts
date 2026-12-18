@@ -1,7 +1,7 @@
 import type { Operation, OperationResult } from "@atalaya/protocol";
 import { describe, expect, it } from "vitest";
-import { cliName, FIELDS, meshcore, REPEATER_FIRMWARE } from "../src";
-import { compareVersions } from "@atalaya/driver-core";
+import { cliName, FIELDS, meshcore, regionCommands, REPEATER_FIRMWARE } from "../src";
+import { compareVersions, parseRegions } from "@atalaya/driver-core";
 
 /** Answers a planned read the way a repeater would, from a table of `get` replies. */
 function answer(
@@ -36,6 +36,8 @@ const FULL: Record<string, string> = {
   "get allow.read.only": "> off",
   // Added in v1.14: this v1.12 repeater does not know it.
   "get path.hash.mode": "??: path.hash.mode",
+  region: "*^ F\n eu F\n  uk F\n af\n",
+  "region default": " default scope is <null>",
 };
 
 describe("MeshCore config read", () => {
@@ -319,5 +321,177 @@ describe("MeshCore safety", () => {
       true,
     );
     expect(fields.find((f) => f.key === "guest.password")?.writeOnly).toBe(true);
+  });
+});
+
+describe("MeshCore region scopes", () => {
+  const TREE = "*^ F\n af\n eu F\n  uk F";
+  const read = (replies: Record<string, string | { error: string; code?: OperationResult["code"] }>) => {
+    const ops = meshcore.planConfigRead({ fields: ["regions", "region.default"] });
+    return meshcore.parseConfigRead(ops, answer(ops, replies));
+  };
+
+  it("reads the tree and the default scope, each with its own command", () => {
+    const ops = meshcore.planConfigRead({ fields: ["regions", "region.default"] });
+    expect(ops.map((o) => (o.kind === "cli" ? o.command : o.kind))).toEqual([
+      "login",
+      "ver",
+      "region",
+      "region default",
+    ]);
+    const r = read({ region: FULL.region!, "region default": " default scope is #uk" });
+    expect(r.values).toMatchObject({ regions: TREE, "region.default": "uk" });
+    expect(read({ region: "*^ F\n", "region default": " default scope is <null>" }).values).toMatchObject({
+      regions: "*^ F",
+      "region.default": "",
+    });
+  });
+
+  it("will not read a list the repeater cut short, and knows firmware without them", () => {
+    const long = `*^ F\n${Array.from({ length: 20 }, (_, i) => ` region-${i} F`).join("\n")}`.slice(0, 159);
+    const r = read({ region: long, "region default": { error: "Err - ??" } });
+    expect(r.fields.regions).toMatchObject({
+      status: "error",
+      detail: expect.stringMatching(/longer than one reply/),
+    });
+    expect(r.fields["region.default"]?.status).toBe("unsupported");
+    expect(meshcore.configFields({ firmware: "1.9.1" }).some((f) => f.key === "regions")).toBe(false);
+    expect(meshcore.configFields({ firmware: "1.10.0" }).find((f) => f.key === "regions")).toMatchObject({
+      type: "regions",
+      max: 32,
+      maxLength: 30,
+    });
+  });
+
+  it("plans parents before children, removals children first, then saves", () => {
+    const from = parseRegions("*^ F\n af\n eu F\n  uk F\n   leeds\n  fr F");
+    // af goes with nothing under it; eu goes, but uk moves to the top first; de is new under uk;
+    // leeds starts allowing floods.
+    const to = parseRegions("* F\n uk^ F\n  de\n  leeds F\n fr");
+    expect(regionCommands(from, to)).toEqual([
+      "region remove af",
+      "region put fr",
+      "region put uk",
+      "region put de uk",
+      // Flags in tree order: a put leaves a region allowing floods.
+      "region denyf fr",
+      "region denyf de",
+      "region allowf leeds",
+      "region home uk",
+      "region remove eu",
+      "region save",
+    ]);
+    expect(regionCommands(from, from)).toEqual([]);
+  });
+
+  it("moves home off a region before removing it, and sets the root's floods", () => {
+    const from = parseRegions("* F\n eu^ F");
+    const to = parseRegions("*^");
+    expect(regionCommands(from, to)).toEqual([
+      "region home *",
+      "region remove eu",
+      "region denyf *",
+      "region save",
+    ]);
+  });
+
+  it("refuses a change too big for one command", () => {
+    const many = (prefix: string) =>
+      parseRegions(`*^ F\n${Array.from({ length: 30 }, (_, i) => ` ${prefix}${i}`).join("\n")}`);
+    expect(() => regionCommands(many("a"), many("b"))).toThrow(/more than one change can send/);
+  });
+
+  it("applies a tree change as region commands and verifies it with one read", () => {
+    const current = { regions: TREE, "region.default": "" };
+    const changes = meshcore.diffConfig(current, { regions: "*^ F\n af\n eu F\n  uk F\n   leeds F" });
+    const ops = meshcore.planApplyAndVerify(changes, current);
+    expect(ops.map((o) => (o.kind === "cli" ? o.command : o.kind))).toEqual([
+      "login",
+      "region put leeds uk",
+      "region save",
+      "region",
+    ]);
+    const ok = meshcore.interpretApply(
+      changes,
+      ops,
+      answer(ops, {
+        "region put leeds uk": "OK - (flood allowed)",
+        "region save": "OK",
+        region: "*^ F\n eu F\n  uk F\n   leeds F\n af\n",
+      }),
+    );
+    expect(ok.outcomes.regions).toEqual({ outcome: "applied" });
+    const refused = meshcore.interpretApply(
+      changes,
+      ops,
+      answer(ops, {
+        "region put leeds uk": { error: "Err - unable to put" },
+        "region save": "OK",
+        region: FULL.region!,
+      }),
+    );
+    expect(refused.outcomes.regions).toEqual({
+      outcome: "failed",
+      detail: "region put leeds uk: Err - unable to put",
+    });
+  });
+
+  it("sets the default scope only to a region in the list, and reads the tree again", () => {
+    const current = { regions: TREE, "region.default": "" };
+    const ops = meshcore.planApplyAndVerify([{ key: "region.default", from: "", to: "uk" }], current);
+    expect(ops.map((o) => (o.kind === "cli" ? o.command : o.kind))).toEqual([
+      "login",
+      "region default uk",
+      "region",
+      "region default",
+    ]);
+    expect(() =>
+      meshcore.planApplyAndVerify([{ key: "region.default", from: "", to: "u" }], current),
+    ).toThrow(/Add "u" to the region scopes/);
+    // A new region and the default naming it, in one change.
+    const both = meshcore.planApplyAndVerify(
+      [
+        { key: "regions", from: TREE, to: "*^ F\n af\n eu F\n  uk F\n nz F" },
+        { key: "region.default", from: "", to: "nz" },
+      ],
+      current,
+    );
+    expect(both.map((o) => (o.kind === "cli" ? o.command : o.kind)).slice(0, 4)).toEqual([
+      "login",
+      "region put nz",
+      "region save",
+      "region default nz",
+    ]);
+    // The repeater turns floods on for its default scope: one that denies them is refused, and so
+    // is denying floods in, or removing, the default scope.
+    expect(() =>
+      meshcore.planApplyAndVerify([{ key: "region.default", from: "", to: "af" }], current),
+    ).toThrow(/must allow floods/);
+    const withDefault = { regions: TREE, "region.default": "uk" };
+    expect(() =>
+      meshcore.planApplyAndVerify(
+        [{ key: "regions", from: TREE, to: "*^ F\n af\n eu F\n  uk" }],
+        withDefault,
+      ),
+    ).toThrow(/uk is the default scope, so it must allow floods/);
+    expect(() =>
+      meshcore.planApplyAndVerify([{ key: "regions", from: TREE, to: "*^ F\n af\n eu F" }], withDefault),
+    ).toThrow(/Choose another default scope before removing it/);
+    expect(
+      meshcore.planApplyAndVerify([{ key: "region.default", from: "uk", to: "" }], current)[1],
+    ).toMatchObject({
+      command: "region default <null>",
+    });
+  });
+
+  it("classifies region commands typed in the CLI, and knows what they change", () => {
+    expect(meshcore.classifyCli("region")).toBe("read");
+    expect(meshcore.classifyCli("region default")).toBe("read");
+    expect(meshcore.classifyCli("region list allowed")).toBe("read");
+    expect(meshcore.classifyCli("region put uk eu")).toBe("write");
+    expect(meshcore.classifyCli("region load")).toBe("dangerous");
+    expect(meshcore.cliTouches("region denyf uk")).toEqual(["regions"]);
+    expect(meshcore.cliTouches("region default uk")).toEqual(["region.default", "regions"]);
+    expect(meshcore.cliTouches("region")).toEqual([]);
   });
 });

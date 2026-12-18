@@ -683,6 +683,84 @@ describe("changing settings", () => {
     const detail = await reps.repeaterDetail(db, ctx.userId, repeater.id);
     expect(detail!.history.some((h) => h.kind === "telemetry")).toBe(false);
   }, 180_000);
+
+  it("changes region scopes as region commands, saved on the repeater and verified", async () => {
+    const { edge, key } = await svc.createEdge(ctx, "regions edge");
+    await startEdge(replicas[0]!.url, key);
+    await waitFor(() => owner(edge.id));
+    const { radio, nodes } = await addActiveRadio(edge.id, `sim-regions-${process.pid}`, 1);
+    const { repeater } = await reps.addRepeater(ctx, {
+      radioId: radio.id,
+      publicKey: nodes[0]!.publicKey,
+      password: SIM_ADMIN_PASSWORD,
+    });
+    const ready = await waitFor(async () => {
+      const r = await repeaterRow(repeater.id);
+      return r.status === "ready" ? r : null;
+    }, 45_000);
+    const values = async (snapshotId: string) =>
+      (
+        (await db.select().from(configSnapshots).where(eq(configSnapshots.id, snapshotId)))[0]!
+          .config as unknown as reps.SnapshotConfig
+      ).values;
+    // The simulator starts with west and bay under it.
+    expect(await values(ready.currentSnapshotId!)).toMatchObject({
+      regions: "*^ F\n west F\n  bay F",
+      "region.default": "",
+    });
+
+    // As the editor sends it: in its own order, with the default naming a new region.
+    const sent = await cfg.applyConfig(ctx, repeater.id, {
+      baseSnapshotId: ready.currentSnapshotId!,
+      values: { regions: "* F\n west F\n east^ F\n  harbour", "region.default": "east" },
+    });
+    if (!sent.ok) throw new Error(JSON.stringify(sent));
+    const done = await finished(sent.changeSetId);
+    const cmd = await applyCommand(sent.changeSetId);
+    expect(done.status).toBe("applied");
+    expect(lines(cmd.operations)).toEqual([
+      "login",
+      // bay goes with nothing under it: removed first, to make room.
+      "region remove bay",
+      "region put east",
+      "region put harbour east",
+      "region denyf harbour",
+      "region home east",
+      "region save",
+      "region default east",
+      "region",
+      "region default",
+    ]);
+    const after = await repeaterRow(repeater.id);
+    expect(await values(after.currentSnapshotId!)).toMatchObject({
+      regions: "* F\n east^ F\n  harbour\n west F",
+      "region.default": "east",
+    });
+
+    // The repeater turns floods on for its default scope, so one that denies them is refused, as is
+    // a default naming no region in the list: before anything is sent.
+    await expect(
+      cfg.applyConfig(ctx, repeater.id, {
+        baseSnapshotId: after.currentSnapshotId!,
+        values: { "region.default": "harbour" },
+      }),
+    ).rejects.toThrow(/must allow floods/);
+    await expect(
+      cfg.applyConfig(ctx, repeater.id, {
+        baseSnapshotId: after.currentSnapshotId!,
+        values: { "region.default": "nowhere" },
+      }),
+    ).rejects.toThrow(/Add "nowhere" to the region scopes/);
+    await expect(
+      cfg.applyConfig(ctx, repeater.id, {
+        baseSnapshotId: after.currentSnapshotId!,
+        values: { regions: "* F\n a.b" },
+      }),
+    ).resolves.toMatchObject({
+      ok: false,
+      fieldErrors: { regions: expect.stringMatching(/letters, digits/) },
+    });
+  }, 120_000);
 });
 
 // Milestone 6: every CLI line is audited with passwords redacted; editors are refused server-side.

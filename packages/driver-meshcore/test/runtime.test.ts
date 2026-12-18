@@ -1,6 +1,6 @@
 // The real MeshCore edge runtime against the simulated companion radio, frame by frame.
 import type { OperationError, RadioRuntime, TrustEvent } from "@atalaya/driver-core";
-import type { DiscoveredNode, Operation } from "@atalaya/protocol";
+import type { DiscoveredNode, Operation, OperationResult } from "@atalaya/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import { meshcore } from "../src";
 import {
@@ -206,6 +206,46 @@ describe("MeshCore runtime", () => {
     expect(replies).toEqual(["> Water Tower", "OK", "> Tower 2"]);
     await expect(run(rt, nodes[1]!, { kind: "cli", command: "frobnicate" })).rejects.toMatchObject({
       code: "unsupported",
+    });
+  });
+
+  it("changes a repeater's region scopes, verifies them, and keeps them through a reboot", async () => {
+    const { rt, nodes } = await radio();
+    await run(rt, nodes[1]!, { kind: "enrol" }, SIM_ADMIN_PASSWORD);
+    const exec = async (ops: Operation[]) => {
+      const results: OperationResult[] = [];
+      for (const [index, op] of ops.entries()) {
+        try {
+          results.push({ index, ok: true, data: await run(rt, nodes[1]!, op), durationMs: 1 });
+        } catch (err) {
+          const e = err as OperationError;
+          results.push({ index, ok: false, error: e.message, code: e.code, durationMs: 1 });
+        }
+      }
+      return results;
+    };
+    const readOps = meshcore.planConfigRead({ fields: ["regions", "region.default"] });
+    const before = meshcore.parseConfigRead(readOps, await exec(readOps));
+    expect(before.values).toMatchObject({ regions: "*^ F\n west F\n  bay F", "region.default": "" });
+
+    const current = before.values;
+    const changes = meshcore.diffConfig(current, {
+      regions: "* F\n east F\n  harbour^\n west F",
+      "region.default": "east",
+    });
+    const ops = meshcore.planApplyAndVerify(changes, current);
+    const applied = meshcore.interpretApply(changes, ops, await exec(ops));
+    expect(applied.outcomes).toEqual({
+      regions: { outcome: "applied" },
+      "region.default": { outcome: "applied" },
+    });
+
+    await run(rt, nodes[1]!, { kind: "cli", command: "reboot" }).catch(() => undefined);
+    await run(rt, nodes[1]!, { kind: "login", role: "admin" });
+    const after = meshcore.parseConfigRead(readOps, await exec(readOps));
+    expect(after.values).toMatchObject({
+      regions: "* F\n east F\n  harbour^\n west F",
+      "region.default": "east",
     });
   });
 

@@ -1,6 +1,7 @@
 // Turning form input into typed config values, checked against the field descriptors. Pure, so the
 // server validates exactly what the generated form describes.
 import type { ConfigFieldDescriptor, ConfigValue, ConfigValues } from "./definition";
+import { canonicalRegions, RegionTextError } from "./regions";
 
 export interface CoerceResult {
   values: ConfigValues;
@@ -39,10 +40,23 @@ export function coerceValue(
     const numeric = options.length > 0 && options.every((o) => Number.isFinite(Number(o.value)));
     return { value: numeric ? Number(text) : text };
   }
+  if (field.type === "regions") {
+    try {
+      return {
+        value: canonicalRegions(String(raw), {
+          ...(field.max !== undefined ? { maxRegions: field.max } : {}),
+          ...(field.maxLength !== undefined ? { maxName: field.maxLength } : {}),
+        }),
+      };
+    } catch (err) {
+      if (err instanceof RegionTextError) return { error: err.message };
+      throw err;
+    }
+  }
   // Text: control characters would break the one-line CLI command.
   if ([...text].some((ch) => ch.charCodeAt(0) < 0x20 || ch.charCodeAt(0) === 0x7f))
     return { error: "Use a single line of plain text." };
-  if (!field.writeOnly && text === "") return { error: "This cannot be empty." };
+  if (!field.writeOnly && !field.allowEmpty && text === "") return { error: "This cannot be empty." };
   if (field.maxLength !== undefined && [...text].length > field.maxLength)
     return { error: `At most ${field.maxLength} characters.` };
   return { value: text };
