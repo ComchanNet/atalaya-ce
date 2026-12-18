@@ -1,21 +1,28 @@
 // Repeaters: adding one (enrol the radio, then read its settings), re-reading, simple actions, and
-// the queries the pages use. Only the owner of the radio may manage its repeaters until sharing
-// arrives with properties. Admin passwords pass through once and are never stored.
+// the queries the pages use. Each action names the capability it needs and the data access layer
+// checks the actor's role; commands always run on the owner's radio. Admin passwords pass through
+// once and are never stored.
+import { can, type Role } from "@atalaya/auth-policy";
 import {
   commands,
   configSnapshots,
   discoveredNodes,
   edges,
+  properties,
   radios,
   repeaters,
+  users,
   type Database,
 } from "@atalaya/db";
 import type { ConfigReadResult, ConfigValues, FieldReadState } from "@atalaya/driver-core";
 import { ENROL_PROTOCOL_VERSION } from "@atalaya/protocol";
-import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, or, type SQL } from "drizzle-orm";
+import { ConflictError, NotFoundError, repeaterAudience, repeaterRole, requireRepeater } from "../dal";
 import { definitions } from "../drivers";
 import { edgesOnline, publishUserEvent } from "../gateway/bus";
-import { ConflictError, NotFoundError, requestCommand, type Ctx } from "./edges";
+import { audit } from "./audit";
+import { issueCommand, requestCommand, type CommandInput, type Ctx } from "./edges";
+import { dropGrants } from "./sharing";
 
 export type RepeaterStatus =
   "pending" | "untrusted" | "unsupported" | "reading" | "ready" | "partial" | "read_failed";
@@ -34,17 +41,24 @@ export const READ_TIMEOUT_MS = 300_000;
 /** Statuses in which the radio is trusted and the repeater can be read or commanded. */
 const TRUSTED: RepeaterStatus[] = ["reading", "ready", "partial", "read_failed"];
 
-async function ownedRepeater({ db, userId }: Ctx, repeaterId: string) {
-  const [rep] = await db
-    .select()
-    .from(repeaters)
-    .where(and(eq(repeaters.id, repeaterId), eq(repeaters.ownerId, userId)))
-    .limit(1);
-  if (!rep) throw new NotFoundError("Repeater not found");
-  return rep;
+/** Tells everyone who can see the repeater that it changed. */
+async function notifyAudience(db: Database, redis: Ctx["redis"], id: string, extra: string[] = []) {
+  const people = new Set([...(await repeaterAudience(db, id)), ...extra]);
+  await Promise.all([...people].map((u) => publishUserEvent(redis, u, { kind: "repeater", id })));
 }
 
-const notify = (ctx: Ctx, id: string) => publishUserEvent(ctx.redis, ctx.userId, { kind: "repeater", id });
+const notify = (ctx: Ctx, id: string) => notifyAudience(ctx.db, ctx.redis, id, [ctx.userId]);
+
+/** Sends a command to a repeater through its owner's radio, on behalf of `ctx.userId`. */
+async function commandRepeater(
+  ctx: Ctx,
+  rep: { id: string; radioId: string; publicKey: string },
+  input: Omit<CommandInput, "radioId" | "repeaterId" | "targetPublicKey">,
+) {
+  const [radio] = await ctx.db.select().from(radios).where(eq(radios.id, rep.radioId)).limit(1);
+  if (!radio) throw new NotFoundError("The repeater's radio was removed.");
+  return issueCommand(ctx, radio, { ...input, repeaterId: rep.id, targetPublicKey: rep.publicKey });
+}
 
 /** The radio must be active, its edge online and new enough to enrol. */
 async function readyRadio(ctx: Ctx, radioId: string) {
@@ -101,6 +115,8 @@ export interface AddRepeaterInput {
   publicKey: string;
   password: string;
   name?: string;
+  /** One of the owner's properties. */
+  propertyId?: string | null;
 }
 
 /** Creates the repeater and starts enrolment; the settings read follows when it succeeds. */
@@ -120,6 +136,13 @@ export async function addRepeater(ctx: Ctx, input: AddRepeaterInput) {
     )
     .limit(1);
   if (existing) throw new ConflictError(`This repeater is already added as "${existing.name}".`);
+  if (input.propertyId) {
+    const [prop] = await ctx.db
+      .select({ id: properties.id })
+      .from(properties)
+      .where(and(eq(properties.id, input.propertyId), eq(properties.ownerId, ctx.userId)));
+    if (!prop) throw new NotFoundError("Property not found");
+  }
   const [heard] = await ctx.db
     .select({ name: discoveredNodes.name, lastAdvertAt: discoveredNodes.lastAdvertAt })
     .from(discoveredNodes)
@@ -135,6 +158,7 @@ export async function addRepeater(ctx: Ctx, input: AddRepeaterInput) {
       name: input.name?.trim() || heard?.name || `Repeater ${publicKey.slice(0, 8)}`,
       status: "pending" satisfies RepeaterStatus,
       lastSeenAt: heard?.lastAdvertAt ?? null,
+      propertyId: input.propertyId ?? null,
     })
     .returning();
   const { delivered } = await startEnrol(ctx, rep!, input.password);
@@ -143,7 +167,7 @@ export async function addRepeater(ctx: Ctx, input: AddRepeaterInput) {
 
 /** Sends the admin password again, e.g. after a factory reset made the repeater forget the radio. */
 export async function enrolAgain(ctx: Ctx, repeaterId: string, password: string) {
-  const rep = await ownedRepeater(ctx, repeaterId);
+  const { repeater: rep } = await requireRepeater(ctx, repeaterId, "repeater:enrol");
   if (rep.status === "pending") throw new ConflictError("Enrolment is already running.");
   await readyRadio(ctx, rep.radioId);
   await ctx.db
@@ -155,7 +179,7 @@ export async function enrolAgain(ctx: Ctx, repeaterId: string, password: string)
 
 /** Reads every setting, or only those the last read missed. */
 export async function readConfig(ctx: Ctx, repeaterId: string, opts: { onlyMissing?: boolean } = {}) {
-  const rep = await ownedRepeater(ctx, repeaterId);
+  const { repeater: rep } = await requireRepeater(ctx, repeaterId, "config:read");
   if (!TRUSTED.includes(rep.status as RepeaterStatus))
     throw new ConflictError("Enrol the radio with this repeater before reading its settings.");
   if (rep.status === "reading") throw new ConflictError("A read is already running.");
@@ -180,15 +204,12 @@ export async function readConfig(ctx: Ctx, repeaterId: string, opts: { onlyMissi
     .where(eq(repeaters.id, rep.id));
   let result;
   try {
-    result = await requestCommand(ctx, {
-      radioId: rep.radioId,
+    result = await commandRepeater(ctx, rep, {
       kind: "config.read",
       operations: driver.planConfigRead({
         firmware: rep.firmwareVersion ?? undefined,
         ...(fields ? { fields } : {}),
       }),
-      targetPublicKey: rep.publicKey,
-      repeaterId: rep.id,
       priority: "read",
       timeoutMs: READ_TIMEOUT_MS,
     });
@@ -205,31 +226,25 @@ export async function readConfig(ctx: Ctx, repeaterId: string, opts: { onlyMissi
 
 /** Asks the repeater to advertise itself now. */
 export async function sendAdvert(ctx: Ctx, repeaterId: string) {
-  const rep = await ownedRepeater(ctx, repeaterId);
+  const { repeater: rep } = await requireRepeater(ctx, repeaterId, "repeater:advert");
   if (!TRUSTED.includes(rep.status as RepeaterStatus)) throw new ConflictError("Enrol the radio first.");
-  return requestCommand(ctx, {
-    radioId: rep.radioId,
+  return commandRepeater(ctx, rep, {
     kind: "cli",
     operations: [
       { kind: "login", role: "admin" },
       { kind: "cli", command: "advert", expect: "ok" },
     ],
-    targetPublicKey: rep.publicKey,
-    repeaterId: rep.id,
     priority: "interactive",
     timeoutMs: 90_000,
   });
 }
 
 export async function rebootRepeater(ctx: Ctx, repeaterId: string) {
-  const rep = await ownedRepeater(ctx, repeaterId);
+  const { repeater: rep } = await requireRepeater(ctx, repeaterId, "repeater:reboot");
   if (!TRUSTED.includes(rep.status as RepeaterStatus)) throw new ConflictError("Enrol the radio first.");
-  return requestCommand(ctx, {
-    radioId: rep.radioId,
+  return commandRepeater(ctx, rep, {
     kind: "reboot",
     operations: [{ kind: "reboot" }],
-    targetPublicKey: rep.publicKey,
-    repeaterId: rep.id,
     priority: "interactive",
     timeoutMs: 90_000,
   });
@@ -237,10 +252,21 @@ export async function rebootRepeater(ctx: Ctx, repeaterId: string) {
 
 /** Stops managing a repeater. The repeater itself keeps its settings and access list. */
 export async function removeRepeater(ctx: Ctx, repeaterId: string) {
-  const rep = await ownedRepeater(ctx, repeaterId);
-  await ctx.db.update(repeaters).set({ currentSnapshotId: null }).where(eq(repeaters.id, rep.id));
-  await ctx.db.delete(repeaters).where(eq(repeaters.id, rep.id));
-  await notify(ctx, rep.id);
+  const { repeater: rep } = await requireRepeater(ctx, repeaterId, "repeater:delete");
+  const audience = await repeaterAudience(ctx.db, rep.id);
+  await ctx.db.transaction(async (tx) => {
+    const t = { ...ctx, db: tx as unknown as Database };
+    await tx.update(repeaters).set({ currentSnapshotId: null }).where(eq(repeaters.id, rep.id));
+    await dropGrants(t, { type: "repeater", id: rep.id });
+    await tx.delete(repeaters).where(eq(repeaters.id, rep.id));
+  });
+  await audit(ctx, {
+    action: "repeater.removed",
+    resourceType: "repeater",
+    resourceId: rep.id,
+    details: { name: rep.name, publicKey: rep.publicKey },
+  });
+  await Promise.all(audience.map((u) => publishUserEvent(ctx.redis, u, { kind: "repeater", id: rep.id })));
 }
 
 /** Refreshes the radio's contact list (repeaters it has heard). */
@@ -283,12 +309,9 @@ export async function onRepeaterCommandFinished(db: Database, redis: Ctx["redis"
         trustStatus: { trusted: true, at: now.toISOString(), radioId: rep.radioId },
         lastSeenAt: now,
       });
-      await requestCommand(ctx, {
-        radioId: rep.radioId,
+      await commandRepeater(ctx, rep, {
         kind: "config.read",
         operations: driver.planConfigRead({ firmware }),
-        targetPublicKey: rep.publicKey,
-        repeaterId: rep.id,
         priority: "read",
         timeoutMs: READ_TIMEOUT_MS,
         origin: "system",
@@ -344,7 +367,7 @@ export async function onRepeaterCommandFinished(db: Database, redis: Ctx["redis"
   } else if (cmd.status === "succeeded") {
     await set({ lastSeenAt: now });
   }
-  await publishUserEvent(redis, rep.ownerId, { kind: "repeater", id: rep.id });
+  await notifyAudience(db, redis, rep.id);
 }
 
 /** Fields this read did not address keep the values of the current snapshot. */
@@ -406,52 +429,56 @@ export async function onTrustReport(
             },
       )
       .where(eq(repeaters.id, r.id));
-    await publishUserEvent(redis, r.ownerId, { kind: "repeater", id: r.id });
+    await notifyAudience(db, redis, r.id);
   }
 }
 
 // ---- queries for pages ------------------------------------------------------------------------
 
-export async function listRepeaters(db: Database, userId: string) {
-  return db
+/** Which commands a role may see in a repeater's history (plan §8). */
+function historyFilter(role: Role, userId: string): SQL | undefined | false {
+  if (can(role, "history:read")) return undefined;
+  if (can(role, "history:read:limited"))
+    return or(eq(commands.requestedBy, userId), inArray(commands.kind, ["config.read", "config.apply"]));
+  return false;
+}
+
+/** A repeater page's data, trimmed to what the user's role may see; null when they have no access. */
+export async function repeaterDetail(db: Database, userId: string, repeaterId: string) {
+  const [row] = await db
     .select({
-      id: repeaters.id,
-      name: repeaters.name,
-      publicKey: repeaters.publicKey,
-      status: repeaters.status,
-      firmwareVersion: repeaters.firmwareVersion,
-      lastSeenAt: repeaters.lastSeenAt,
-      radioId: radios.id,
-      radioName: radios.name,
-      edgeId: edges.id,
-      edgeName: edges.name,
+      repeater: repeaters,
+      radio: radios,
+      edge: edges,
+      property: properties,
+      owner: { id: users.id, name: users.name },
     })
     .from(repeaters)
     .innerJoin(radios, eq(radios.id, repeaters.radioId))
     .innerJoin(edges, eq(edges.id, radios.edgeId))
-    .where(eq(repeaters.ownerId, userId))
-    .orderBy(asc(repeaters.name));
-}
-
-export async function repeaterDetail(db: Database, userId: string, repeaterId: string) {
-  const [row] = await db
-    .select({ repeater: repeaters, radio: radios, edge: edges })
-    .from(repeaters)
-    .innerJoin(radios, eq(radios.id, repeaters.radioId))
-    .innerJoin(edges, eq(edges.id, radios.edgeId))
-    .where(and(eq(repeaters.id, repeaterId), eq(repeaters.ownerId, userId)))
+    .innerJoin(users, eq(users.id, repeaters.ownerId))
+    .leftJoin(properties, eq(properties.id, repeaters.propertyId))
+    .where(eq(repeaters.id, repeaterId))
     .limit(1);
-  if (!row) return null;
-  const [snapshot] = row.repeater.currentSnapshotId
-    ? await db.select().from(configSnapshots).where(eq(configSnapshots.id, row.repeater.currentSnapshotId))
-    : [];
-  const history = await db
-    .select()
-    .from(commands)
-    .where(eq(commands.repeaterId, repeaterId))
-    .orderBy(desc(commands.queuedAt))
-    .limit(25);
-  return { ...row, snapshot: snapshot ?? null, history };
+  const role = row ? await repeaterRole(db, userId, row.repeater) : null;
+  if (!row || !role) return null;
+  const [snapshot] =
+    can(role, "config:read") && row.repeater.currentSnapshotId
+      ? await db.select().from(configSnapshots).where(eq(configSnapshots.id, row.repeater.currentSnapshotId))
+      : [];
+  const filter = historyFilter(role, userId);
+  const history =
+    filter === false
+      ? []
+      : await db
+          .select()
+          .from(commands)
+          .where(
+            filter ? and(eq(commands.repeaterId, repeaterId), filter) : eq(commands.repeaterId, repeaterId),
+          )
+          .orderBy(desc(commands.queuedAt))
+          .limit(25);
+  return { ...row, role, snapshot: snapshot ?? null, history };
 }
 
 /** Active radios and the repeaters each has heard, for the Add a repeater dialog. */

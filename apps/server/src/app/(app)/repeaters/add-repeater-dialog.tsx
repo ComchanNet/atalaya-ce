@@ -5,7 +5,7 @@ import { Dialog } from "radix-ui";
 import { useActionState, useState, useTransition } from "react";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { Input, Select } from "@/components/ui/input";
 import { timeAgo } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { addRepeaterAction, refreshContactsAction } from "./actions";
@@ -26,7 +26,13 @@ const choice = (on: boolean) =>
     on ? "border-primary-selected bg-primary-soft" : "border-border bg-card hover:border-primary-selected",
   );
 
-export function AddRepeaterDialog({ radios }: { radios: AddRadio[] }) {
+export function AddRepeaterDialog({
+  radios,
+  properties,
+}: {
+  radios: AddRadio[];
+  properties: { id: string; name: string }[];
+}) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [step, setStep] = useState<1 | 2>(1);
@@ -103,7 +109,7 @@ export function AddRepeaterDialog({ radios }: { radios: AddRadio[] }) {
                   Add a repeater
                 </Dialog.Title>
                 <p id="add-step" className="mt-1 text-sm text-muted-foreground">
-                  {step === 1 ? "Step 1 of 2 · Radio and repeater" : "Step 2 of 2 · Access"}
+                  {step === 1 ? "Step 1 of 2 · Radio and repeater" : "Step 2 of 2 · Property and access"}
                 </p>
               </div>
               <Dialog.Close
@@ -335,8 +341,25 @@ export function AddRepeaterDialog({ radios }: { radios: AddRadio[] }) {
                   </Button>
                 </div>
 
+                <label className="flex flex-col gap-1.5 text-[13px] font-semibold">
+                  3 · Add to Property
+                  <Select name="propertyId" defaultValue={properties[0]?.id ?? ""} className="font-normal">
+                    <option value="">No property</option>
+                    {properties.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </Select>
+                  {properties.length === 0 ? (
+                    <span className="text-xs font-normal text-muted-foreground">
+                      Properties group repeaters for sharing. Create one under Settings → Properties.
+                    </span>
+                  ) : null}
+                </label>
+
                 <fieldset className="flex flex-col gap-2">
-                  <legend className="mb-2 text-[13px] font-semibold">3 · Log in as</legend>
+                  <legend className="mb-2 text-[13px] font-semibold">4 · Log in as</legend>
                   <label className={cn(choice(true), "items-start p-3")}>
                     <input
                       type="radio"

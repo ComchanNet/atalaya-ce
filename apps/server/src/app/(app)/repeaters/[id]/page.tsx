@@ -1,3 +1,4 @@
+import { capabilitiesOf, roleLabel } from "@atalaya/auth-policy";
 import type { ConfigFieldDescriptor, ConfigValue } from "@atalaya/driver-core";
 import type { Metadata } from "next";
 import Link from "next/link";
@@ -9,13 +10,16 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
 import { timeAgo } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import { requireUser } from "@/server/auth/session";
-import { db } from "@/server/db";
+import { SharingPanel } from "@/components/sharing/sharing-panel";
+import { actionCtx } from "@/server/action-context";
+import { requireProperty } from "@/server/dal";
 import { definitions } from "@/server/drivers";
+import { ownProperties } from "@/server/services/properties";
 import { repeaterDetail, type SnapshotConfig } from "@/server/services/repeaters";
 import { readConfigAction, rebootAction, removeRepeaterAction, sendAdvertAction } from "../actions";
 import { RepeaterWorkspace } from "../workspace";
 import { EnrolForm } from "./enrol-form";
+import { PropertySelect } from "./property-select";
 
 export const metadata: Metadata = { title: "Repeater" };
 
@@ -23,6 +27,7 @@ const TABS = [
   ["settings", "Device Settings"],
   ["telemetry", "Telemetry"],
   ["cli", "CLI"],
+  ["sharing", "Sharing"],
 ] as const;
 type Tab = (typeof TABS)[number][0];
 
@@ -86,12 +91,29 @@ export default async function RepeaterPage({
   params: Promise<{ id: string }>;
   searchParams: Promise<{ tab?: string }>;
 }) {
-  const [{ id }, sp, user] = await Promise.all([params, searchParams, requireUser()]);
+  const [{ id }, sp, ctx] = await Promise.all([params, searchParams, actionCtx()]);
   if (!/^[0-9a-f-]{36}$/.test(id)) notFound();
-  const detail = await repeaterDetail(db(), user.id, id);
+  const detail = await repeaterDetail(ctx.db, ctx.userId, id);
   if (!detail) notFound();
-  const { repeater: rep, radio, edge, snapshot, history } = detail;
-  const tab: Tab = TABS.some(([t]) => t === sp.tab) ? (sp.tab as Tab) : "settings";
+  const { repeater: rep, radio, edge, snapshot, history, role, property, owner } = detail;
+  const caps = capabilitiesOf(role);
+  const isOwner = role === "owner";
+  const tabs = TABS.filter(
+    ([t]) =>
+      (t !== "settings" || caps.has("config:read")) &&
+      (t !== "cli" || caps.has("cli:use")) &&
+      (t !== "sharing" || caps.has("grants:manage")),
+  );
+  const tab: Tab = tabs.find(([t]) => t === sp.tab)?.[0] ?? tabs[0]![0];
+  const canSeeProperty = property
+    ? await requireProperty(ctx, property.id, "property:view").then(
+        () => true,
+        () => false,
+      )
+    : false;
+  const historyLabel = caps.has("history:read")
+    ? "Newest first · passwords are never stored"
+    : "Your commands and settings reads, newest first";
 
   const driver = definitions.get(rep.technology);
   const config = snapshot?.config as SnapshotConfig | undefined;
@@ -125,10 +147,32 @@ export default async function RepeaterPage({
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div className="grid min-w-0 gap-1">
           <div className="text-[13px] text-muted-foreground">
-            Equipment / via{" "}
-            <Link href={`/edges/${edge.id}`} className="text-primary-strong hover:underline">
-              {radio.name} · {edge.name}
-            </Link>
+            Equipment
+            {property ? (
+              <>
+                {" / "}
+                {canSeeProperty ? (
+                  <Link href={`/properties/${property.id}`} className="text-primary-strong hover:underline">
+                    {property.name}
+                  </Link>
+                ) : (
+                  property.name
+                )}
+              </>
+            ) : null}
+            {" / "}
+            {isOwner ? (
+              <>
+                via{" "}
+                <Link href={`/edges/${edge.id}`} className="text-primary-strong hover:underline">
+                  {radio.name} · {edge.name}
+                </Link>
+              </>
+            ) : (
+              <>
+                {roleLabel[role]} · shared by {owner.name}
+              </>
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-3">
             <h1 className="font-display text-[34px] font-semibold leading-[1.1] tracking-[-0.02em]">
@@ -141,27 +185,33 @@ export default async function RepeaterPage({
             <span className="break-all font-mono text-xs text-primary-strong">{rep.publicKey}</span>
           </p>
         </div>
-        {trusted ? (
+        {trusted && (caps.has("repeater:advert") || caps.has("config:read")) ? (
           <div className="flex flex-wrap gap-2">
-            <ActionButton action={sendAdvertAction} fields={{ repeaterId: rep.id }} disabled={busy}>
-              Send advert
-            </ActionButton>
-            <ActionButton
-              action={rebootAction}
-              fields={{ repeaterId: rep.id }}
-              disabled={busy}
-              confirm={`Reboot ${rep.name}? It stops repeating for about a minute.`}
-            >
-              Reboot
-            </ActionButton>
-            <ActionButton
-              action={readConfigAction}
-              fields={{ repeaterId: rep.id }}
-              disabled={busy}
-              variant="default"
-            >
-              Re-read settings
-            </ActionButton>
+            {caps.has("repeater:advert") ? (
+              <ActionButton action={sendAdvertAction} fields={{ repeaterId: rep.id }} disabled={busy}>
+                Send advert
+              </ActionButton>
+            ) : null}
+            {caps.has("repeater:reboot") ? (
+              <ActionButton
+                action={rebootAction}
+                fields={{ repeaterId: rep.id }}
+                disabled={busy}
+                confirm={`Reboot ${rep.name}? It stops repeating for about a minute.`}
+              >
+                Reboot
+              </ActionButton>
+            ) : null}
+            {caps.has("config:read") ? (
+              <ActionButton
+                action={readConfigAction}
+                fields={{ repeaterId: rep.id }}
+                disabled={busy}
+                variant="default"
+              >
+                Re-read settings
+              </ActionButton>
+            ) : null}
           </div>
         ) : null}
       </header>
@@ -174,6 +224,11 @@ export default async function RepeaterPage({
       ) : rep.status === "reading" ? (
         <Alert variant="info">
           Reading settings one by one through {radio.name}. Each takes a few seconds over LoRa.
+        </Alert>
+      ) : (rep.status === "untrusted" || rep.status === "unsupported") && !caps.has("repeater:enrol") ? (
+        <Alert variant="destructive">
+          {rep.statusDetail ?? `${rep.name} does not trust ${radio.name}.`} Only {owner.name}, the owner, can
+          log in to it again.
         </Alert>
       ) : rep.status === "untrusted" ? (
         <Card>
@@ -209,32 +264,34 @@ export default async function RepeaterPage({
         <Alert>{rep.statusDetail}</Alert>
       ) : null}
 
-      <section aria-label="Current state">
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-[17px]">Current state</CardTitle>
-            <CardDescription>
-              {snapshot
-                ? `From the settings read ${timeAgo(snapshot.capturedAt)}`
-                : "Appears once the settings have been read."}
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <dl className="grid grid-cols-[repeat(auto-fit,minmax(160px,1fr))] gap-3">
-              {stats.map(([label, value]) => (
-                <div key={label} className="rounded-xl border border-border bg-surface px-3.5 py-3">
-                  <dt className="text-xs text-muted-foreground">{label}</dt>
-                  <dd className="mt-1 font-display text-[17px] font-semibold">{value}</dd>
-                </div>
-              ))}
-            </dl>
-          </CardContent>
-        </Card>
-      </section>
+      {caps.has("config:read") ? (
+        <section aria-label="Current state">
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-[17px]">Current state</CardTitle>
+              <CardDescription>
+                {snapshot
+                  ? `From the settings read ${timeAgo(snapshot.capturedAt)}`
+                  : "Appears once the settings have been read."}
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <dl className="grid grid-cols-[repeat(auto-fit,minmax(160px,1fr))] gap-3">
+                {stats.map(([label, value]) => (
+                  <div key={label} className="rounded-xl border border-border bg-surface px-3.5 py-3">
+                    <dt className="text-xs text-muted-foreground">{label}</dt>
+                    <dd className="mt-1 font-display text-[17px] font-semibold">{value}</dd>
+                  </div>
+                ))}
+              </dl>
+            </CardContent>
+          </Card>
+        </section>
+      ) : null}
 
       <div>
         <nav aria-label="Repeater sections" className="flex gap-1 border-b border-border">
-          {TABS.map(([t, label]) => (
+          {tabs.map(([t, label]) => (
             <Link
               key={t}
               href={`/repeaters/${rep.id}?tab=${t}`}
@@ -325,6 +382,36 @@ export default async function RepeaterPage({
                 ))}
               </div>
             )
+          ) : tab === "sharing" ? (
+            <div className="grid gap-4">
+              {isOwner ? (
+                <Card>
+                  <CardHeader>
+                    <CardTitle className="text-[17px]">Property</CardTitle>
+                    <CardDescription>
+                      Everyone the property is shared with can reach this repeater too, with their property
+                      role.
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent>
+                    <PropertySelect
+                      repeaterId={rep.id}
+                      current={rep.propertyId}
+                      properties={await ownProperties(ctx)}
+                    />
+                  </CardContent>
+                </Card>
+              ) : null}
+              <SharingPanel
+                ctx={ctx}
+                resource={{ type: "repeater", id: rep.id }}
+                description={
+                  property
+                    ? `People listed here reach only ${rep.name}. People with access to ${property.name} reach it too.`
+                    : `People listed here reach only ${rep.name}.`
+                }
+              />
+            </div>
           ) : tab === "telemetry" ? (
             <p className="text-[13px] text-muted-foreground">
               Battery, noise floor, airtime and packet counts, collected on a schedule, arrive in a later
@@ -338,64 +425,68 @@ export default async function RepeaterPage({
         </div>
       </div>
 
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-[17px]">Command history</CardTitle>
-          <CardDescription>Newest first · passwords are never stored</CardDescription>
-        </CardHeader>
-        <CardContent className="px-2">
-          {history.length === 0 ? (
-            <p className="px-3 pb-2 text-[13px] text-muted-foreground">No commands yet.</p>
-          ) : (
-            <Table className="min-w-[640px]">
-              <THead>
-                <TR>
-                  <TH>Time</TH>
-                  <TH>Command</TH>
-                  <TH>Status</TH>
-                  <TH>Reply</TH>
-                </TR>
-              </THead>
-              <TBody>
-                {history.map((c) => (
-                  <TR key={c.id}>
-                    <TD className="whitespace-nowrap font-mono text-xs text-muted-foreground">
-                      {timeFmt.format(c.queuedAt)}
-                    </TD>
-                    <TD className="whitespace-nowrap">
-                      {commandLabel(c)}
-                      {c.origin === "system" ? (
-                        <span className="text-muted-foreground"> · automatic</span>
-                      ) : null}
-                    </TD>
-                    <TD>
-                      <CommandStatusBadge status={c.status} />
-                    </TD>
-                    <TD className="max-w-80 truncate text-foreground-2" title={commandSummary(c)}>
-                      {commandSummary(c) || "—"}
-                    </TD>
+      {caps.has("history:read:limited") ? (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-[17px]">Command history</CardTitle>
+            <CardDescription>{historyLabel}</CardDescription>
+          </CardHeader>
+          <CardContent className="px-2">
+            {history.length === 0 ? (
+              <p className="px-3 pb-2 text-[13px] text-muted-foreground">No commands yet.</p>
+            ) : (
+              <Table className="min-w-[640px]">
+                <THead>
+                  <TR>
+                    <TH>Time</TH>
+                    <TH>Command</TH>
+                    <TH>Status</TH>
+                    <TH>Reply</TH>
                   </TR>
-                ))}
-              </TBody>
-            </Table>
-          )}
-        </CardContent>
-      </Card>
+                </THead>
+                <TBody>
+                  {history.map((c) => (
+                    <TR key={c.id}>
+                      <TD className="whitespace-nowrap font-mono text-xs text-muted-foreground">
+                        {timeFmt.format(c.queuedAt)}
+                      </TD>
+                      <TD className="whitespace-nowrap">
+                        {commandLabel(c)}
+                        {c.origin === "system" ? (
+                          <span className="text-muted-foreground"> · automatic</span>
+                        ) : null}
+                      </TD>
+                      <TD>
+                        <CommandStatusBadge status={c.status} />
+                      </TD>
+                      <TD className="max-w-80 truncate text-foreground-2" title={commandSummary(c)}>
+                        {commandSummary(c) || "—"}
+                      </TD>
+                    </TR>
+                  ))}
+                </TBody>
+              </Table>
+            )}
+          </CardContent>
+        </Card>
+      ) : null}
 
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-[20px] border border-border px-5 py-4">
-        <p className="text-[13px] text-muted-foreground">
-          Removing stops managing {rep.name} here. The repeater keeps its settings and still trusts{" "}
-          {radio.name}.
-        </p>
-        <ActionButton
-          action={removeRepeaterAction}
-          fields={{ repeaterId: rep.id }}
-          variant="destructive-outline"
-          confirm={`Stop managing ${rep.name}? Its saved settings here are deleted.`}
-        >
-          Remove repeater
-        </ActionButton>
-      </div>
+      {caps.has("repeater:delete") ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[20px] border border-border px-5 py-4">
+          <p className="text-[13px] text-muted-foreground">
+            Removing stops managing {rep.name} here. The repeater keeps its settings and still trusts{" "}
+            {radio.name}.
+          </p>
+          <ActionButton
+            action={removeRepeaterAction}
+            fields={{ repeaterId: rep.id }}
+            variant="destructive-outline"
+            confirm={`Stop managing ${rep.name}? Its saved settings here are deleted.`}
+          >
+            Remove repeater
+          </ActionButton>
+        </div>
+      ) : null}
     </RepeaterWorkspace>
   );
 }

@@ -13,6 +13,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@atalaya/auth-policy": "workspace:*",
     "@atalaya/db": "workspace:*",
     "@atalaya/driver-core": "workspace:*",
     "@atalaya/driver-meshcore": "workspace:*",
@@ -20,6 +21,7 @@
     "@atalaya/protocol": "workspace:*",
     "@atech/postal": "^1.0.0",
     "better-auth": "^1.7.30",
+    "bullmq": "^6.7.15",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "drizzle-orm": "^0.45.4",

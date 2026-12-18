@@ -33,7 +33,11 @@ export type ControlMessage = {
   keep?: string;
 };
 
-export type UserEvent = { kind: "edge" | "radio" | "command" | "repeater"; id: string; edgeId?: string };
+export type UserEvent = {
+  kind: "edge" | "radio" | "command" | "repeater" | "property";
+  id: string;
+  edgeId?: string;
+};
 
 export function ownerInstance(ownerValue: string | null): string | null {
   return ownerValue ? (ownerValue.split(":")[0] ?? null) : null;

@@ -1,28 +1,18 @@
 // Edge, radio and command operations for the web code. Only the edge's owner may call these; each
-// function takes the acting user and checks ownership itself. Sockets live in the gateway: these
+// function takes the acting user and checks ownership itself (except `issueCommand`, whose caller
+// has authorized the actor through the data access layer). Sockets live in the gateway: these
 // functions write rows, then hand work to the replica holding the edge via Redis.
 import { commands, edges, radios, repeaters, type Database } from "@atalaya/db";
 import type { CommandPriority, Operation, TechnologyId, TransportConfig } from "@atalaya/protocol";
 import { and, count, eq, sql } from "drizzle-orm";
 import type { Redis } from "ioredis";
+import { ConflictError, NotFoundError } from "../dal/errors";
 import { definitions } from "../drivers";
 import { kickEdge, publishUserEvent, sendToEdgeOwner } from "../gateway/bus";
 import { generateEdgeKey } from "../gateway/keys";
 import { seal, type SealKey } from "../secrets";
 
-export class NotFoundError extends Error {
-  constructor(what = "Not found") {
-    super(what);
-    this.name = "NotFoundError";
-  }
-}
-
-export class ConflictError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "ConflictError";
-  }
-}
+export { ConflictError, ForbiddenError, NotFoundError } from "../dal/errors";
 
 export interface Ctx {
   db: Database;
@@ -30,6 +20,10 @@ export interface Ctx {
   userId: string;
   /** Seals repeater passwords on their way to the edge. Needed only to enrol repeaters. */
   sealKey?: SealKey;
+  /** Where the request came from, for audit entries services write themselves. */
+  request?: { ip: string | null; userAgent: string | null };
+  /** The public URL, for links in emails. */
+  publicUrl?: string;
 }
 
 async function ownedEdge({ db, userId }: Ctx, edgeId: string) {
@@ -233,7 +227,18 @@ export interface CommandInput {
  * commands that carry a password, which fail instead.
  */
 export async function requestCommand(ctx: Ctx, input: CommandInput) {
-  const radio = await ownedRadio(ctx, input.radioId);
+  return issueCommand(ctx, await ownedRadio(ctx, input.radioId), input);
+}
+
+/**
+ * Like `requestCommand`, for a radio the caller has already authorized access through: the data
+ * access layer checks the actor's role on the repeater, and the command runs on its owner's radio.
+ */
+export async function issueCommand(
+  ctx: Ctx,
+  radio: typeof radios.$inferSelect,
+  input: Omit<CommandInput, "radioId">,
+) {
   if (radio.status !== "active") throw new ConflictError("The radio is not active.");
   const driver = definitions.get(radio.technology);
   // Stored redacted. When redaction hid something (e.g. `password …`), the edge gets the real

@@ -10,6 +10,8 @@ import { auth } from "./src/server/auth/auth";
 import { bootstrapAdmin } from "./src/server/auth/bootstrap";
 import { db } from "./src/server/db";
 import { createGateway, type Gateway } from "./src/server/gateway/gateway";
+import { startMailWorker } from "./src/server/jobs/mail";
+import { deliver } from "./src/server/mail";
 import { sealKeyFrom } from "./src/server/secrets";
 import { checkHealth } from "./src/server/health";
 import { logger } from "./src/server/logger";
@@ -66,8 +68,14 @@ async function main() {
     handle = app.getRequestHandler();
     upgradeNext = app.getUpgradeHandler();
   }
+  let mailWorker: ReturnType<typeof startMailWorker> | undefined;
   if (e.ATALAYA_ROLE !== "web") {
-    log.info("worker role enabled (no queues are defined until milestone 3)");
+    mailWorker = startMailWorker({
+      connection: redis().duplicate({ maxRetriesPerRequest: null }),
+      logger: log,
+      deliver,
+    });
+    log.info("worker role enabled: mail queue");
   }
 
   const server = createServer((req, res) => {
@@ -109,6 +117,7 @@ async function main() {
     void (async () => {
       // Close edge sockets first (code 1012) so edges move to another replica.
       await gateway?.close().catch(() => undefined);
+      await mailWorker?.close().catch(() => undefined);
       await Promise.allSettled([db().$client.end(), redis().quit()]);
       process.exit(0);
     })();

@@ -5,6 +5,7 @@ const nextConfig: NextConfig = {
   typescript: { tsconfigPath: "tsconfig.build.json" },
   // Workspace packages ship TypeScript sources.
   transpilePackages: [
+    "@atalaya/auth-policy",
     "@atalaya/db",
     "@atalaya/driver-core",
     "@atalaya/driver-meshcore",

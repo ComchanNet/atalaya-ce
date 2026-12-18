@@ -48,3 +48,35 @@ export function passwordResetEmail(input: { to: string; name: string; url: strin
     html: layout("Reset your password", lines, { label: "Reset password", url: input.url }),
   };
 }
+
+export function shareNoticeEmail(input: {
+  to: string;
+  name: string;
+  sharedBy: string;
+  resourceKind: "property" | "repeater";
+  resourceName: string;
+  role: "admin" | "editor" | "viewer";
+  url: string;
+}): OutgoingEmail {
+  const what =
+    input.resourceKind === "property"
+      ? `the property ${input.resourceName}`
+      : `the repeater ${input.resourceName}`;
+  const can = {
+    admin: "You can change every setting, reboot, use the CLI and share it with others.",
+    editor: "You can view telemetry and change settings that cannot strand a repeater.",
+    viewer: "You can view its telemetry and status.",
+  }[input.role];
+  const role = { admin: "an Admin", editor: "an Editor", viewer: "a Viewer" }[input.role];
+  const lines = [`Hi ${input.name},`, `${input.sharedBy} added you to ${what} as ${role}.`, can];
+  return {
+    to: input.to,
+    subject: `${input.sharedBy} shared ${input.resourceName} with you`,
+    tag: "share_notice",
+    text: `${lines.join("\n\n")}\n\n${input.url}\n`,
+    html: layout(`${input.resourceName} was shared with you`, lines, {
+      label: "Open in Atalaya",
+      url: input.url,
+    }),
+  };
+}

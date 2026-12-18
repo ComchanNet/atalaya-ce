@@ -26,7 +26,7 @@ type Section = "equipment" | "sharing" | "settings";
 
 function sectionOf(pathname: string): Section {
   if (pathname.startsWith("/sharing")) return "sharing";
-  if (["/settings", "/edges", "/admin"].some((p) => pathname.startsWith(p))) return "settings";
+  if (["/settings", "/edges", "/admin", "/properties"].some((p) => pathname.startsWith(p))) return "settings";
   return "equipment";
 }
 

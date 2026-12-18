@@ -1,11 +1,12 @@
-import { edges, radios, repeaters } from "@atalaya/db";
-import { and, asc, count, eq } from "drizzle-orm";
+import { edges, radios } from "@atalaya/db";
+import { and, count, eq } from "drizzle-orm";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { EmptyState } from "@/components/page-header";
 import { Button } from "@/components/ui/button";
 import { requireUser } from "@/server/auth/session";
+import { accessibleRepeaters } from "@/server/dal";
 import { db } from "@/server/db";
 import { RepeaterWorkspace } from "./repeaters/workspace";
 
@@ -13,12 +14,8 @@ export const metadata: Metadata = { title: "Equipment" };
 
 export default async function EquipmentPage() {
   const user = await requireUser();
-  const [first] = await db()
-    .select({ id: repeaters.id })
-    .from(repeaters)
-    .where(eq(repeaters.ownerId, user.id))
-    .orderBy(asc(repeaters.name))
-    .limit(1);
+  // Owned or shared with the user, in name order.
+  const [first] = await accessibleRepeaters(db(), user.id);
   if (first) redirect(`/repeaters/${first.id}`);
 
   const [[e], [r]] = await Promise.all([

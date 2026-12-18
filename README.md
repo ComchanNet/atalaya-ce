@@ -51,6 +51,23 @@ for the password again.
 To try two server replicas, add `--profile replicas` (the second one listens on port 3001) and set
 `ATALAYA_EDGE_SERVER=server-2` to connect the edge through it.
 
+### Properties and sharing
+
+Under **Settings → Properties**, group repeaters into properties (a site, a customer). Share a whole
+property from its page, or a single repeater from its **Sharing** tab, with an existing account by
+username or email; a site admin creates accounts. Roles:
+
+| Role   | Can                                                                                |
+| ------ | ---------------------------------------------------------------------------------- |
+| Viewer | See status and telemetry                                                           |
+| Editor | Also see and re-read settings, change safe settings, send an advert                |
+| Admin  | Also change radio parameters, reboot, use the CLI, see all history, manage sharing |
+| Owner  | Everything, including enrolling, moving, removing and deleting; never a grant      |
+
+A repeater's role is the higher of its own grant and its property's. **Access Sharing** lists what
+you have shared and what is shared with you. New grantees get an email notice, sent by the worker
+through a BullMQ queue with retries.
+
 The edge's `/data` volume holds only its outbox and the list of confirmed radios. Repeater admin
 passwords are never stored on the edge or the server: the server relays one sealed for its command
 (AES-256-GCM, keyed from `BETTER_AUTH_SECRET`), and the edge keeps it in memory for at most two
@@ -79,6 +96,7 @@ pnpm dev                            # http://localhost:3000
 apps/server      Next.js app, custom server (server.ts), edge gateway, auth, user manager
 apps/edge        Edge client: server link, radio manager, outbox
 packages/protocol  Edge ↔ server WebSocket messages (zod schemas, codec)
+packages/auth-policy      Roles and capabilities (pure, matrix-tested); used by the server's DAL
 packages/driver-core      Technology driver interfaces: definitions (server) and runtimes (edge)
 packages/driver-meshcore  MeshCore: CLI table per firmware version, planning and parsing (server);
                           USB, TCP and simulated radio runtimes (edge, from ./edge)

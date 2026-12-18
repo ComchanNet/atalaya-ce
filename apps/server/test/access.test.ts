@@ -1,0 +1,331 @@
+// Milestone 3 exit criteria, against real Postgres and Redis: viewer, editor and admin checks
+// through the services and the data access layer, sharing by property and by repeater, the owner
+// never removable, every grant change audited, and share notices sent through the mail queue.
+import { randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
+import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
+import {
+  auditEvents,
+  commands,
+  createDatabase,
+  grants,
+  radios,
+  repeaters,
+  users,
+  type Database,
+} from "@atalaya/db";
+import { runMigrations } from "@atalaya/db/migrate";
+import { and, eq } from "drizzle-orm";
+import { Redis } from "ioredis";
+import pino from "pino";
+import { GenericContainer, type StartedTestContainer } from "testcontainers";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { accessibleRepeaters, ForbiddenError, NotFoundError, ConflictError } from "@/server/dal";
+import { pendingMail, startMailWorker } from "@/server/jobs/mail";
+import * as edgesSvc from "@/server/services/edges";
+import * as props from "@/server/services/properties";
+import * as reps from "@/server/services/repeaters";
+import * as sharing from "@/server/services/sharing";
+
+let pg: StartedPostgreSqlContainer;
+let redisC: StartedTestContainer;
+let db: Database;
+let redis: Redis;
+
+const people = ["owner", "admin", "editor", "viewer", "propAdmin", "stranger", "banned"] as const;
+type Person = (typeof people)[number];
+const ids = {} as Record<Person, string>;
+const as = (p: Person): edgesSvc.Ctx => ({ db, redis, userId: ids[p], publicUrl: "https://atalaya.test" });
+
+let repA: string; // in the property, shared directly with admin, editor and viewer
+let repB: string; // outside any property, shared with nobody
+let propertyId: string;
+
+async function addRepeater(radioId: string, name: string) {
+  const [r] = await db
+    .insert(repeaters)
+    .values({
+      ownerId: ids.owner,
+      radioId,
+      technology: "meshcore",
+      publicKey: randomUUID().replace(/-/g, "").padEnd(64, "a"),
+      name,
+      status: "ready",
+    })
+    .returning();
+  return r!.id;
+}
+
+const auditFor = async (resourceId: string) =>
+  (await db.select().from(auditEvents).where(eq(auditEvents.resourceId, resourceId))).map((e) => e.action);
+
+beforeAll(async () => {
+  [pg, redisC] = await Promise.all([
+    new PostgreSqlContainer("timescale/timescaledb:latest-pg17").start(),
+    new GenericContainer("redis:7-alpine").withExposedPorts(6379).start(),
+  ]);
+  await runMigrations(
+    pg.getConnectionUri(),
+    fileURLToPath(new URL("../../../packages/db/drizzle", import.meta.url)),
+  );
+  db = createDatabase({ url: pg.getConnectionUri(), max: 5 });
+  redis = new Redis(`redis://${redisC.getHost()}:${redisC.getMappedPort(6379)}`);
+  for (const p of people) {
+    ids[p] = randomUUID();
+    await db.insert(users).values({
+      id: ids[p],
+      name: p[0]!.toUpperCase() + p.slice(1),
+      email: `${p.toLowerCase()}@example.com`,
+      username: p.toLowerCase(),
+      banned: p === "banned",
+    });
+  }
+  const { edge } = await edgesSvc.createEdge(as("owner"), "Site edge");
+  const [radio] = await db
+    .insert(radios)
+    .values({
+      edgeId: edge.id,
+      ownerId: ids.owner,
+      name: "Base radio",
+      technology: "meshcore",
+      transport: "simulated",
+      transportConfig: { kind: "simulated", seed: "t" },
+      status: "active",
+    })
+    .returning();
+  repA = await addRepeater(radio!.id, "Hilltop");
+  repB = await addRepeater(radio!.id, "Ridge");
+  propertyId = (await props.createProperty(as("owner"), { name: "Cedar Ridge" })).id;
+  await props.setRepeaterProperty(as("owner"), repA, propertyId);
+
+  const A = { type: "repeater" as const, id: repA };
+  await sharing.share(as("owner"), A, "ADMIN@example.com", "admin"); // email, any case
+  await sharing.share(as("owner"), A, "@editor", "editor"); // username with @
+  await sharing.share(as("owner"), A, "viewer", "viewer");
+  await sharing.share(as("owner"), { type: "property", id: propertyId }, "propadmin", "admin");
+});
+
+afterAll(async () => {
+  await db?.$client.end();
+  redis?.disconnect();
+  await Promise.all([pg?.stop(), redisC?.stop()]);
+});
+
+describe("roles on a shared repeater", () => {
+  it("lists what each person can reach, with their role", async () => {
+    const reach = async (p: Person) =>
+      (await accessibleRepeaters(db, ids[p])).map((r) => `${r.name}:${r.role}`).sort();
+    expect(await reach("owner")).toEqual(["Hilltop:owner", "Ridge:owner"]);
+    expect(await reach("admin")).toEqual(["Hilltop:admin"]);
+    expect(await reach("editor")).toEqual(["Hilltop:editor"]);
+    expect(await reach("viewer")).toEqual(["Hilltop:viewer"]);
+    expect(await reach("propAdmin")).toEqual(["Hilltop:admin"]); // through the property
+    expect(await reach("stranger")).toEqual([]);
+  });
+
+  it("a viewer sees status only and can change nothing", async () => {
+    const v = as("viewer");
+    const detail = await reps.repeaterDetail(db, ids.viewer, repA);
+    expect(detail?.role).toBe("viewer");
+    expect(detail?.snapshot).toBeNull();
+    expect(detail?.history).toEqual([]);
+    await expect(reps.readConfig(v, repA)).rejects.toThrow(ForbiddenError);
+    await expect(reps.sendAdvert(v, repA)).rejects.toThrow(ForbiddenError);
+    await expect(reps.rebootRepeater(v, repA)).rejects.toThrow(ForbiddenError);
+    await expect(sharing.listGrants(v, { type: "repeater", id: repA })).rejects.toThrow(ForbiddenError);
+    await expect(sharing.share(v, { type: "repeater", id: repA }, "stranger", "viewer")).rejects.toThrow(
+      ForbiddenError,
+    );
+  });
+
+  it("an editor reads settings and adverts, but cannot reboot, share, enrol or remove", async () => {
+    const e = as("editor");
+    const read = await reps.readConfig(e, repA);
+    expect(read.command.requestedBy).toBe(ids.editor);
+    await db.update(repeaters).set({ status: "ready" }).where(eq(repeaters.id, repA));
+    await reps.sendAdvert(e, repA);
+    await expect(reps.rebootRepeater(e, repA)).rejects.toThrow(ForbiddenError);
+    await expect(reps.enrolAgain(e, repA, "pw")).rejects.toThrow(ForbiddenError);
+    await expect(reps.removeRepeater(e, repA)).rejects.toThrow(ForbiddenError);
+    await expect(sharing.share(e, { type: "repeater", id: repA }, "stranger", "viewer")).rejects.toThrow(
+      ForbiddenError,
+    );
+    await expect(props.setRepeaterProperty(e, repA, null)).rejects.toThrow(ForbiddenError);
+  });
+
+  it("an admin reboots and manages sharing on the repeater, but cannot remove or move it", async () => {
+    const a = as("admin");
+    await reps.rebootRepeater(a, repA);
+    const { grant } = await sharing.share(a, { type: "repeater", id: repA }, "stranger", "viewer");
+    expect((await accessibleRepeaters(db, ids.stranger)).map((r) => r.role)).toEqual(["viewer"]);
+    await sharing.changeGrant(a, grant.id, "editor");
+    await sharing.removeGrant(a, grant.id);
+    expect(await accessibleRepeaters(db, ids.stranger)).toEqual([]);
+
+    await expect(reps.removeRepeater(a, repA)).rejects.toThrow(ForbiddenError);
+    await expect(reps.enrolAgain(a, repA, "pw")).rejects.toThrow(ForbiddenError);
+    await expect(props.setRepeaterProperty(a, repA, null)).rejects.toThrow(ForbiddenError);
+    // An Admin on one repeater has no reach into its property.
+    await expect(sharing.listGrants(a, { type: "property", id: propertyId })).rejects.toThrow(NotFoundError);
+  });
+
+  it("history: admins see every command, editors their own and settings reads, viewers none", async () => {
+    const kinds = async (p: Person) =>
+      (await reps.repeaterDetail(db, ids[p], repA))!.history
+        .map((c) => `${c.kind}:${c.requestedBy === ids[p]}`)
+        .sort();
+    expect(await kinds("admin")).toEqual(["cli:false", "config.read:false", "reboot:true"]);
+    expect(await kinds("editor")).toEqual(["cli:true", "config.read:true"]);
+    expect(await kinds("viewer")).toEqual([]);
+  });
+
+  it("a stranger learns nothing: every action reads as not found", async () => {
+    const s = as("stranger");
+    expect(await reps.repeaterDetail(db, ids.stranger, repA)).toBeNull();
+    for (const call of [
+      () => reps.readConfig(s, repA),
+      () => reps.sendAdvert(s, repA),
+      () => reps.rebootRepeater(s, repA),
+      () => reps.removeRepeater(s, repB),
+      () => sharing.listGrants(s, { type: "repeater", id: repB }),
+      () => props.propertyDetail(s, propertyId),
+    ])
+      await expect(call()).rejects.toThrow(NotFoundError);
+  });
+});
+
+describe("property sharing", () => {
+  it("a property Admin manages the property and the repeaters in it, but cannot delete it", async () => {
+    const p = as("propAdmin");
+    expect((await props.propertyDetail(p, propertyId)).repeaters.map((r) => r.name)).toEqual(["Hilltop"]);
+    await props.updateProperty(p, propertyId, { name: "Cedar Ridge", location: "North valley" });
+    const list = await sharing.listGrants(p, { type: "repeater", id: repA });
+    expect(list.grants.map((g) => g.role).sort()).toEqual(["admin", "editor", "viewer"]);
+    await reps.rebootRepeater(p, repA);
+    await expect(props.deleteProperty(p, propertyId)).rejects.toThrow(ForbiddenError);
+    // Ridge is outside the property, so out of reach.
+    await expect(reps.rebootRepeater(p, repB)).rejects.toThrow(NotFoundError);
+  });
+
+  it("the higher of the property and repeater grants applies", async () => {
+    const { grant } = await sharing.share(
+      as("owner"),
+      { type: "property", id: propertyId },
+      "viewer",
+      "editor",
+    );
+    expect((await reps.repeaterDetail(db, ids.viewer, repA))?.role).toBe("editor");
+    await sharing.removeGrant(as("owner"), grant.id);
+    expect((await reps.repeaterDetail(db, ids.viewer, repA))?.role).toBe("viewer");
+  });
+
+  it("a repeater can only join a property of the same owner", async () => {
+    const other = await props.createProperty(as("propAdmin"), { name: "Pat's own" });
+    await expect(props.setRepeaterProperty(as("owner"), repB, other.id)).rejects.toThrow(ConflictError);
+  });
+});
+
+describe("the owner", () => {
+  it("cannot be granted, downgraded or removed by anyone, and nobody grants themselves", async () => {
+    for (const p of ["admin", "propAdmin"] as const)
+      await expect(sharing.share(as(p), { type: "repeater", id: repA }, "owner", "viewer")).rejects.toThrow(
+        /ownership is not a grant/,
+      );
+    await expect(
+      sharing.share(as("owner"), { type: "repeater", id: repA }, "owner", "admin"),
+    ).rejects.toThrow(/ownership is not a grant/);
+    await expect(
+      sharing.share(as("admin"), { type: "repeater", id: repA }, "admin", "viewer"),
+    ).rejects.toThrow(/your own access/);
+    // There is no grant row for the owner to change or remove.
+    const ownerGrants = await db.select().from(grants).where(eq(grants.userId, ids.owner));
+    expect(ownerGrants).toEqual([]);
+    expect((await reps.repeaterDetail(db, ids.owner, repA))?.role).toBe("owner");
+  });
+
+  it("only existing, active accounts can be added", async () => {
+    const A = { type: "repeater" as const, id: repA };
+    await expect(sharing.share(as("owner"), A, "nobody@example.com", "viewer")).rejects.toThrow(
+      /ask one to add/,
+    );
+    await expect(sharing.share(as("owner"), A, "banned", "viewer")).rejects.toThrow(NotFoundError);
+    await expect(sharing.share(as("owner"), A, "admin", "admin")).rejects.toThrow(/already Admin/);
+  });
+
+  it("anyone can leave; leaving ends access", async () => {
+    const [g] = await db
+      .select()
+      .from(grants)
+      .where(and(eq(grants.userId, ids.viewer), eq(grants.resourceId, repA)));
+    await sharing.removeGrant(as("viewer"), g!.id);
+    expect(await reps.repeaterDetail(db, ids.viewer, repA)).toBeNull();
+  });
+});
+
+describe("audit and notices", () => {
+  it("records every grant change", async () => {
+    const actions = await auditFor(repA);
+    expect(actions.filter((a) => a === "grant.created").length).toBeGreaterThanOrEqual(4);
+    expect(actions).toContain("grant.changed");
+    expect(actions).toContain("grant.removed");
+    expect(actions).toContain("repeater.property_changed");
+    expect(await auditFor(propertyId)).toEqual(
+      expect.arrayContaining(["property.created", "grant.created", "grant.removed", "property.updated"]),
+    );
+  });
+
+  it("queues a notice for each new grant and the worker sends it", async () => {
+    const queued = await pendingMail(redis);
+    const admin = queued.find((j) => j.input.to === "admin@example.com");
+    expect(admin?.input).toMatchObject({
+      role: "admin",
+      resourceKind: "repeater",
+      resourceName: "Hilltop",
+      sharedBy: "Owner",
+      url: `https://atalaya.test/repeaters/${repA}`,
+    });
+    expect(
+      queued.some((j) => j.input.to === "propadmin@example.com" && j.input.resourceKind === "property"),
+    ).toBe(true);
+
+    const sent: string[] = [];
+    const connection = redis.duplicate({ maxRetriesPerRequest: null });
+    const worker = startMailWorker({
+      connection,
+      logger: pino({ level: "silent" }),
+      deliver: async (_kind, email) => void sent.push(`${email.to}: ${email.subject}`),
+    });
+    try {
+      const deadline = Date.now() + 15_000;
+      while (sent.length < queued.length && Date.now() < deadline)
+        await new Promise((r) => setTimeout(r, 100));
+    } finally {
+      await worker.close();
+      connection.disconnect();
+    }
+    expect(sent).toContain("admin@example.com: Owner shared Hilltop with you");
+    expect(sent).toHaveLength(queued.length);
+  });
+});
+
+describe("deleting", () => {
+  it("deleting a property drops its grants and keeps its repeaters", async () => {
+    await props.deleteProperty(as("owner"), propertyId);
+    expect(await accessibleRepeaters(db, ids.propAdmin)).toEqual([]);
+    expect(await db.select().from(grants).where(eq(grants.resourceId, propertyId))).toEqual([]);
+    const [a] = await db.select().from(repeaters).where(eq(repeaters.id, repA));
+    expect(a?.propertyId).toBeNull();
+  });
+
+  it("removing a repeater drops its grants and keeps the command log", async () => {
+    await reps.removeRepeater(as("owner"), repA);
+    expect(await db.select().from(grants).where(eq(grants.resourceId, repA))).toEqual([]);
+    expect(await accessibleRepeaters(db, ids.admin)).toEqual([]);
+    const log = await db
+      .select()
+      .from(commands)
+      .where(eq(commands.edgeId, (await db.select().from(radios))[0]!.edgeId));
+    expect(log.length).toBeGreaterThan(0);
+    expect(await auditFor(repA)).toContain("repeater.removed");
+  });
+});

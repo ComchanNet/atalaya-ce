@@ -1,8 +1,11 @@
 import type * as React from "react";
 import { Eyebrow } from "@/components/ui/badge";
 import { requireUser } from "@/server/auth/session";
+import { accessibleRepeaters } from "@/server/dal";
 import { db } from "@/server/db";
-import { addOptions, listRepeaters } from "@/server/services/repeaters";
+import { redis } from "@/server/redis";
+import { ownProperties } from "@/server/services/properties";
+import { addOptions } from "@/server/services/repeaters";
 import { AddRepeaterDialog } from "./add-repeater-dialog";
 import { RepeaterList } from "./repeater-list";
 
@@ -18,7 +21,11 @@ export async function RepeaterWorkspace({
   children: React.ReactNode;
 }) {
   const user = await requireUser();
-  const [list, options] = await Promise.all([listRepeaters(db(), user.id), addOptions(db(), user.id)]);
+  const [list, options, props] = await Promise.all([
+    accessibleRepeaters(db(), user.id),
+    addOptions(db(), user.id),
+    ownProperties({ db: db(), redis: redis(), userId: user.id }),
+  ]);
   const pending = list.filter((r) => r.status === "pending").length;
   const summary =
     list.length === 0
@@ -44,10 +51,14 @@ export async function RepeaterWorkspace({
         </div>
         <RepeaterList
           selectedId={selectedId}
-          items={list.map((r) => ({ ...r, lastSeenAt: r.lastSeenAt?.toISOString() ?? null }))}
+          items={list.map((r) => ({
+            ...r,
+            shared: r.ownerId !== user.id,
+            lastSeenAt: r.lastSeenAt?.toISOString() ?? null,
+          }))}
         />
         <div className="mt-auto flex justify-end px-1 pt-1">
-          <AddRepeaterDialog radios={radios} />
+          <AddRepeaterDialog radios={radios} properties={props} />
         </div>
       </section>
       <div className="flex min-w-0 flex-[999_1_560px] flex-col gap-5 px-8 pb-12 pt-6 max-sm:px-4">

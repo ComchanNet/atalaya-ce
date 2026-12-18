@@ -316,6 +316,7 @@ Rules:
 - Every grant change writes an `audit_events` row.
 - Sharing: a grant names an existing account, found by username or email. There is no sign-up, so an address without an account is refused with a note to ask a site admin. The grantee gets a notice by email through Postal (BullMQ job with retries, recorded in `email_deliveries`).
 - Only the edge's owner can add, test, confirm, change or remove that edge's radios, and enrol repeaters.
+- Implementation notes (milestone 3): capabilities live in `packages/auth-policy` (`CAPABILITIES`, `can`, `effectiveRole`, `checkGrantChange`) and `src/server/dal` is the only caller. Sending an advert counts with re-reading settings (Editor and up). Editors' history shows their own commands plus settings reads and applies. A user with no role on a resource gets "not found", so its existence is not revealed; a role without the capability gets "forbidden". Grants have no foreign key to their resource, so deleting a property or repeater deletes its grants in the same transaction. Repeater commands always run on the owner's radio, whoever asks.
 
 ### 8.1 Sign-in and site administration
 - **Embedded sign-in, no sign-up:** `/sign-in` is an app page with a username-or-email and password form. There is no sign-up page or endpoint; Better Auth runs with sign-up disabled.

@@ -2,26 +2,14 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
-import { env } from "@/env";
 import { auditUserAction } from "@/server/audit";
-import { requireUser } from "@/server/auth/session";
-import { db } from "@/server/db";
+import { actionCtx, actionFailure } from "@/server/action-context";
 import type { ActionState } from "@/server/errors";
-import { redis } from "@/server/redis";
-import { sealKeyFrom } from "@/server/secrets";
-import { ConflictError, NotFoundError, type Ctx } from "@/server/services/edges";
+import type { Ctx } from "@/server/services/edges";
 import * as svc from "@/server/services/repeaters";
 
-async function ctx(): Promise<Ctx> {
-  const user = await requireUser();
-  return { db: db(), redis: redis(), userId: user.id, sealKey: sealKeyFrom(env().BETTER_AUTH_SECRET) };
-}
-
-function failure(error: unknown): { ok: false; message: string } {
-  if (error instanceof NotFoundError || error instanceof ConflictError)
-    return { ok: false, message: error.message };
-  throw error;
-}
+const ctx = actionCtx;
+const failure = actionFailure;
 
 const id = z.uuid();
 // MeshCore passwords are at most 15 characters; other technologies may allow more.
@@ -39,12 +27,14 @@ export async function addRepeaterAction(_prev: AddState, formData: FormData): Pr
         .trim()
         .regex(/^[0-9a-fA-F]{64}$/, "Paste the full 64-character public key."),
       name: z.string().trim().max(64).optional(),
+      propertyId: id.optional(),
       password,
     })
     .safeParse({
       radioId: formData.get("radioId"),
       publicKey: formData.get("publicKey"),
       name: formData.get("name") || undefined,
+      propertyId: formData.get("propertyId") || undefined,
       password: formData.get("password"),
     });
   if (!parsed.success) {
@@ -57,7 +47,12 @@ export async function addRepeaterAction(_prev: AddState, formData: FormData): Pr
       action: "repeater.added",
       resourceType: "repeater",
       resourceId: repeater.id,
-      details: { name: repeater.name, publicKey: repeater.publicKey, radioId: parsed.data.radioId },
+      details: {
+        name: repeater.name,
+        publicKey: repeater.publicKey,
+        radioId: parsed.data.radioId,
+        propertyId: repeater.propertyId,
+      },
     });
     revalidatePath("/", "layout");
     return delivered
@@ -119,7 +114,7 @@ export async function rebootAction(formData: FormData): Promise<ActionState> {
 }
 
 export async function removeRepeaterAction(formData: FormData): Promise<ActionState> {
-  const r = await simple(formData, svc.removeRepeater, "repeater.removed");
+  const r = await simple(formData, svc.removeRepeater);
   if (!r.ok) return r;
   revalidatePath("/", "layout");
   redirect("/");

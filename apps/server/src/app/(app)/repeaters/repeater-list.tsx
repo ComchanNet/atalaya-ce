@@ -2,6 +2,7 @@
 import { Search } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
+import { roleLabel, type Role } from "@atalaya/auth-policy";
 import { timeAgo } from "@/lib/format";
 import { statusOf, textTone } from "@/lib/repeater-status";
 import { cn } from "@/lib/utils";
@@ -15,6 +16,11 @@ export interface ListItem {
   lastSeenAt: string | null;
   radioName: string;
   edgeName: string;
+  propertyId: string | null;
+  propertyName: string | null;
+  role: string;
+  shared: boolean;
+  ownerName: string;
 }
 
 const dot: Record<string, string> = {
@@ -44,13 +50,49 @@ function RepeaterIcon() {
 
 export function RepeaterList({ items, selectedId }: { items: ListItem[]; selectedId?: string }) {
   const [q, setQ] = useState("");
+  const [prop, setProp] = useState<string>("all");
   const needle = q.trim().toLowerCase();
-  const shown = needle
-    ? items.filter((r) => r.name.toLowerCase().includes(needle) || r.publicKey.startsWith(needle))
-    : items;
+  const props = new Map<string, { name: string; count: number }>();
+  for (const r of items) {
+    const key = r.propertyId ?? "none";
+    const p = props.get(key) ?? { name: r.propertyName ?? "No property", count: 0 };
+    p.count++;
+    props.set(key, p);
+  }
+  const pills = [
+    ["all", "All", items.length] as const,
+    ...[...props.entries()]
+      .sort(([a, x], [b, y]) => (a === "none" ? 1 : b === "none" ? -1 : x.name.localeCompare(y.name)))
+      .map(([k, p]) => [k, p.name, p.count] as const),
+  ];
+  const shown = items.filter(
+    (r) =>
+      (prop === "all" || (r.propertyId ?? "none") === prop) &&
+      (!needle || r.name.toLowerCase().includes(needle) || r.publicKey.startsWith(needle)),
+  );
 
   return (
     <>
+      {props.size > 1 || (props.size === 1 && !props.has("none")) ? (
+        <div role="group" aria-label="Property" className="flex flex-wrap gap-1.5">
+          {pills.map(([k, name, count]) => (
+            <button
+              key={k}
+              type="button"
+              aria-pressed={prop === k}
+              onClick={() => setProp(k)}
+              className={cn(
+                "min-h-9 rounded-full border px-3.5 text-[13px] font-medium",
+                prop === k
+                  ? "border-primary bg-primary text-primary-foreground"
+                  : "border-border bg-card text-foreground-2 hover:border-primary-selected",
+              )}
+            >
+              {name} <span className="opacity-75">{count}</span>
+            </button>
+          ))}
+        </div>
+      ) : null}
       {items.length > 3 ? (
         <label className="flex h-10 items-center gap-2 rounded-xl border border-border bg-card px-3 text-muted-foreground">
           <Search className="size-4 shrink-0" aria-hidden />
@@ -108,7 +150,11 @@ export function RepeaterList({ items, selectedId }: { items: ListItem[]; selecte
                     : `${r.firmwareVersion ? `v${r.firmwareVersion}` : "Firmware unknown"} · heard ${timeAgo(r.lastSeenAt ? new Date(r.lastSeenAt) : null)}`}
                 </span>
                 <span className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-foreground-2">
-                  <span>via {r.radioName}</span>
+                  <span>
+                    {r.shared
+                      ? `${roleLabel[r.role as Role]} · shared by ${r.ownerName}`
+                      : `via ${r.radioName}`}
+                  </span>
                   <span className="font-mono text-primary-strong">{r.publicKey.slice(0, 8)}</span>
                 </span>
               </span>
