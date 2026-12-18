@@ -280,5 +280,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           # Notes: the CHANGELOG.md section for this version if there is one, then GitHub's list of changes.
-          awk -v v="$VERSION" '$0 ~ "^## \\[?"v"\\]?" {on=1; next} on && /^## / {exit} on' CHANGELOG.md > notes.md
+          # Links in it are relative to the repository, which a release page is not: point them at the
+          # files as tagged. Absolute links (with a scheme) and #anchors are left alone.
+          base="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${TAG}/"
+          awk -v v="$VERSION" '$0 ~ "^## \\[?"v"\\]?" {on=1; next} on && /^## / {exit} on' CHANGELOG.md \
+            | sed -E "s#\]\(([^)#:][^):]*)\)#](${base}\1)#g" > notes.md
           gh release create "$TAG" --title "Atalaya $VERSION" --notes-file notes.md --generate-notes --verify-tag
