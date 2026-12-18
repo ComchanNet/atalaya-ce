@@ -122,8 +122,15 @@ minutes. If the edge is offline, adding fails instead of queueing the password.
 - [Security review](docs/security-review.md) and [load test results](docs/load-test.md).
 - [Changelog](CHANGELOG.md).
 
-Release images are published to GHCR when a `v*` tag is pushed, signed with cosign and shipped with
-an SBOM and provenance.
+Release images are published to GHCR when a `v*` tag is pushed, for `linux/amd64` and
+`linux/arm64`, signed with cosign and shipped with an SBOM and provenance. CI builds each
+architecture on a native runner (`ubuntu-24.04-arm` for arm64; set the repository variable
+`ARM64_RUNNER` to use another) and smoke-tests it there. To run the same smoke test locally:
+
+```bash
+docker/smoke-test.sh server atalaya-server:dev
+docker/smoke-test.sh edge atalaya-edge:dev
+```
 
 ## Develop
 

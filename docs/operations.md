@@ -99,6 +99,11 @@ cosign verify ghcr.io/<owner>/atalaya-server:1.0.0 \
 gh attestation verify oci://ghcr.io/<owner>/atalaya-server:1.0.0 --owner <owner>
 ```
 
+Every image is one multi-arch image for `linux/amd64` and `linux/arm64`: Docker pulls the right
+one for the host. CI builds each architecture natively and runs a smoke test on it (the server
+against a real database, the edge's serial support) before publishing. `cosign verify` checks the
+multi-arch image and each architecture's image.
+
 Tags: `1.0.0` is fixed. `1.0` and `1` move to the newest patch or minor release, and `latest`
 to the newest release.
 
