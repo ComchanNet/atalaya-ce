@@ -22,6 +22,8 @@ interface ChartSpec {
   s2?: SeriesSpec;
   /** The second series uses its own scale and right-hand axis. */
   dual?: boolean;
+  /** Counts, durations and charge cannot be negative: the axis stops at zero. */
+  zeroFloor?: boolean;
 }
 
 export interface Gap {
@@ -53,6 +55,7 @@ export interface Chart {
 export const CHARTS: ChartSpec[] = [
   {
     key: "battery",
+    zeroFloor: true,
     title: "Battery",
     s1: {
       label: "Voltage",
@@ -81,41 +84,48 @@ export const CHARTS: ChartSpec[] = [
   },
   {
     key: "packets",
+    zeroFloor: true,
     title: "Packets (total)",
     s1: { label: "Received", unit: "", decimals: 0, value: (p) => p.packetsRecv },
     s2: { label: "Sent", unit: "", decimals: 0, value: (p) => p.packetsSent },
   },
   {
     key: "received",
+    zeroFloor: true,
     title: "Received",
     s1: { label: "Flood", unit: "", decimals: 0, value: (p) => p.recvFlood },
     s2: { label: "Direct", unit: "", decimals: 0, value: (p) => p.recvDirect },
   },
   {
     key: "sent",
+    zeroFloor: true,
     title: "Sent",
     s1: { label: "Flood", unit: "", decimals: 0, value: (p) => p.sentFlood },
     s2: { label: "Direct", unit: "", decimals: 0, value: (p) => p.sentDirect },
   },
   {
     key: "dups",
+    zeroFloor: true,
     title: "Duplicates",
     s1: { label: "Flood", unit: "", decimals: 0, value: (p) => p.floodDups },
     s2: { label: "Direct", unit: "", decimals: 0, value: (p) => p.directDups },
   },
   {
     key: "errors",
+    zeroFloor: true,
     title: "Errors",
     s1: { label: "Errors", unit: "", decimals: 0, value: (p) => p.errEvents },
   },
   {
     key: "airtime",
+    zeroFloor: true,
     title: "Air time (s)",
     s1: { label: "RX", unit: " s", decimals: 0, value: (p) => p.rxAirtimeS },
     s2: { label: "TX", unit: " s", decimals: 0, value: (p) => p.txAirtimeS },
   },
   {
     key: "uptime",
+    zeroFloor: true,
     title: "Uptime (h)",
     s1: {
       label: "Uptime",
@@ -126,6 +136,7 @@ export const CHARTS: ChartSpec[] = [
   },
   {
     key: "queue",
+    zeroFloor: true,
     title: "Queue length",
     s1: { label: "Queued", unit: "", decimals: 0, value: (p) => p.txQueueLen },
   },
@@ -179,9 +190,10 @@ const Y_TOP = 2;
 const Y_BOTTOM = 38;
 const r2 = (n: number) => Math.round(n * 100) / 100;
 
-function scale(values: number[]) {
+function scale(values: number[], decimals: number, zeroFloor = false) {
   let min = Math.min(...values);
   let max = Math.max(...values);
+  const floor = zeroFloor && min >= 0;
   if (min === max) {
     const pad = Math.abs(min) * 0.05 || 1;
     min -= pad;
@@ -191,11 +203,22 @@ function scale(values: number[]) {
     min -= pad;
     max += pad;
   }
+  if (floor) min = Math.max(0, min);
+  // Whole numbers: room for four distinct ticks (3 2 1 0, not 1 0 -0 -1).
+  if (decimals === 0 && max - min < 3) {
+    const mid = (min + max) / 2;
+    min = Math.round(mid) - 1; // whole bounds, so each tick sits on a whole number
+    if (floor) min = Math.max(0, min);
+    max = min + 3;
+  }
   return { min, max, y: (v: number) => r2(Y_BOTTOM - ((v - min) / (max - min)) * (Y_BOTTOM - Y_TOP)) };
 }
 
 function ticksOf(min: number, max: number, decimals: number): string[] {
-  return [0, 1, 2, 3].map((i) => (max - ((max - min) * i) / 3).toFixed(decimals));
+  return [0, 1, 2, 3].map((i) => {
+    const t = (max - ((max - min) * i) / 3).toFixed(decimals);
+    return Number(t) === 0 ? t.replace("-", "") : t; // never "-0"
+  });
 }
 
 /** Line segments, broken at gaps and at missing values. */
@@ -288,8 +311,12 @@ export function buildCharts(
       : [];
     if (!v1.length && !v2.length) continue;
     const dual = !!spec.dual && v2.length > 0;
-    const left = scale(dual || !v2.length ? (v1.length ? v1 : v2) : [...v1, ...v2]);
-    const right = dual ? scale(v2) : left;
+    const left = scale(
+      dual || !v2.length ? (v1.length ? v1 : v2) : [...v1, ...v2],
+      v1.length ? spec.s1.decimals : spec.s2!.decimals,
+      spec.zeroFloor,
+    );
+    const right = dual ? scale(v2, spec.s2!.decimals, spec.zeroFloor) : left;
     const l1 = linePaths(points, spec.s1.value, x, left.y, stepMs);
     const l2 = spec.s2 && v2.length ? linePaths(points, spec.s2.value, x, right.y, stepMs) : undefined;
     charts.push({

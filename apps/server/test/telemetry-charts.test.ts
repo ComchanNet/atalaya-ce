@@ -84,6 +84,29 @@ describe("telemetry charts", () => {
     expect(battery.bands).toEqual([{ x: 25, w: 50, label: "radio offline" }]);
     expect(gaps).toHaveLength(1);
   });
+
+  it("keeps counter axes at zero or above, with distinct whole-number ticks", () => {
+    // One real sample: counters far apart, an error count of zero, a negative signal.
+    const sample: SeriesPoint = {
+      ...blank,
+      t: 0,
+      ok: true,
+      outcome: "ok",
+      packetsRecv: 1_694_854,
+      packetsSent: 62_042,
+      errEvents: 0,
+      txQueueLen: 0,
+      lastRssi: -47,
+      noiseFloor: -120,
+    };
+    const { charts } = buildCharts({ from: 0, to: HOUR, stepMs: HOUR, points: [sample] });
+    const ticks = (key: string) => charts.find((c) => c.key === key)!.s1.ticks;
+    expect(ticks("packets").every((t) => Number(t) >= 0)).toBe(true);
+    expect(ticks("errors")).toEqual(["3", "2", "1", "0"]);
+    expect(ticks("queue")).toEqual(["3", "2", "1", "0"]);
+    // Signal is not a count: it stays negative.
+    expect(ticks("signal").every((t) => Number(t) < 0)).toBe(true);
+  });
 });
 
 describe("units", () => {

@@ -401,6 +401,7 @@ export default async function EdgePage({ params }: { params: Promise<{ id: strin
               ports={ports}
               allowSimulated={env().ATALAYA_DEV_RADIOS}
               radioCount={radioRows.length}
+              testing={radioRows.some((r) => r.status === "testing")}
             />
           </CardContent>
         </Card>

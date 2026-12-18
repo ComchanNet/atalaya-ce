@@ -6,6 +6,7 @@ import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input, Select } from "@/components/ui/input";
+import { atStep } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { applyConfigAction, type ApplyConfigState } from "../actions";
 
@@ -19,24 +20,28 @@ export interface FieldView extends ConfigFieldDescriptor {
 
 type Edit = string | boolean;
 
+/** A value as the form shows it: numbers no more precise than the field's step. */
+const text = (f: FieldView, v: Edit | ConfigValue): string =>
+  typeof v === "number" ? atStep(v, f.step) : String(v);
+
 const initialOf = (f: FieldView, v: ConfigValue | undefined): Edit =>
-  f.type === "boolean" ? v === true : f.writeOnly || v === undefined ? "" : String(v);
+  f.type === "boolean" ? v === true : f.writeOnly || v === undefined ? "" : text(f, v);
 
 function changed(f: FieldView, edit: Edit | undefined, base: ConfigValue | undefined): boolean {
   if (edit === undefined) return false;
   if (f.writeOnly) return edit !== "";
   if (f.type === "boolean") return edit !== (base === true);
-  const text = String(edit).trim();
-  if (f.type === "number" || (f.type === "select" && typeof base === "number"))
-    return text === "" || Number(text) !== Number(base);
-  return text !== String(base ?? "");
+  const typed = String(edit).trim();
+  if (f.type === "number") return typed === "" || Number(typed) !== Number(text(f, Number(base)));
+  if (f.type === "select" && typeof base === "number") return typed === "" || Number(typed) !== base;
+  return typed !== String(base ?? "");
 }
 
 function shown(f: FieldView, v: Edit | ConfigValue | undefined): string {
   if (v === undefined || v === "") return "—";
   if (f.writeOnly) return "••••••";
   if (f.type === "boolean") return v === true ? "On" : "Off";
-  return f.unit ? `${String(v)} ${f.unit}` : String(v);
+  return f.unit ? `${text(f, v)} ${f.unit}` : text(f, v);
 }
 
 export function SettingsForm({

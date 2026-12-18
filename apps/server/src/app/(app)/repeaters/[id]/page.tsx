@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/input";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
-import { timeAgo } from "@/lib/format";
+import { atStep, timeAgo } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { SharingPanel } from "@/components/sharing/sharing-panel";
 import { actionCtx } from "@/server/action-context";
@@ -78,7 +78,8 @@ function show(field: ConfigFieldDescriptor, value: ConfigValue | undefined): str
   if (value === undefined) return "—";
   if (field.type === "boolean") return value ? "On" : "Off";
   if (field.options) return field.options.find((o) => o.value === value)?.label ?? String(value);
-  return field.unit ? `${value} ${field.unit}` : String(value);
+  const text = typeof value === "number" ? atStep(value, field.step) : String(value);
+  return field.unit ? `${text} ${field.unit}` : text;
 }
 
 function commandSummary(c: { kind: string; operations: unknown; error: string | null; result: unknown }) {
@@ -212,7 +213,12 @@ export default async function RepeaterPage({
     ],
     ["TX power", field("tx") ? show(field("tx")!, values.tx) : "—"],
     ["Repeating", field("repeat") ? show(field("repeat")!, values.repeat) : "—"],
-    ["Location", values.lat !== undefined && values.lon !== undefined ? `${values.lat}, ${values.lon}` : "—"],
+    [
+      "Location",
+      field("lat") && field("lon") && values.lat !== undefined && values.lon !== undefined
+        ? `${show(field("lat")!, values.lat)}, ${show(field("lon")!, values.lon)}`
+        : "—",
+    ],
   ];
 
   return (

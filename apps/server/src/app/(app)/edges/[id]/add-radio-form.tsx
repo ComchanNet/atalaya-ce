@@ -14,11 +14,14 @@ export function AddRadioForm({
   ports,
   allowSimulated,
   radioCount,
+  testing,
 }: {
   edgeId: string;
   ports: Port[];
   allowSimulated: boolean;
   radioCount: number;
+  /** A radio of this edge is being tested. */
+  testing: boolean;
 }) {
   const [transport, setTransport] = useState<"usb" | "tcp" | "simulated">(
     allowSimulated && ports.length === 0 ? "simulated" : "usb",
@@ -34,7 +37,10 @@ export function AddRadioForm({
   return (
     <form key={`${formKey}-${radioCount}`} action={action} className="grid gap-4">
       <input type="hidden" name="edgeId" value={edgeId} />
-      {state?.message ? <Alert variant={state.ok ? "success" : "destructive"}>{state.message}</Alert> : null}
+      {/* "Testing it now" only while a test runs: the radio's row then shows how it went. */}
+      {state?.message && (!state.ok || testing) ? (
+        <Alert variant={state.ok ? "success" : "destructive"}>{state.message}</Alert>
+      ) : null}
       <div className="grid gap-4 sm:grid-cols-3">
         <Field label="Name" htmlFor="radio-name" hint={err.name}>
           <Input id="radio-name" name="name" required maxLength={64} aria-invalid={!!err.name} />
