@@ -1,5 +1,5 @@
 "use server";
-import { transportSchema, type TransportConfig } from "@atalaya/protocol";
+import { pathHashSizeSchema, transportSchema, type TransportConfig } from "@atalaya/protocol";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { env } from "@/env";
@@ -178,6 +178,27 @@ export const removeRadioAction = radioAction(
   (c, r) => svc.removeRadio(c, r),
   "Radio removed.",
 );
+
+/** The hop hash size the radio uses for floods it starts, set on it whenever the edge connects. */
+export async function setPathHashSizeAction(formData: FormData): Promise<ActionState> {
+  const c = await ctx();
+  const radioId = id.parse(formData.get("radioId"));
+  const size = pathHashSizeSchema.safeParse(Number(formData.get("pathHashSize")));
+  if (!size.success) return { ok: false, message: "Choose 1, 2 or 3 bytes." };
+  try {
+    await svc.setRadioSettings(c, radioId, { pathHashSize: size.data });
+  } catch (error) {
+    return failure(error);
+  }
+  await auditUserAction(c.userId, {
+    action: "radio.settings_changed",
+    resourceType: "radio",
+    resourceId: radioId,
+    details: { pathHashSize: size.data },
+  });
+  revalidatePath("/edges/[id]", "page");
+  return { ok: true, message: "Saved. The edge reconnects to the radio to set it." };
+}
 
 // ---- commands --------------------------------------------------------------------------------
 

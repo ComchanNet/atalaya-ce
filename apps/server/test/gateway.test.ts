@@ -904,4 +904,37 @@ describe("routes to a repeater", () => {
     expect(final.get("1:e5")).toMatchObject({ source: "learned" });
     expect(final.has(learnedKey)).toBe(false);
   }, 180_000);
+
+  it("sets the radio's path hash size, and records paths at that size", async () => {
+    const { edge, key } = await svc.createEdge(ctx, "hash edge");
+    await startEdge(replicas[0]!.url, key);
+    await waitFor(() => owner(edge.id));
+    const seed = `sim-hash-${process.pid}`;
+    const { radio, nodes } = await addActiveRadio(edge.id, seed, 2);
+    const hashSize = async () => ((await radioRow(radio.id)).selfInfo as RadioInfo | null)?.pathHashSize;
+    expect(await waitFor(hashSize)).toBe(1);
+
+    // Saving it makes the edge reconnect and set it.
+    await svc.setRadioSettings(ctx, radio.id, { pathHashSize: 2 });
+    expect((await radioRow(radio.id)).settings).toEqual({ pathHashSize: 2 });
+    await waitFor(
+      async () => (await hashSize()) === 2 && (await radioRow(radio.id)).linkStatus === "connected",
+      30_000,
+    );
+
+    // A flood from the radio now teaches it a path of 2-byte hashes.
+    const tower = nodes.find((n) => n.name === "Water Tower")!;
+    const { repeater } = await reps.addRepeater(ctx, {
+      radioId: radio.id,
+      publicKey: tower.publicKey,
+      password: SIM_ADMIN_PASSWORD,
+    });
+    const ready = await waitFor(async () => {
+      const r = await repeaterRow(repeater.id);
+      return r.status === "ready" && r.route ? r : null;
+    }, 45_000);
+    expect(ready.route).toMatchObject({ kind: "direct", hashSize: 2, path: /^[0-9a-f]{4}$/ });
+    const { rows } = await routes.routesOf(db, { id: repeater.id, radioId: radio.id });
+    expect(rows.map((r) => r.routeKey)).toContain(routes.routeKey(ready.route!));
+  }, 120_000);
 });

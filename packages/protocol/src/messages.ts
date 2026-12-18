@@ -4,6 +4,7 @@ import {
   operationResultSchema,
   operationSchema,
   radioInfoSchema,
+  radioSettingsSchema,
   routeSchema,
   serialPortSchema,
   technologySchema,
@@ -25,6 +26,8 @@ export const syncedRadioSchema = z.object({
   transport: transportSchema,
   /** The public key the radio reported when it was tested. The edge refuses a radio with another key. */
   publicKey: pubKey,
+  /** Set on the radio whenever the edge connects to it. */
+  settings: radioSettingsSchema.optional(),
 });
 export type SyncedRadio = z.infer<typeof syncedRadioSchema>;
 

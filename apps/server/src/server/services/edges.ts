@@ -5,7 +5,13 @@
 import { trace } from "@opentelemetry/api";
 import { instruments, rememberTrace, withSpan } from "../observability";
 import { commands, edges, radios, repeaters, type Database } from "@atalaya/db";
-import type { CommandPriority, Operation, TechnologyId, TransportConfig } from "@atalaya/protocol";
+import type {
+  CommandPriority,
+  Operation,
+  RadioSettings,
+  TechnologyId,
+  TransportConfig,
+} from "@atalaya/protocol";
 import { and, count, eq, sql } from "drizzle-orm";
 import type { Redis } from "ioredis";
 import { ConflictError, NotFoundError } from "../dal/errors";
@@ -185,6 +191,20 @@ export async function setRadioEnabled(ctx: Ctx, radioId: string, enabled: boolea
   }
   await bumpRadioSet(ctx, radio.edgeId);
   await notifyRadio(ctx, radio);
+}
+
+/**
+ * Changes what the edge sets on the radio whenever it connects. The radio set's new version makes
+ * the edge reconnect to it, which sets them now.
+ */
+export async function setRadioSettings(ctx: Ctx, radioId: string, settings: RadioSettings) {
+  const radio = await ownedRadio(ctx, radioId);
+  const next = { ...radio.settings, ...settings };
+  if (JSON.stringify(next) === JSON.stringify(radio.settings)) return radio;
+  await ctx.db.update(radios).set({ settings: next }).where(eq(radios.id, radioId));
+  if (radio.status === "active") await bumpRadioSet(ctx, radio.edgeId);
+  await notifyRadio(ctx, radio);
+  return radio;
 }
 
 /** Removes a radio. Its repeaters must be removed first, because repeaters cannot move radios. */

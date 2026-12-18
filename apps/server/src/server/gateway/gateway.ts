@@ -20,6 +20,7 @@ import {
   type MessageType,
   type Operation,
   type Payload,
+  type RadioSettings,
   type SyncedRadio,
   type TransportConfig,
 } from "@atalaya/protocol";
@@ -578,6 +579,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
         technology: radios.technology,
         transport: radios.transportConfig,
         publicKey: radios.selfPublicKey,
+        settings: radios.settings,
       })
       .from(radios)
       .where(and(eq(radios.edgeId, c.edgeId), eq(radios.status, "active"), isNotNull(radios.selfPublicKey)));
@@ -586,6 +588,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
       technology: r.technology,
       transport: r.transport as TransportConfig,
       publicKey: r.publicKey!,
+      ...(Object.keys(r.settings).length ? { settings: r.settings as RadioSettings } : {}),
     }));
     send(c, "radio.sync", { version: edge?.version ?? 0, radios: set });
   }

@@ -31,6 +31,7 @@ const actionLabel: Record<string, string> = {
   "repeater.route_added": "Path added",
   "repeater.route_chosen": "Path chosen for the next command",
   "repeater.route_forgotten": "Path forgotten",
+  "radio.settings_changed": "Radio settings changed",
 };
 
 /** A route key ("flood", or hash size and hops, e.g. "1:a17f") as hops: "A1 → 7F". */
@@ -88,6 +89,8 @@ export function summaryOf(e: AuditLike, names: Map<string, string>): string {
     case "repeater.route_chosen":
     case "repeater.route_forgotten":
       return routeWords(d.route);
+    case "radio.settings_changed":
+      return d.pathHashSize ? `Path hash size ${Number(d.pathHashSize)}-byte` : "";
     case "repeater.property_changed":
       return d.propertyId ? "Placed in a property" : "Taken out of its property";
     default:

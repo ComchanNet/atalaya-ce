@@ -1,6 +1,7 @@
 import type { Operation, OperationResult } from "@atalaya/protocol";
 import { describe, expect, it } from "vitest";
 import { cliName, FIELDS, meshcore, REPEATER_FIRMWARE } from "../src";
+import { compareVersions } from "@atalaya/driver-core";
 
 /** Answers a planned read the way a repeater would, from a table of `get` replies. */
 function answer(
@@ -33,6 +34,8 @@ const FULL: Record<string, string> = {
   "get txdelay": "> 0.5",
   "get direct.txdelay": "> 0.3",
   "get allow.read.only": "> off",
+  // Added in v1.14: this v1.12 repeater does not know it.
+  "get path.hash.mode": "??: path.hash.mode",
 };
 
 describe("MeshCore config read", () => {
@@ -91,7 +94,24 @@ describe("MeshCore config read", () => {
 
   it("has a CLI name for every field across the supported firmware range", () => {
     for (const v of [REPEATER_FIRMWARE.min, "1.12.0", "1.18.0", REPEATER_FIRMWARE.knownMax, undefined])
-      for (const f of FIELDS) expect(cliName(f, v), `${f.key} @ ${v}`).toBeTruthy();
+      for (const f of FIELDS) {
+        // A setting newer firmware added has no name before it.
+        const known = !v || compareVersions(f.names[0]!.since, v) <= 0;
+        expect(!!cliName(f, v), `${f.key} @ ${v}`).toBe(known);
+      }
+  });
+
+  it("offers the path hash size from v1.14, as sizes the CLI takes less one", () => {
+    const keys = (firmware: string) => meshcore.configFields({ firmware }).map((f) => f.key);
+    expect(keys("1.13.0")).not.toContain("path.hash.mode");
+    expect(keys("1.14.0")).toContain("path.hash.mode");
+    const ops = meshcore.planConfigRead({ firmware: "1.17.1" });
+    const read = meshcore.parseConfigRead(
+      ops,
+      answer(ops, { ...FULL, ver: "v1.17.1 (Build: 01-Jun-2026)", "get path.hash.mode": "> 1" }),
+      { firmware: "1.17.1" },
+    );
+    expect(read.values["path.hash.mode"]).toBe(1);
   });
 });
 

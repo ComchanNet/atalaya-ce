@@ -129,6 +129,8 @@ export const radios = pgTable(
     status: radioStatus().notNull().default("draft"),
     selfPublicKey: text(),
     selfInfo: jsonb().$type<Record<string, unknown>>(),
+    /** Settings the edge sets on the radio whenever it connects: the protocol's RadioSettings. */
+    settings: jsonb().$type<{ pathHashSize?: number }>().notNull().default({}),
     lastTestId: uuid(),
     lastTestedAt: tstz(),
     lastTestError: text(),

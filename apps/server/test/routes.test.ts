@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { parsePath, pickRoute, routeOutcome, splitHops, type RouteStats } from "@/server/services/routes";
+import {
+  normalRoute,
+  parsePath,
+  pickRoute,
+  routeKey,
+  routeOutcome,
+  splitHops,
+  type RouteStats,
+} from "@/server/services/routes";
 
 const path = (
   p: string,
@@ -79,5 +87,16 @@ describe("typed paths", () => {
     expect(() => parsePath("a1g")).toThrow(/hex digits/);
     expect(() => parsePath(Array(64).fill("aa").join(" "))).toThrow(/63 hops/);
     expect(() => parsePath(Array(22).fill("aabbcc").join(" "))).toThrow(/longer/);
+  });
+  it("keeps each hash size of a relay apart, but one route for a neighbour", () => {
+    // The same relay at 1- and 2-byte hashes: two routes, each with its own record.
+    expect(routeKey(parsePath("a1"))).toBe("1:a1");
+    expect(routeKey(parsePath("a1b2"))).toBe("2:a1b2");
+    expect(routeKey(normalRoute({ kind: "direct", path: "", hashSize: 3 }))).toBe("1:");
+    expect(normalRoute({ kind: "direct", path: "a1b2", hashSize: 2 })).toEqual({
+      kind: "direct",
+      path: "a1b2",
+      hashSize: 2,
+    });
   });
 });

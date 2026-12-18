@@ -230,6 +230,25 @@ export const FIELDS: FieldSpec[] = [
     format: fmtNumber,
   },
   {
+    key: "path.hash.mode",
+    group: "Routing & adverts",
+    label: "Path hash size",
+    type: "select",
+    // The CLI takes the mode: the hash size less one.
+    options: [
+      { value: "0", label: "1-byte" },
+      { value: "1", label: "2-byte" },
+      { value: "2", label: "3-byte" },
+    ],
+    danger: "caution",
+    help:
+      "The size of each hop's hash in floods this repeater starts, such as its adverts. It forwards " +
+      "every size. Repeaters on v1.13 and older drop 2- and 3-byte paths.",
+    names: since("path.hash.mode", "1.14.0"),
+    parse: num({ integer: true }),
+    format: fmtNumber,
+  },
+  {
     key: "af",
     group: "Routing & adverts",
     label: "Airtime factor",

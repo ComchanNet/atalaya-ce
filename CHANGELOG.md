@@ -16,6 +16,11 @@ commits; its notes start with the section here headed with that version.
 - A new Paths tab on the repeater page shows the current path and every known path, with hops
   named where the radio knows them. Editors can test the path now, flood next time, choose a path
   for the next command, add one by hand, or forget one.
+- Path hash size, 1-, 2- or 3-byte hop hashes, can be set for a radio on the edge page and for a
+  repeater (firmware v1.14 or later) in its Device Settings. The edge sets a radio's size each time
+  it connects. Paths are recorded at their own size, and the Paths tab shows it.
+- Settings with a list of choices show the choice's name instead of its raw value in the settings
+  summary and the change history.
 
 ### Server
 

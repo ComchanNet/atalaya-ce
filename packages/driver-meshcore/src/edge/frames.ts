@@ -52,6 +52,11 @@ export const Cmd = {
   SetAutoAddConfig: 58,
   /** [59] → [25, auto-add bits, max hops]. Firmware without it answers ERR. */
   GetAutoAddConfig: 59,
+  /**
+   * [61, 0, mode]: the hop hash size of floods the radio starts, less one (0 to 2), kept in flash.
+   * ERR 6 for a mode it does not know. Read back in DEVICE_INFO.
+   */
+  SetPathHashMode: 61,
 } as const;
 
 /** The companion's auto-add bits: which node types it adds to its contacts by itself, and when full. */
@@ -82,6 +87,8 @@ export function routeOf(pathLen: number, path: Uint8Array): Route | undefined {
   const len = pathLen & 0xff;
   if (len === OUT_PATH_UNKNOWN) return { kind: "flood" };
   const hashSize = (len >> 6) + 1;
+  // No hops: a neighbour. The size bits mean nothing then, so it is one route whatever they say.
+  if ((len & 63) === 0 && hashSize < 4) return { kind: "direct", path: "", hashSize: 1 };
   const bytes = (len & 63) * hashSize;
   if (hashSize > 3 || bytes > MAX_PATH_BYTES || bytes > path.length) return undefined;
   return { kind: "direct", path: hex(path.subarray(0, bytes)), hashSize };
@@ -130,6 +137,8 @@ export interface DeviceInfo {
   version?: string;
   /** How many contacts the radio can hold. */
   maxContacts?: number;
+  /** The hop hash size (bytes) of floods it starts: its path hash mode + 1 (protocol v10 on). */
+  pathHashSize?: number;
 }
 
 /**
@@ -143,6 +152,8 @@ export function parseDeviceInfo(frame: Uint8Array): DeviceInfo {
   if (frame.length > 8) info.buildDate = cstring(frame.subarray(8, 20)) || undefined;
   if (frame.length > 20) info.manufacturer = cstring(frame.subarray(20, 60)) || undefined;
   if (frame.length > 60) info.version = cstring(frame.subarray(60, 80)) || undefined;
+  // [80] client repeat, [81] path hash mode.
+  if (info.protocolVersion >= 10 && frame.length > 81 && frame[81]! < 3) info.pathHashSize = frame[81]! + 1;
   if (!info.version) {
     // Some builds put the version elsewhere in the tail; take the first thing that looks like one.
     const tail = new TextDecoder().decode(frame.subarray(Math.min(frame.length, 8)));

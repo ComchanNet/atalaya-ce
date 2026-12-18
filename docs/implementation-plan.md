@@ -161,9 +161,9 @@ The edge runs a `RadioManager` that holds one `EdgeRuntime` instance and one com
 
 ### 4.1 MeshCore driver specifics
 
-- **Edge runtime:** wraps `@liamcottle/meshcore.js`. `NodeJSSerialConnection(path)` for USB, `TCPConnection(host, port)` for TCP. On connect it calls `getSelfInfo`, `syncDeviceTime` and `getContacts`, and reports repeaters (`AdvType.Repeater`) as discovered nodes. It also sets the radio's contact policy, which the radio keeps in flash: add repeaters only (manual-add mode with the repeater auto-add bit), and when the list is full replace the oldest contact. It writes only what differs, reads it back, and reports the result with the radio's info; firmware without the auto-add config is left alone. A radio test does not change the radio.
+- **Edge runtime:** wraps `@liamcottle/meshcore.js`. `NodeJSSerialConnection(path)` for USB, `TCPConnection(host, port)` for TCP. On connect it calls `getSelfInfo`, `syncDeviceTime` and `getContacts`, and reports repeaters (`AdvType.Repeater`) as discovered nodes. It also sets the radio's contact policy, which the radio keeps in flash: add repeaters only (manual-add mode with the repeater auto-add bit), and when the list is full replace the oldest contact. It writes only what differs, reads it back, and reports the result with the radio's info; firmware without the auto-add config is left alone. It also sets the settings the server keeps for the radio (`radio.sync` carries them): today the path hash size, written with `CMD_SET_PATH_HASH_MODE` (61, the size less one) and read back from `DEVICE_INFO` (byte 81, firmware v1.14 and protocol v10 on). A radio test does not change the radio.
 - **Login session cache:** one login per repeater per session window, always with a blank password, which the repeater answers with the enrolled radio's saved admin rights (repeater v1.9.1 and later). Re-login on auth failure.
-- **Routes:** a companion keeps one path per contact and sends direct along it, or floods when it has none. It learns the path from the reply to a flood and never gives it up by itself, so after the mesh changes it keeps sending along a path that no longer arrives. Around each command to a node the edge reads the contact's path (`CMD_GET_CONTACT_BY_KEY`, or the contact list on firmware without it) and reports the route the command started on and the one the radio holds after it. When the server asks for a route, the edge sets it first: `CMD_RESET_PATH` for flood, or the radio's own contact record with only the path changed (`CMD_ADD_UPDATE_CONTACT`). Path lengths carry the hop hash size (1 to 3 bytes) in their top two bits. See 9.6.
+- **Routes:** a companion keeps one path per contact and sends direct along it, or floods when it has none. It learns the path from the reply to a flood and never gives it up by itself, so after the mesh changes it keeps sending along a path that no longer arrives. Around each command to a node the edge reads the contact's path (`CMD_GET_CONTACT_BY_KEY`, or the contact list on firmware without it) and reports the route the command started on and the one the radio holds after it. When the server asks for a route, the edge sets it first: `CMD_RESET_PATH` for flood, or the radio's own contact record with only the path changed (`CMD_ADD_UPDATE_CONTACT`). Path lengths carry the hop hash size (1 to 3 bytes) in their top two bits; a path with no hops is kept at size 1, whatever its bits say. See 9.6.
 - **CLI correlation:** send with `TxtTypes.CliData`. Wait for the next `CliData` contact message whose `pubKeyPrefix` matches, and allow only one outstanding CLI command per repeater. A timeout produces `timeout`, never a guessed success.
 - **Config fields (initial set):** name; radio (freq, bw, sf, cr); tx power; lat/lon; advert interval; flood advert interval; flood max; repeat on/off; airtime factor; rx/tx/direct tx delay; guest password; allow read-only. Each maps to a `get <key>` / `set <key> <value>` pair. **Pin the supported firmware versions and generate this mapping from a versioned table**, because the repeater CLI changes between releases. Read the firmware version (`ver`) during onboarding. Supported: repeater v1.9.1 and later, companion v1.11.0 and later (latest recommended); onboarding refuses older firmware with an upgrade message. A setting the repeater's version lacks shows as unsupported instead of failing. Repeater v1.18 moved radio settings into an internal settings table, so check the command names from that version on.
 - **Danger levels:** radio parameter changes (freq, bw, sf, cr) can strand a repeater off-mesh once it reboots. Mark these `dangerous`: they need typed confirmation in the UI and are Admin-only.
@@ -187,7 +187,7 @@ Transport: `wss://<host>/api/edge/v1/ws`. The edge sends `Authorization: Bearer 
 | edge → server | `edge.inventory` | serial ports currently visible (path, by-id name, USB vendor/product), sent on connect and on change |
 | server → edge | `radio.test` | `{testId, technology, transport}`; the edge opens a temporary link and does not keep it |
 | edge → server | `radio.test.result` | success with radio self-info (public key, name, firmware, radio params, battery), or the error and the step that failed |
-| server → edge | `radio.sync` | full set of confirmed radios + version; the edge connects new, reconnects changed, closes removed |
+| server → edge | `radio.sync` | full set of confirmed radios + version, each with the settings to set on it (path hash size); the edge connects new, reconnects changed, closes removed |
 | edge → server | `radio.sync.ack` | version applied + the state of each radio |
 | edge → server | `radio.status` | one radio connected / disconnected / error, with `radioId` |
 | server → edge | `credential.set` | `{publicKey, password}` for a one-time enrolment; held in memory only by the server, discarded by the edge after use |
@@ -235,7 +235,8 @@ edges(id, owner_id → users, name, key_prefix, key_hash, created_at, last_seen_
 radios(id, edge_id → edges, owner_id → users, name, technology,
        transport ('usb'|'tcp'|'simulated'), transport_config jsonb /* path | host, port */,
        status ('draft'|'testing'|'test_failed'|'tested'|'active'|'error'|'disabled'),
-       self_public_key NULL, self_info jsonb /* name, firmware, radio params */,
+       self_public_key NULL, self_info jsonb /* name, firmware, radio params, path hash size */,
+       settings jsonb /* set on the radio at each connect: { pathHashSize? } */,
        last_test_id NULL, last_tested_at, last_test_error,
        confirmed_by → users NULL, confirmed_at, last_connected_at, created_at,
        UNIQUE(owner_id, technology, self_public_key))
@@ -394,6 +395,7 @@ Rules:
 - After 2 commands in a row get no reply, the next command carries another route: the known path with the best success rate ((successes + 1) / (attempts + 2)) not yet tried since the last reply, the one that worked last on a tie. A path that has only failed is skipped; one never tried is a candidate. When no path is left, the next command floods, and the cycle starts over with every path.
 - The route is spent once the edge set it (or could not). A failure of the radio itself (it did not confirm a send) says nothing about the route and is not counted.
 - The repeater page's Paths tab shows the radio's current path (hops by hash, named when exactly one known node fits), a waiting switch and why, the run of failures, and every known path with its record. Editors can test now (a status check), flood next time, use a path for the next command, keep the current one, add a path by hand, and forget a path. Each is audited.
+- **Hash sizes.** Each hop of a path is a relay's hash of 1, 2 or 3 bytes. A radio's path hash size sets the size in floods it starts, so the size of the paths it learns from their replies; repeaters forward every size, and firmware v1.13 and older drops 2- and 3-byte packets. The owner chooses it on the edge page, and the server keeps it on the radio row; changing it bumps the radio set, so the edge reconnects and sets it. A repeater's own size (`path.hash.mode`, v1.14 on) is one of its Device Settings. Paths of different sizes through the same relays are different routes, each with its own record; the Paths tab shows each path's size.
 
 ---
 
@@ -414,7 +416,7 @@ Routes (`app/`):
 (app)/repeaters/[id]/history   command and audit log, filterable, CSV export
 (app)/repeaters/[id]/sharing   grants and invitations
 (app)/edges                    edges, status, API key create/rotate/revoke, deploy snippet
-(app)/edges/[id]               radios on the edge: add, test, confirm, disable, sync state; serial port inventory
+(app)/edges/[id]               radios on the edge: add, test, confirm, disable, path hash size, sync state; serial port inventory
 (app)/settings                 profile, password, sessions
 (app)/admin/users              site admin user manager: create, disable, delete, reset password, grant site admin
 api/edge/v1/ws                 (custom server upgrade, not a route handler)

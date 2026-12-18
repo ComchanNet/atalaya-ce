@@ -55,7 +55,8 @@ describe("MeshCore runtime", () => {
       radio: { freqMHz: 910.525, bwKHz: 62.5, sf: 7, cr: 5 },
       batteryMv: 4100,
     });
-    expect(info.firmware).toMatch(/^v1\.12\.0/);
+    expect(info.firmware).toMatch(/^v1\.14\.0/);
+    expect(info.pathHashSize).toBe(1);
   });
 
   it("reports the failing probe step", async () => {
@@ -332,6 +333,34 @@ describe("routes", () => {
     expect(await rt.route!(key, sig())).toEqual({ kind: "flood" });
   });
 
+  it("sets the radio's path hash size when it connects, and learns paths at that size", async () => {
+    const transport = { kind: "simulated" as const, seed: `rt-hash-${process.pid}`, repeaters: 2 };
+    // A radio test reads the size and changes nothing.
+    const probed = await factory.probe(transport, sig());
+    expect(probed.pathHashSize).toBe(1);
+
+    const rt = factory.create(transport);
+    open.push(rt);
+    const info = await rt.connect(sig(), { settings: { pathHashSize: 2 } });
+    expect(info).toMatchObject({ pathHashSize: 2 });
+    expect(info.settingsError).toBeUndefined();
+    expect((await factory.probe(transport, sig())).pathHashSize).toBe(2);
+
+    const key = simulatedRepeaterKeys(transport)[1]!;
+    await rt.discoverNodes(sig());
+    await run(rt, { publicKey: key } as DiscoveredNode, login);
+    const learned = await rt.route!(key, sig());
+    expect(learned).toMatchObject({ kind: "direct", hashSize: 2, path: /^[0-9a-f]{4}$/ });
+    // The same relay at 1-byte hashes still arrives: repeaters forward every size.
+    const oneByte = {
+      kind: "direct",
+      hashSize: 1,
+      path: (learned as { path: string }).path.slice(0, 2),
+    } as const;
+    await rt.setRoute!(key, oneByte, sig());
+    await expect(run(rt, { publicKey: key } as DiscoveredNode, login)).resolves.toEqual({ role: "guest" });
+  });
+
   it("reads a contact's path length with 1-, 2- and 3-byte hop hashes", () => {
     for (const route of [
       { kind: "flood" },
@@ -344,7 +373,9 @@ describe("routes", () => {
       expect(routeOf(pathLen, path)).toEqual(route);
     }
     expect(encodeRoute({ kind: "direct", path: "a1b2c3d4", hashSize: 2 }).pathLen).toBe(0x42);
-    // A 4-byte hash size is reserved; meshcore.js reads the length as a signed byte.
+    // No hops is one route at any size; a 4-byte hash size is reserved; meshcore.js reads the
+    // length as a signed byte.
+    expect(routeOf(0x40, new Uint8Array(64))).toEqual({ kind: "direct", path: "", hashSize: 1 });
     expect(routeOf(0xc1, new Uint8Array(64))).toBeUndefined();
     expect(routeOf(-1, new Uint8Array(64))).toEqual({ kind: "flood" });
   });

@@ -30,6 +30,7 @@ import {
 } from "../actions";
 import { AddRadioForm } from "./add-radio-form";
 import { KeyActions } from "./key-actions";
+import { PathHashForm } from "./path-hash-form";
 
 export const metadata: Metadata = { title: "Edge" };
 
@@ -312,6 +313,14 @@ export default async function EdgePage({ params }: { params: Promise<{ id: strin
               </Alert>
             ) : null}
             {showInfo && radioStats(info).length ? <StatGrid stats={radioStats(info)} /> : null}
+            {r.status === "active" && info && (info.pathHashSize || r.settings.pathHashSize) ? (
+              <PathHashForm
+                radioId={r.id}
+                {...(info.pathHashSize ? { current: info.pathHashSize } : {})}
+                {...(r.settings.pathHashSize ? { wanted: r.settings.pathHashSize } : {})}
+                {...(info.settingsError ? { error: info.settingsError } : {})}
+              />
+            ) : null}
 
             {r.status === "active" ? (
               <div className="grid gap-2">

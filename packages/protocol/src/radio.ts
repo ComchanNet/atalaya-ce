@@ -45,6 +45,16 @@ export const radioContactsSchema = z.object({
 });
 export type RadioContacts = z.infer<typeof radioContactsSchema>;
 
+export const pathHashSizeSchema = z.union([z.literal(1), z.literal(2), z.literal(3)]);
+export type PathHashSize = z.infer<typeof pathHashSizeSchema>;
+
+/** Settings the server keeps for a radio and the edge sets on it whenever it connects. */
+export const radioSettingsSchema = z.object({
+  /** Hop hash size, in bytes, of floods the radio starts: so of the paths it learns from them. */
+  pathHashSize: pathHashSizeSchema.optional(),
+});
+export type RadioSettings = z.infer<typeof radioSettingsSchema>;
+
 export const radioInfoSchema = z.object({
   publicKey: z.string().regex(/^[0-9a-f]{64}$/),
   name: z.string().max(64),
@@ -62,6 +72,10 @@ export const radioInfoSchema = z.object({
   batteryMv: z.number().int().optional(),
   /** Set once the edge has connected (a test probe leaves the radio as it is). */
   contacts: radioContactsSchema.optional(),
+  /** The hop hash size the radio uses, as it reports it (firmware v1.14 on). */
+  pathHashSize: pathHashSizeSchema.optional(),
+  /** Why a setting the server asked for could not be set. */
+  settingsError: z.string().max(200).optional(),
 });
 export type RadioInfo = z.infer<typeof radioInfoSchema>;
 

@@ -47,7 +47,10 @@ interface SimRepeater {
   net: SimNetwork;
 }
 
-/** The mesh between the companion and one repeater. Paths are hex, one byte per hop. */
+/**
+ * The mesh between the companion and one repeater. Paths are hex, one byte per hop: a relay's
+ * first hash byte stands for it, whatever hash size a packet uses.
+ */
 export interface SimNetwork {
   /** The path a flooded reply teaches the radio. */
   floodPath: string;
@@ -62,7 +65,7 @@ interface World {
   name: string;
   repeaters: SimRepeater[];
   /** The companion's own settings, kept like its flash. Fresh radios add every advert. */
-  prefs: { manualAdd: number; autoAdd: number; maxHops: number };
+  prefs: { manualAdd: number; autoAdd: number; maxHops: number; pathHashMode: number };
   /** The companion's stored path to each repeater (hex key); none means flood. */
   paths: Map<string, Route>;
 }
@@ -120,6 +123,7 @@ function world(t: Sim): World {
         txdelay: "0.5",
         "direct.txdelay": "0.3",
         "allow.read.only": "on",
+        "path.hash.mode": "0",
         "guest.password": GUEST_PASSWORD,
         ...keep?.config,
       },
@@ -134,7 +138,7 @@ function world(t: Sim): World {
     radioKey: digest(`radio:${t.seed}`),
     name: `Sim ${t.seed}`,
     repeaters,
-    prefs: { manualAdd: 0, autoAdd: 0, maxHops: 0 },
+    prefs: { manualAdd: 0, autoAdd: 0, maxHops: 0, pathHashMode: 0 },
     paths: new Map(),
   };
   worlds.set(id, w);
@@ -227,6 +231,25 @@ function contactFrame(code: number, r: SimRepeater, now: number, route: Route = 
     .i32(Math.round(Number(r.config.lon) * 1e6))
     .u32(Math.floor(now / 1000))
     .done();
+}
+
+/** A path's relays, by their first hash byte. */
+function relays(route: Extract<Route, { kind: "direct" }>): string {
+  const w = route.hashSize * 2;
+  return Array.from({ length: route.path.length / w }, (_, i) => route.path.slice(i * w, i * w + 2)).join("");
+}
+
+/** A path of one-byte relay ids, as hashes of `size` bytes: each relay's longer hash is stable. */
+function atSize(path: string, size: number): string {
+  return (path.match(/../g) ?? [])
+    .map(
+      (h) =>
+        h +
+        digest(`relay-hash:${h}`)
+          .subarray(0, size - 1)
+          .toString("hex"),
+    )
+    .join("");
 }
 
 /** Small, stable variation so readings look alive. */
@@ -331,11 +354,13 @@ export class SimulatedCompanion extends Connection {
     this.#sent(route.kind === "flood");
     if (!r) return { arrives: false, learn: () => undefined };
     if (route.kind === "direct")
-      return { arrives: r.net.working.includes(route.path), learn: () => undefined };
+      return { arrives: r.net.working.includes(relays(route)), learn: () => undefined };
+    // A flood carries hashes of the size the radio is set to, and so does the path it teaches.
+    const hashSize = this.#world.prefs.pathHashMode + 1;
     return {
       arrives: !r.net.down,
       learn: () => {
-        this.#world.paths.set(id, { kind: "direct", path: r.net.floodPath, hashSize: 1 });
+        this.#world.paths.set(id, { kind: "direct", path: atSize(r.net.floodPath, hashSize), hashSize });
         this.#push(new Out().u8(Code.PushPathUpdated).bytes(r.key).done());
       },
     };
@@ -364,13 +389,15 @@ export class SimulatedCompanion extends Connection {
         return this.#push(
           new Out()
             .u8(Code.DeviceInfo)
-            .i8(8)
+            .i8(10)
             .u8(175)
             .u8(8)
             .u32(0)
             .fixed("01-Dec-2026", 12)
             .fixed("Simulated companion", 40)
-            .fixed("v1.12.0", 20)
+            .fixed("v1.14.0", 20)
+            .u8(0)
+            .u8(w.prefs.pathHashMode)
             .done(),
         );
       case Cmd.AppStart:
@@ -404,6 +431,11 @@ export class SimulatedCompanion extends Connection {
       case Cmd.GetAutoAddConfig:
         if (this.timing.legacyContacts) return this.#push(new Out().u8(Code.Err).u8(1).done());
         return this.#push(new Out().u8(Code.AutoAddConfig).u8(w.prefs.autoAdd).u8(w.prefs.maxHops).done());
+      case Cmd.SetPathHashMode:
+        if (f[1] !== 0 || f.length < 3) return this.#push(new Out().u8(Code.Err).u8(1).done());
+        if (f[2]! >= 3) return this.#push(new Out().u8(Code.Err).u8(6).done());
+        w.prefs.pathHashMode = f[2]!;
+        return this.#push(new Out().u8(Code.Ok).done());
       case Cmd.SetDeviceTime:
         return this.#push(new Out().u8(Code.Ok).done());
       case Cmd.GetBatteryVoltage:

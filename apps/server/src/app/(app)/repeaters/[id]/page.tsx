@@ -1,3 +1,4 @@
+import type { RadioInfo } from "@atalaya/protocol";
 import { capabilitiesOf, roleLabel } from "@atalaya/auth-policy";
 import type { ConfigFieldDescriptor, ConfigValue } from "@atalaya/driver-core";
 import type { Metadata } from "next";
@@ -79,7 +80,8 @@ function commandLabel(c: { kind: string; operations: unknown }) {
 function show(field: ConfigFieldDescriptor, value: ConfigValue | undefined): string {
   if (value === undefined) return "—";
   if (field.type === "boolean") return value ? "On" : "Off";
-  if (field.options) return field.options.find((o) => o.value === value)?.label ?? String(value);
+  // Options are text; values read from a node can be numbers.
+  if (field.options) return field.options.find((o) => o.value === String(value))?.label ?? String(value);
   const text = typeof value === "number" ? atStep(value, field.step) : String(value);
   return field.unit ? `${text} ${field.unit}` : text;
 }
@@ -158,6 +160,7 @@ export default async function RepeaterPage({
     (s) => s.status !== "ok" && s.status !== "unsupported",
   );
   const trusted = ["reading", "ready", "partial", "read_failed"].includes(rep.status);
+  const radioHashSize = (radio.selfInfo as RadioInfo | null)?.pathHashSize;
   const busy = rep.status === "pending" || rep.status === "reading";
   const field = (k: string) => fields.find((f) => f.key === k);
 
@@ -426,6 +429,7 @@ export default async function RepeaterPage({
                     canReboot={caps.has("repeater:reboot")}
                     repeaterId={rep.id}
                     repeaterName={rep.name}
+                    fields={fields}
                   />
                 ) : null}
                 <SettingsForm
@@ -458,7 +462,8 @@ export default async function RepeaterPage({
                             <ul className="grid gap-0.5 text-[13px] text-foreground-2">
                               {c.changes.map((ch) => (
                                 <li key={ch.key}>
-                                  {ch.label}: {valueText(ch.from, ch.unit)} → {valueText(ch.to, ch.unit)}
+                                  {ch.label}: {valueText(ch.from, ch.unit, field(ch.key))} →{" "}
+                                  {valueText(ch.to, ch.unit, field(ch.key))}
                                   {ch.outcome && ch.outcome !== "applied" ? (
                                     <span className="text-warning-fg">
                                       {" "}
@@ -576,6 +581,7 @@ export default async function RepeaterPage({
               db={ctx.db}
               repeater={rep}
               radioName={radio.name}
+              {...(radioHashSize ? { radioHashSize } : {})}
               canManage={caps.has("config:write")}
               canTest={trusted}
             />
@@ -672,8 +678,10 @@ const outcomeLabel: Record<NonNullable<ChangeRecord["outcome"]>, string> = {
   failed: "Failed",
 };
 
-function valueText(v: ConfigValue | null, unit?: string): string {
+function valueText(v: ConfigValue | null, unit?: string, field?: ConfigFieldDescriptor): string {
   if (v === null || v === undefined || v === "") return "—";
+  const option = field?.options?.find((o) => o.value === String(v));
+  if (option) return option.label;
   if (typeof v === "boolean") return v ? "On" : "Off";
   return unit ? `${v} ${unit}` : String(v);
 }
@@ -703,12 +711,15 @@ function ChangeSetPanel({
   canReboot,
   repeaterId,
   repeaterName,
+  fields,
 }: {
   set: { status: string; changes: ChangeRecord[]; requesterName: string | null };
   canReboot: boolean;
   repeaterId: string;
   repeaterName: string;
+  fields: ConfigFieldDescriptor[];
 }) {
+  const field = (k: string) => fields.find((f) => f.key === k);
   const running = set.status === "applying";
   const reboot = !running && set.changes.some((c) => c.needsReboot && c.outcome === "applied");
   return (
@@ -735,7 +746,7 @@ function ChangeSetPanel({
           <li key={c.key} className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <span className="font-medium">{c.label}</span>
             <span className="text-muted-foreground">
-              {valueText(c.from, c.unit)} → {valueText(c.to, c.unit)}
+              {valueText(c.from, c.unit, field(c.key))} → {valueText(c.to, c.unit, field(c.key))}
             </span>
             {c.outcome ? (
               <Badge

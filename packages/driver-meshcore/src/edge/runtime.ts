@@ -13,8 +13,10 @@ import {
 import type {
   DiscoveredNode,
   Operation,
+  PathHashSize,
   RadioContacts,
   RadioInfo,
+  RadioSettings,
   Route,
   TransportConfig,
 } from "@atalaya/protocol";
@@ -194,15 +196,22 @@ class MeshcoreRadio implements RadioRuntime {
 
   // ---- link ------------------------------------------------------------------------------
 
-  /** Opens the link. A probe (radio test) only reads: it does not set the contact policy. */
-  async connect(signal?: AbortSignal, { probe = false } = {}): Promise<RadioInfo> {
+  /** Opens the link. A probe (radio test) only reads: it sets neither the contact policy nor settings. */
+  async connect(
+    signal?: AbortSignal,
+    { probe = false, settings = {} }: { probe?: boolean; settings?: RadioSettings } = {},
+  ): Promise<RadioInfo> {
     const conn = this.opts.createConnection(this.transport);
     this.#conn = conn;
     try {
       const deviceInfo = await open(conn, signal);
       const { info, manualAdd } = await this.#identify(conn, deviceInfo, signal);
       this.#selfKey = info.publicKey;
-      if (!probe) info.contacts = await this.#contactPolicy(conn, manualAdd, deviceInfo, signal);
+      if (deviceInfo?.pathHashSize) info.pathHashSize = deviceInfo.pathHashSize as PathHashSize;
+      if (!probe) {
+        info.contacts = await this.#contactPolicy(conn, manualAdd, deviceInfo, signal);
+        await this.#applySettings(conn, info, settings, signal);
+      }
       this.#listen(conn);
       await abortable(conn.setDeviceTime(Math.floor(Date.now() / 1000)), signal).catch(() => undefined);
       void this.#drain();
@@ -340,6 +349,23 @@ class MeshcoreRadio implements RadioRuntime {
         policy: "failed",
         error: (err as Error).message.slice(0, 200),
       };
+    }
+  }
+
+  /** Sets what the server keeps for this radio, where it differs. Never fails the connect. */
+  async #applySettings(conn: Connection, info: RadioInfo, settings: RadioSettings, signal?: AbortSignal) {
+    const want = settings.pathHashSize;
+    if (!want || want === info.pathHashSize) return;
+    if (!info.pathHashSize) {
+      info.settingsError = "This firmware has no path hash size. Update the radio to v1.14 or later.";
+      return;
+    }
+    try {
+      await this.#set(conn, [Cmd.SetPathHashMode, 0, want - 1], "set its path hash size", signal);
+      info.pathHashSize = want;
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      info.settingsError = (err as Error).message.slice(0, 200);
     }
   }
 

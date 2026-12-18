@@ -84,7 +84,9 @@ class RadioLink {
     try {
       await checkTransport(this.spec.transport, this.mgr.allowedHosts);
       const runtime = factoryFor(this.spec.technology).create(this.spec.transport);
-      const info = await runtime.connect(AbortSignal.timeout(RADIO_TEST_TIMEOUT_MS));
+      const info = await runtime.connect(AbortSignal.timeout(RADIO_TEST_TIMEOUT_MS), {
+        ...(this.spec.settings ? { settings: this.spec.settings } : {}),
+      });
       if (info.publicKey !== this.spec.publicKey) {
         await runtime.disconnect().catch(() => undefined);
         throw new Error(
@@ -112,6 +114,11 @@ class RadioLink {
         this.mgr.log.warn(
           { radioId: this.spec.radioId, policy: contacts.policy, err: contacts.error },
           "radio does not follow the contact policy (repeaters only, overwrite oldest)",
+        );
+      if (info.settingsError)
+        this.mgr.log.warn(
+          { radioId: this.spec.radioId, err: info.settingsError },
+          "could not set the radio's settings",
         );
       this.runtime = runtime;
       this.info = info;

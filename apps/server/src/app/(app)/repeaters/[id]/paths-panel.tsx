@@ -27,6 +27,8 @@ interface Props {
     routeFailStreak: number;
   };
   radioName: string;
+  /** The hop hash size the radio uses for floods, so for the paths it learns: as it reports it. */
+  radioHashSize?: number;
   canManage: boolean;
   /** Commands need a trusted radio. */
   canTest: boolean;
@@ -56,6 +58,17 @@ function Hops({ route, names }: { route: StoredRoute; names: Map<string, string>
 
 const hopCount = (r: StoredRoute) => (r.kind === "flood" ? "—" : String(r.path.length / 2 / r.hashSize));
 
+/** Hops, and the hash size where there is a hop to hash. */
+function hopsCell(r: StoredRoute) {
+  const n = hopCount(r);
+  if (r.kind === "flood" || n === "0") return n;
+  return (
+    <span>
+      {n} <span className="text-muted-foreground">· {r.hashSize}-byte</span>
+    </span>
+  );
+}
+
 function rate(successes: number, failures: number) {
   const n = successes + failures;
   if (!n) return <span className="text-muted-foreground">Not used yet</span>;
@@ -75,7 +88,7 @@ const SOURCE: Record<string, string> = {
   added: "Added by hand",
 };
 
-export async function PathsPanel({ db, repeater: rep, radioName, canManage, canTest }: Props) {
+export async function PathsPanel({ db, repeater: rep, radioName, radioHashSize, canManage, canTest }: Props) {
   const { rows, names } = await routesOf(db, rep);
   const current = rep.route ? routeKey(rep.route) : undefined;
   const next = rep.routeNext ? routeKey(rep.routeNext) : undefined;
@@ -100,7 +113,9 @@ export async function PathsPanel({ db, repeater: rep, radioName, canManage, canT
               <p className="text-xs text-muted-foreground">
                 {rep.route.kind === "flood"
                   ? "No path stored: the next command floods, and the reply teaches the radio one."
-                  : `${hopCount(rep.route)} hop${hopCount(rep.route) === "1" ? "" : "s"}, sent direct.`}{" "}
+                  : hopCount(rep.route) === "0"
+                    ? "Heard directly, sent direct."
+                    : `${hopCount(rep.route)} hop${hopCount(rep.route) === "1" ? "" : "s"} with ${rep.route.hashSize}-byte hashes, sent direct.`}{" "}
                 Read {timeAgo(rep.routeReportedAt)}.
               </p>
             </div>
@@ -191,7 +206,7 @@ export async function PathsPanel({ db, repeater: rep, radioName, canManage, canT
                         </span>
                       </div>
                     </TD>
-                    <TD>{hopCount(r.route)}</TD>
+                    <TD className="whitespace-nowrap">{hopsCell(r.route)}</TD>
                     <TD className="whitespace-nowrap">{rate(r.successes, r.failures)}</TD>
                     <TD className="whitespace-nowrap">
                       {r.successes ? `${(r.replyMsTotal / r.successes / 1000).toFixed(1)} s` : "—"}
@@ -233,12 +248,13 @@ export async function PathsPanel({ db, repeater: rep, radioName, canManage, canT
             <CardTitle className="text-[17px]">Add a path</CardTitle>
             <CardDescription>
               A route you know works: each relay&apos;s hash in order, from {radioName} to the repeater.
-              Hashes are the first 1, 2 or 3 bytes of a relay&apos;s public key. Leave it empty for a repeater
-              heard directly.
+              Hashes are the first 1, 2 or 3 bytes of a relay&apos;s public key
+              {radioHashSize ? `; ${radioName} learns paths with ${radioHashSize}-byte hashes` : ""}. Leave it
+              empty for a repeater heard directly.
             </CardDescription>
           </CardHeader>
           <CardContent>
-            <AddPathForm repeaterId={rep.id} />
+            <AddPathForm repeaterId={rep.id} hashSize={radioHashSize ?? 1} />
           </CardContent>
         </Card>
       ) : null}

@@ -4,6 +4,7 @@ import type {
   Operation,
   OperationErrorCode,
   RadioInfo,
+  RadioSettings,
   Route,
   TransportConfig,
 } from "@atalaya/protocol";
@@ -51,7 +52,8 @@ export interface ExecuteOptions {
 
 /** One connected radio. */
 export interface RadioRuntime {
-  connect(signal?: AbortSignal): Promise<RadioInfo>;
+  /** Opens the link, and sets `settings` on the radio where they differ. */
+  connect(signal?: AbortSignal, opts?: { settings?: RadioSettings }): Promise<RadioInfo>;
   disconnect(): Promise<void>;
   discoverNodes(signal?: AbortSignal): Promise<DiscoveredNode[]>;
   /** Runs one operation against `target` (a node's public key) or the radio itself. */

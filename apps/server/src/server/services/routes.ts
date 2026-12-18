@@ -69,6 +69,11 @@ export function pickRoute(
     )[0]?.route;
 }
 
+/** A route with no hops is the same at any hash size: kept at size 1, so it is recorded once. */
+export function normalRoute(r: StoredRoute): StoredRoute {
+  return r.kind === "direct" && r.path === "" && r.hashSize !== 1 ? { ...r, hashSize: 1 } : r;
+}
+
 const sameRoute = (a: StoredRoute | null | undefined, b: StoredRoute | null | undefined) =>
   !!a && !!b && routeKey(a) === routeKey(b);
 
@@ -78,7 +83,11 @@ const sameRoute = (a: StoredRoute | null | undefined, b: StoredRoute | null | un
  */
 export async function recordCommandRoute(db: Database, redis: Ctx["redis"], r: Payload<"cmd.result">) {
   if (!r.route) return;
-  const report = r.route;
+  const report = {
+    ...r.route,
+    ...(r.route.used ? { used: normalRoute(r.route.used) } : {}),
+    ...(r.route.now ? { now: normalRoute(r.route.now) } : {}),
+  };
   const [cmd] = await db
     .select({
       repeaterId: commands.repeaterId,
