@@ -72,6 +72,12 @@ interface Connection {
   /** Token bucket for incoming frames. */
   tokens: number;
   refilledAt: number;
+  /**
+   * The edge's messages, handled one at a time in the order sent. A later message must not land
+   * before an earlier one: a radio's "connected" status overwritten by the sync ack's "connecting"
+   * left it shown as connecting while it was connected.
+   */
+  inbox: Promise<void>;
 }
 
 /** Frames an edge may send in a burst, and per second after that. Real edges send a few a second. */
@@ -166,6 +172,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
       protocolVersion: 0,
       tokens: MESSAGE_BURST,
       refilledAt: Date.now(),
+      inbox: Promise.resolve(),
     };
     // Listeners first, so no frame is missed while presence is being recorded.
     const helloTimer = setTimeout(() => {
@@ -189,8 +196,10 @@ export function createGateway(deps: GatewayDeps): Gateway {
         log.warn({ edgeId, err: (err as Error).message }, "protocol error");
         return void ws.close(CloseCode.ProtocolError, (err as ProtocolError).message.slice(0, 120));
       }
-      handleMessage(c, msg).catch((err: Error) =>
-        log.error({ edgeId, type: msg.type, err: err.message }, "message handling failed"),
+      c.inbox = c.inbox.then(() =>
+        handleMessage(c, msg).catch((err: Error) =>
+          log.error({ edgeId, type: msg.type, err: err.message }, "message handling failed"),
+        ),
       );
     });
     ws.on("close", (code) => {

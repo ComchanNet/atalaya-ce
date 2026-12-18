@@ -7,6 +7,11 @@ commits; its notes start with the section here headed with that version.
 
 ## Unreleased
 
+### Server
+
+- Each edge's messages are handled in the order the edge sent them. Out of order, a radio could
+  be shown as connecting after its edge reconnected, though it was connected.
+
 ### Edge
 
 - Each companion radio is set, whenever the edge connects to it, to add only repeaters to its

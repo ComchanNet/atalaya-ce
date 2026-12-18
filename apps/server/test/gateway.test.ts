@@ -282,6 +282,41 @@ describe("edge connectivity across replicas", () => {
     expect(status).toBe(401);
   });
 
+  it("applies an edge's messages in the order it sent them", async () => {
+    const { edge, key } = await svc.createEdge(ctx, "ordered edge");
+    const radio = await svc.createRadio(ctx, edge.id, {
+      name: "ordered radio",
+      technology: "meshcore",
+      transport: { kind: "simulated", seed: `ordered-${process.pid}`, repeaters: 1 },
+    });
+    const ws = new WebSocket(replicas[0]!.url, { headers: { authorization: `Bearer ${key}` } });
+    const welcomed = new Promise<void>((resolve) =>
+      ws.on("message", (d) => {
+        if (JSON.parse(String(d)).type === "welcome") resolve();
+      }),
+    );
+    await new Promise<void>((resolve) => ws.on("open", () => resolve()));
+    ws.send(
+      encode("hello", {
+        protocolVersion: PROTOCOL_VERSION,
+        agentVersion: "test",
+        technologies: ["meshcore"],
+        serialPorts: [],
+        radioSetVersion: 0,
+      }),
+    );
+    await welcomed;
+    // The ack's handler has more to do than the status's: unordered, the ack landed last.
+    for (let i = 0; i < 5; i++) {
+      ws.send(encode("radio.sync.ack", { version: 0, radios: [{ radioId: radio.id, state: "connecting" }] }));
+      ws.send(encode("radio.status", { radioId: radio.id, state: "connected" }));
+      await waitFor(async () => (await radioRow(radio.id)).linkStatus === "connected");
+      await new Promise((r) => setTimeout(r, 300));
+      expect((await radioRow(radio.id)).linkStatus).toBe("connected");
+    }
+    ws.close();
+  });
+
   it("closes a socket that sends an invalid frame", async () => {
     const { key } = await svc.createEdge(ctx, "noisy edge");
     const code = await new Promise<number>((resolve) => {
