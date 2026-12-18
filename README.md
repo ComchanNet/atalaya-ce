@@ -51,6 +51,17 @@ for the password again.
 To try two server replicas, add `--profile replicas` (the second one listens on port 3001) and set
 `ATALAYA_EDGE_SERVER=server-2` to connect the edge through it.
 
+### Changing settings
+
+A repeater's **Device Settings** tab is a form built from the driver's field list. Edit any values,
+then **Save changes** to review them. Only changed fields are sent: one `set` command each over
+LoRa, then one `get` each to check the repeater took it. Each field is reported as applied, failed,
+not read back, or read back differently. Radio parameters (frequency, bandwidth, spreading factor,
+coding rate) can strand a repeater off the mesh after a reboot, so they are Admin-only and need the
+repeater's name typed to confirm. If someone else changed the same field since you opened the form,
+nothing is sent and the clash is shown. One change runs at a time per repeater, and **Settings
+history** shows who changed what and compares any two snapshots.
+
 ### Properties and sharing
 
 Under **Settings → Properties**, group repeaters into properties (a site, a customer). Share a whole

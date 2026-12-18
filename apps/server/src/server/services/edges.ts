@@ -211,6 +211,8 @@ export interface CommandInput {
   operations: Operation[];
   targetPublicKey?: string;
   repeaterId?: string;
+  /** The settings change this command applies. */
+  changeSetId?: string;
   priority?: CommandPriority;
   timeoutMs?: number;
   origin?: "user" | "scheduler" | "system";
@@ -259,6 +261,7 @@ export async function issueCommand(
       edgeId: radio.edgeId,
       radioId: radio.id,
       repeaterId: input.repeaterId ?? null,
+      changeSetId: input.changeSetId ?? null,
       targetPublicKey: input.targetPublicKey ?? null,
       kind: input.kind,
       operations: redacted,

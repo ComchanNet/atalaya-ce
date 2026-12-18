@@ -5,6 +5,7 @@ import { z } from "zod";
 import { auditUserAction } from "@/server/audit";
 import { actionCtx, actionFailure } from "@/server/action-context";
 import type { ActionState } from "@/server/errors";
+import { applyConfig, type ConflictRecord } from "@/server/services/config";
 import type { Ctx } from "@/server/services/edges";
 import * as svc from "@/server/services/repeaters";
 
@@ -125,6 +126,52 @@ export async function refreshContactsAction(formData: FormData): Promise<ActionS
   try {
     const { delivered } = await svc.discoverOnRadio(c, id.parse(formData.get("radioId")));
     return delivered ? { ok: true } : { ok: false, message: "The edge is offline." };
+  } catch (error) {
+    return failure(error);
+  }
+}
+
+export type ApplyConfigState = {
+  ok: boolean;
+  message?: string;
+  fieldErrors?: Record<string, string>;
+  conflicts?: ConflictRecord[];
+} | null;
+
+/** Sends the edited settings: only fields the person changed, each checked against the form's snapshot. */
+export async function applyConfigAction(input: {
+  repeaterId: string;
+  baseSnapshotId: string;
+  values: Record<string, string | boolean>;
+  confirm?: string;
+}): Promise<ApplyConfigState> {
+  const c = await ctx();
+  const parsed = z
+    .object({
+      repeaterId: id,
+      baseSnapshotId: id,
+      values: z
+        .record(z.string().max(64), z.union([z.string().max(200), z.boolean()]))
+        .refine((v) => Object.keys(v).length <= 64, "Too many fields."),
+      confirm: z.string().max(100).optional(),
+    })
+    .safeParse(input);
+  if (!parsed.success) return { ok: false, message: "The form was not valid. Reload and try again." };
+  try {
+    const r = await applyConfig(c, parsed.data.repeaterId, parsed.data);
+    revalidatePath(`/repeaters/${parsed.data.repeaterId}`);
+    if (r.ok)
+      return {
+        ok: true,
+        message: `Sending ${r.changes.length} change${r.changes.length === 1 ? "" : "s"}. Each is read back to check it.`,
+      };
+    if ("conflicts" in r)
+      return {
+        ok: false,
+        conflicts: r.conflicts,
+        message: "Someone changed the same settings since you opened the form. Nothing was sent.",
+      };
+    return { ok: false, fieldErrors: r.fieldErrors, message: Object.values(r.fieldErrors)[0] };
   } catch (error) {
     return failure(error);
   }

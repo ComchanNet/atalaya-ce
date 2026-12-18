@@ -6,6 +6,9 @@ import { notFound } from "next/navigation";
 import { ActionButton } from "@/components/action-button";
 import { CommandStatusBadge, RepeaterStatusBadge } from "@/components/status-badges";
 import { Alert } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Select } from "@/components/ui/input";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
 import { timeAgo } from "@/lib/format";
@@ -14,12 +17,19 @@ import { SharingPanel } from "@/components/sharing/sharing-panel";
 import { actionCtx } from "@/server/action-context";
 import { requireProperty } from "@/server/dal";
 import { definitions } from "@/server/drivers";
+import {
+  changeHistory,
+  compareSnapshots,
+  snapshotHistory,
+  type ChangeRecord,
+} from "@/server/services/config";
 import { ownProperties } from "@/server/services/properties";
 import { repeaterDetail, type SnapshotConfig } from "@/server/services/repeaters";
 import { readConfigAction, rebootAction, removeRepeaterAction, sendAdvertAction } from "../actions";
 import { RepeaterWorkspace } from "../workspace";
 import { EnrolForm } from "./enrol-form";
 import { PropertySelect } from "./property-select";
+import { SettingsForm, type FieldView } from "./settings-form";
 
 export const metadata: Metadata = { title: "Repeater" };
 
@@ -75,6 +85,12 @@ function commandSummary(c: { kind: string; operations: unknown; error: string | 
     const total = results.length - 2;
     return failed.length ? `${total - failed.length} of ${total} read` : `${total} values read`;
   }
+  if (c.kind === "config.apply") {
+    const ops = (c.operations ?? []) as { kind: string; command?: string }[];
+    const sets = ops.filter((o) => o.command?.startsWith("set ")).length;
+    const refused = results.filter((r) => !r.ok).length;
+    return `${sets} sent${refused ? ` · ${refused} step${refused === 1 ? "" : "s"} failed` : ", read back"}`;
+  }
   if (failed.length) return failed[0]!.error ?? "failed";
   const last = results.at(-1)?.data;
   if (c.kind === "enrol") {
@@ -89,7 +105,7 @@ export default async function RepeaterPage({
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ tab?: string }>;
+  searchParams: Promise<{ tab?: string; from?: string; to?: string }>;
 }) {
   const [{ id }, sp, ctx] = await Promise.all([params, searchParams, actionCtx()]);
   if (!/^[0-9a-f-]{36}$/.test(id)) notFound();
@@ -119,7 +135,6 @@ export default async function RepeaterPage({
   const config = snapshot?.config as SnapshotConfig | undefined;
   const firmware = rep.firmwareVersion ?? undefined;
   const fields = driver.configFields(firmware ? { firmware } : {}).filter((f) => !f.writeOnly);
-  const groups = [...new Set(fields.map((f) => f.group))];
   const values = config?.values ?? {};
   const missing = Object.values(config?.fields ?? {}).filter(
     (s) => s.status !== "ok" && s.status !== "unsupported",
@@ -127,6 +142,50 @@ export default async function RepeaterPage({
   const trusted = ["reading", "ready", "partial", "read_failed"].includes(rep.status);
   const busy = rep.status === "pending" || rep.status === "reading";
   const field = (k: string) => fields.find((f) => f.key === k);
+
+  const settingsTab = tab === "settings" && !!config;
+  const [changes, snapshots] = settingsTab
+    ? await Promise.all([changeHistory(ctx.db, rep.id), snapshotHistory(ctx.db, rep.id)])
+    : [[], []];
+  const latest = changes.find((c) => c.status !== "conflict");
+  const applying = latest?.status === "applying";
+  const recent = latest && (applying || finishedWithin(latest.completedAt, 15 * 60_000)) ? latest : undefined;
+  const canWrite = caps.has("config:write");
+  const formFields: FieldView[] = driver
+    .configFields(firmware ? { firmware } : {})
+    .filter((f) => canWrite || !f.writeOnly)
+    .map((f) => {
+      const st = config?.fields[f.key]?.status;
+      return {
+        ...f,
+        readState: f.writeOnly || st === "ok" ? "ok" : st === "unsupported" ? "unsupported" : "missing",
+        ...(st === "timeout" ? { readLabel: "No reply" } : st === "error" ? { readLabel: "Error" } : {}),
+        ...(f.danger === "dangerous" && !caps.has("config:write:dangerous")
+          ? { locked: "Only an Admin or the owner can change it." }
+          : {}),
+      };
+    });
+  const paused = applying
+    ? "A change is being applied. Wait for it to finish."
+    : rep.status === "reading"
+      ? "A read is running. Wait for it to finish."
+      : rep.status !== "ready" && rep.status !== "partial"
+        ? "Settings can be changed once the repeater is ready."
+        : undefined;
+  // Compare two snapshots: the chosen ones, or the two newest.
+  const compareTo = snapshots.find((x) => x.id === sp.to) ?? snapshots[0];
+  const compareFrom = snapshots.find((x) => x.id === sp.from) ?? snapshots[1];
+  const compared =
+    compareFrom && compareTo && compareFrom.id !== compareTo.id
+      ? await compareSnapshots(ctx, rep.id, compareFrom.id, compareTo.id)
+      : undefined;
+  const differences = compared
+    ? fields.filter((f) => {
+        const a = compared.from.config.values[f.key];
+        const b = compared.to.config.values[f.key];
+        return a === undefined || b === undefined ? a !== b : String(a) !== String(b);
+      })
+    : [];
 
   const stats: [string, string][] = [
     ["Firmware", firmware ? `v${firmware}` : "—"],
@@ -271,7 +330,9 @@ export default async function RepeaterPage({
               <CardTitle className="text-[17px]">Current state</CardTitle>
               <CardDescription>
                 {snapshot
-                  ? `From the settings read ${timeAgo(snapshot.capturedAt)}`
+                  ? snapshot.source === "apply"
+                    ? `As read back after the change ${timeAgo(snapshot.capturedAt)}`
+                    : `From the settings read ${timeAgo(snapshot.capturedAt)}`
                   : "Appears once the settings have been read."}
               </CardDescription>
             </CardHeader>
@@ -336,50 +397,116 @@ export default async function RepeaterPage({
                     </ActionButton>
                   </Alert>
                 ) : null}
-                <p className="text-[13px] text-muted-foreground">
-                  Read-only for now. Changing settings, with review and verification, arrives in the next
-                  release.
-                </p>
-                {groups.map((g) => (
-                  <fieldset key={g} className="rounded-[20px] border border-border bg-card px-5 pb-3 pt-1">
-                    <legend className="px-1 font-display text-base font-semibold">{g}</legend>
-                    <dl className="divide-y divide-[#F0EEF7]">
-                      {fields
-                        .filter((f) => f.group === g)
-                        .map((f) => {
-                          const st = config.fields[f.key];
-                          return (
-                            <div
-                              key={f.key}
-                              className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2.5"
-                            >
-                              <dt className="text-sm">
-                                {f.label}
-                                {f.help ? (
-                                  <span className="block text-xs text-muted-foreground">{f.help}</span>
-                                ) : null}
-                              </dt>
-                              <dd className="text-right text-sm font-medium">
-                                {st?.status === "unsupported" ? (
-                                  <span className="text-muted-foreground">Not on this firmware</span>
-                                ) : st && st.status !== "ok" ? (
-                                  <span className="text-warning-fg" title={st.detail}>
-                                    {st.status === "timeout"
-                                      ? "No reply"
-                                      : st.status === "not_read"
-                                        ? "Not read"
-                                        : "Error"}
-                                  </span>
-                                ) : (
-                                  show(f, values[f.key])
-                                )}
-                              </dd>
+                {recent ? (
+                  <ChangeSetPanel
+                    set={recent}
+                    canReboot={caps.has("repeater:reboot")}
+                    repeaterId={rep.id}
+                    repeaterName={rep.name}
+                  />
+                ) : null}
+                <SettingsForm
+                  repeaterId={rep.id}
+                  repeaterName={rep.name}
+                  radioName={radio.name}
+                  snapshotId={snapshot!.id}
+                  values={values}
+                  fields={formFields}
+                  canWrite={canWrite}
+                  {...(paused ? { paused } : {})}
+                />
+                <Card>
+                  <CardHeader>
+                    <CardTitle className="text-[17px]">Settings history</CardTitle>
+                    <CardDescription>Who changed what, and how each change was read back.</CardDescription>
+                  </CardHeader>
+                  <CardContent className="grid gap-5">
+                    {changes.length === 0 ? (
+                      <p className="text-[13px] text-muted-foreground">No changes yet.</p>
+                    ) : (
+                      <ul className="divide-y divide-border-soft rounded-xl border border-border">
+                        {changes.map((c) => (
+                          <li key={c.id} className="grid gap-1 px-4 py-3">
+                            <div className="flex flex-wrap items-center gap-2 text-sm">
+                              <span className="font-semibold">{c.requesterName ?? "Someone"}</span>
+                              <span className="text-muted-foreground">{timeFmt.format(c.createdAt)}</span>
+                              <ChangeSetBadge status={c.status} />
                             </div>
-                          );
-                        })}
-                    </dl>
-                  </fieldset>
-                ))}
+                            <ul className="grid gap-0.5 text-[13px] text-foreground-2">
+                              {c.changes.map((ch) => (
+                                <li key={ch.key}>
+                                  {ch.label}: {valueText(ch.from, ch.unit)} → {valueText(ch.to, ch.unit)}
+                                  {ch.outcome && ch.outcome !== "applied" ? (
+                                    <span className="text-warning-fg">
+                                      {" "}
+                                      · {outcomeLabel[ch.outcome]}
+                                      {ch.detail ? ` (${ch.detail})` : ""}
+                                    </span>
+                                  ) : null}
+                                </li>
+                              ))}
+                            </ul>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    {snapshots.length > 1 ? (
+                      <form method="get" className="grid gap-3">
+                        <input type="hidden" name="tab" value="settings" />
+                        <p className="text-sm font-medium">Compare snapshots</p>
+                        <div className="flex flex-wrap items-end gap-2">
+                          {(["from", "to"] as const).map((side) => (
+                            <label key={side} className="grid gap-1 text-[13px]">
+                              {side === "from" ? "From" : "To"}
+                              <Select
+                                name={side}
+                                defaultValue={(side === "from" ? compareFrom : compareTo)?.id}
+                                className="w-auto min-w-64"
+                              >
+                                {snapshots.map((x) => (
+                                  <option key={x.id} value={x.id}>
+                                    {timeFmt.format(x.capturedAt)} · {sourceLabel(x)}
+                                  </option>
+                                ))}
+                              </Select>
+                            </label>
+                          ))}
+                          <Button type="submit" variant="outline">
+                            Compare
+                          </Button>
+                        </div>
+                        {compared ? (
+                          differences.length === 0 ? (
+                            <p className="text-[13px] text-muted-foreground">No differences.</p>
+                          ) : (
+                            <Table>
+                              <THead>
+                                <TR>
+                                  <TH>Setting</TH>
+                                  <TH>From</TH>
+                                  <TH>To</TH>
+                                </TR>
+                              </THead>
+                              <TBody>
+                                {differences.map((f) => (
+                                  <TR key={f.key}>
+                                    <TD>{f.label}</TD>
+                                    <TD className="text-foreground-2">
+                                      {show(f, compared.from.config.values[f.key])}
+                                    </TD>
+                                    <TD className="font-medium">
+                                      {show(f, compared.to.config.values[f.key])}
+                                    </TD>
+                                  </TR>
+                                ))}
+                              </TBody>
+                            </Table>
+                          )
+                        ) : null}
+                      </form>
+                    ) : null}
+                  </CardContent>
+                </Card>
               </div>
             )
           ) : tab === "sharing" ? (
@@ -488,5 +615,121 @@ export default async function RepeaterPage({
         </div>
       ) : null}
     </RepeaterWorkspace>
+  );
+}
+
+/** Whether a change finished within the last `ms`. */
+function finishedWithin(at: Date | null, ms: number): boolean {
+  return !!at && Date.now() - at.getTime() < ms;
+}
+
+const outcomeLabel: Record<NonNullable<ChangeRecord["outcome"]>, string> = {
+  applied: "Applied",
+  mismatch: "Read back differently",
+  unverified: "Not read back",
+  failed: "Failed",
+};
+
+function valueText(v: ConfigValue | null, unit?: string): string {
+  if (v === null || v === undefined || v === "") return "—";
+  if (typeof v === "boolean") return v ? "On" : "Off";
+  return unit ? `${v} ${unit}` : String(v);
+}
+
+function sourceLabel(x: { source: string; origin: string | null; requesterName: string | null }) {
+  const what =
+    { read: "Read", apply: "After a change", verify: "Verified", drift: "Drift check" }[x.source] ?? x.source;
+  return x.origin === "user" && x.requesterName ? `${what} by ${x.requesterName}` : what;
+}
+
+function ChangeSetBadge({ status }: { status: string }) {
+  if (status === "applied") return <Badge variant="success">Applied</Badge>;
+  if (status === "applying" || status === "pending")
+    return (
+      <Badge variant="primary" pulse>
+        Applying
+      </Badge>
+    );
+  if (status === "partial") return <Badge variant="warning">Partly applied</Badge>;
+  if (status === "conflict") return <Badge>Not sent · conflict</Badge>;
+  return <Badge variant="destructive">Failed</Badge>;
+}
+
+/** The newest change: progress while it runs, then the outcome of each field. */
+function ChangeSetPanel({
+  set,
+  canReboot,
+  repeaterId,
+  repeaterName,
+}: {
+  set: { status: string; changes: ChangeRecord[]; requesterName: string | null };
+  canReboot: boolean;
+  repeaterId: string;
+  repeaterName: string;
+}) {
+  const running = set.status === "applying";
+  const reboot = !running && set.changes.some((c) => c.needsReboot && c.outcome === "applied");
+  return (
+    <div
+      className={cn(
+        "grid gap-2 rounded-[20px] border px-5 py-4",
+        running ? "border-info-line bg-info-bg" : "border-border bg-surface",
+      )}
+      role="status"
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-display text-base font-semibold">
+          {running
+            ? `Applying ${set.changes.length} change${set.changes.length === 1 ? "" : "s"}`
+            : "Last change"}
+        </span>
+        <ChangeSetBadge status={set.status} />
+        {set.requesterName ? (
+          <span className="text-[13px] text-muted-foreground">by {set.requesterName}</span>
+        ) : null}
+      </div>
+      <ul className="grid gap-1 text-sm">
+        {set.changes.map((c) => (
+          <li key={c.key} className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="font-medium">{c.label}</span>
+            <span className="text-muted-foreground">
+              {valueText(c.from, c.unit)} → {valueText(c.to, c.unit)}
+            </span>
+            {c.outcome ? (
+              <Badge
+                dot={false}
+                variant={
+                  c.outcome === "applied" ? "success" : c.outcome === "failed" ? "destructive" : "warning"
+                }
+                title={c.detail}
+              >
+                {outcomeLabel[c.outcome]}
+              </Badge>
+            ) : (
+              <span className="text-xs text-muted-foreground">waiting…</span>
+            )}
+            {c.detail && c.outcome !== "applied" ? (
+              <span className="text-xs text-muted-foreground">{c.detail}</span>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+      {reboot ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-2">
+          <p className="text-[13px] text-foreground-2">
+            Radio changes take effect after {repeaterName} reboots.
+          </p>
+          {canReboot ? (
+            <ActionButton
+              action={rebootAction}
+              fields={{ repeaterId }}
+              confirm={`Reboot ${repeaterName} now? It comes back on the new radio settings, and only nodes using the same settings can reach it.`}
+            >
+              Reboot now
+            </ActionButton>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
   );
 }

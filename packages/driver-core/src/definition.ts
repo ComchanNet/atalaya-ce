@@ -57,6 +57,19 @@ export interface ConfigChange {
   to: ConfigValue;
 }
 
+/**
+ * What became of one change. `applied`: set and read back as asked (write-only fields: set).
+ * `mismatch`: set, but read back as something else. `unverified`: set, but the read-back failed.
+ * `failed`: the node refused it or did not answer.
+ */
+export type ChangeOutcome = "applied" | "mismatch" | "unverified" | "failed";
+
+export interface ApplyResult {
+  outcomes: Record<string, { outcome: ChangeOutcome; detail?: string }>;
+  /** What the verify step read back, to merge into the current snapshot. */
+  verified: ConfigReadResult;
+}
+
 /** Common telemetry metrics; anything else goes in `extra`. */
 export interface NormalizedTelemetry {
   batteryMv?: number;
@@ -106,6 +119,15 @@ export interface TechnologyDefinition {
   planConfigApply(changes: ConfigChange[], current: ConfigValues, ctx?: PlanContext): Operation[];
   /** Re-reads only what changed. */
   planVerify(changes: ConfigChange[], ctx?: PlanContext): Operation[];
+  /** One command: the apply operations, then the verify reads (one login). */
+  planApplyAndVerify(changes: ConfigChange[], current: ConfigValues, ctx?: PlanContext): Operation[];
+  /** Per-change outcomes of a `planApplyAndVerify` command. */
+  interpretApply(
+    changes: ConfigChange[],
+    operations: Operation[],
+    results: OperationResult[],
+    ctx?: PlanContext,
+  ): ApplyResult;
   /** Makes the node trust the radio; the password travels separately in `credential.set`. */
   planEnrol(): Operation[];
 

@@ -14,8 +14,10 @@ import { fileURLToPath } from "node:url";
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import {
   commands,
+  configChangeSets,
   configSnapshots,
   createDatabase,
+  grants,
   discoveredNodes,
   radios,
   repeaters,
@@ -37,6 +39,7 @@ import { keys } from "@/server/gateway/bus";
 import { createGateway, type Gateway } from "@/server/gateway/gateway";
 import { sealKeyFrom } from "@/server/secrets";
 import * as svc from "@/server/services/edges";
+import * as cfg from "@/server/services/config";
 import * as reps from "@/server/services/repeaters";
 
 const sealKey = sealKeyFrom("integration-test-secret-integration-test-secret");
@@ -397,4 +400,175 @@ describe("adding repeaters", () => {
     ).rejects.toThrow(/offline/);
     expect(await db.select().from(repeaters).where(eq(repeaters.radioId, radio.id))).toHaveLength(0);
   });
+});
+
+describe("changing settings", () => {
+  const changeSet = async (id: string) =>
+    (await db.select().from(configChangeSets).where(eq(configChangeSets.id, id)))[0]!;
+  const finished = (id: string) =>
+    waitFor(async () => {
+      const c = await changeSet(id);
+      return c.status !== "applying" ? c : null;
+    }, 30_000);
+  const applyCommand = async (changeSetId: string) =>
+    (await db.select().from(commands).where(eq(commands.changeSetId, changeSetId)))[0]!;
+  const lines = (ops: unknown) =>
+    (ops as { kind: string; command?: string }[]).map((o) => o.command ?? o.kind);
+
+  it("sends only what changed, verifies it, and keeps who changed what", async () => {
+    const { edge, key } = await svc.createEdge(ctx, "settings edge");
+    await startEdge(replicas[0]!.url, key);
+    await waitFor(() => owner(edge.id));
+    const { radio, nodes } = await addActiveRadio(edge.id, `sim-cfg-${process.pid}`, 1);
+    const { repeater } = await reps.addRepeater(ctx, {
+      radioId: radio.id,
+      publicKey: nodes[0]!.publicKey,
+      password: SIM_ADMIN_PASSWORD,
+    });
+    const ready = await waitFor(async () => {
+      const r = await repeaterRow(repeater.id);
+      return r.status === "ready" ? r : null;
+    }, 45_000);
+    const firstSnapshot = ready.currentSnapshotId!;
+    const oldName = ready.name;
+
+    // One field: one login, exactly one set and one verify get.
+    const first = await cfg.applyConfig(ctx, repeater.id, {
+      baseSnapshotId: firstSnapshot,
+      values: { name: "Hilltop North", tx: "22" }, // tx unchanged: not sent
+    });
+    if (!first.ok) throw new Error(JSON.stringify(first));
+    // While it runs, a second change, a read and a reboot wait.
+    await expect(
+      cfg.applyConfig(ctx, repeater.id, { baseSnapshotId: firstSnapshot, values: { tx: "20" } }),
+    ).rejects.toThrow(/being applied/);
+    await expect(reps.readConfig(ctx, repeater.id)).rejects.toThrow(/being applied/);
+    await expect(reps.rebootRepeater(ctx, repeater.id)).rejects.toThrow(/being applied/);
+
+    const done = await finished(first.changeSetId);
+    expect(done.status).toBe("applied");
+    expect(done.changes).toEqual([
+      expect.objectContaining({ key: "name", from: oldName, to: "Hilltop North", outcome: "applied" }),
+    ]);
+    const cmd = await applyCommand(first.changeSetId);
+    expect(cmd).toMatchObject({ kind: "config.apply", status: "succeeded", requestedBy: ctx.userId });
+    expect(lines(cmd.operations)).toEqual(["login", "set name Hilltop North", "get name"]);
+    const afterName = await repeaterRow(repeater.id);
+    expect(afterName.name).toBe("Hilltop North");
+    expect(afterName.currentSnapshotId).not.toBe(firstSnapshot);
+    const [snap] = await db
+      .select()
+      .from(configSnapshots)
+      .where(eq(configSnapshots.id, afterName.currentSnapshotId!));
+    expect(snap).toMatchObject({ source: "apply", commandId: cmd.id });
+    expect((snap!.config as unknown as reps.SnapshotConfig).values).toMatchObject({
+      name: "Hilltop North",
+      tx: 22,
+      repeat: true,
+    });
+
+    // From the stale form: the same field is a conflict and sends nothing; another field applies.
+    const stale = await cfg.applyConfig(ctx, repeater.id, {
+      baseSnapshotId: firstSnapshot,
+      values: { name: "Hilltop South" },
+    });
+    expect(stale).toMatchObject({
+      ok: false,
+      conflicts: [{ key: "name", base: oldName, current: "Hilltop North", yours: "Hilltop South" }],
+    });
+    expect((await changeSet((stale as { changeSetId: string }).changeSetId)).status).toBe("conflict");
+    const other = await cfg.applyConfig(ctx, repeater.id, {
+      baseSnapshotId: firstSnapshot,
+      values: { name: oldName === "Hilltop North" ? "x" : oldName, tx: "20" },
+    });
+    if (!other.ok) throw new Error(JSON.stringify(other));
+    expect((await finished(other.changeSetId)).status).toBe("applied");
+    expect(lines((await applyCommand(other.changeSetId)).operations)).toEqual([
+      "login",
+      "set tx 20",
+      "get tx",
+    ]);
+
+    // Radio parameters need the name typed, then go as one `set radio`.
+    const base = (await repeaterRow(repeater.id)).currentSnapshotId!;
+    expect(
+      await cfg.applyConfig(ctx, repeater.id, { baseSnapshotId: base, values: { "radio.sf": "8" } }),
+    ).toEqual({ ok: false, fieldErrors: { confirm: "Type Hilltop North to confirm." } });
+    const radioChange = await cfg.applyConfig(ctx, repeater.id, {
+      baseSnapshotId: base,
+      values: { "radio.sf": "8", "radio.bw": "62.5" },
+      confirm: "Hilltop North",
+    });
+    if (!radioChange.ok) throw new Error(JSON.stringify(radioChange));
+    const radioDone = await finished(radioChange.changeSetId);
+    expect(radioDone.changes).toEqual([
+      expect.objectContaining({ key: "radio.sf", from: 7, to: 8, needsReboot: true, outcome: "applied" }),
+    ]);
+    expect(lines((await applyCommand(radioChange.changeSetId)).operations)).toEqual([
+      "login",
+      "set radio 910.525,62.5,8,5",
+      "get radio",
+    ]);
+
+    // A write-only setting is sent sealed and never stored.
+    const guest = await cfg.applyConfig(ctx, repeater.id, {
+      baseSnapshotId: (await repeaterRow(repeater.id)).currentSnapshotId!,
+      values: { "guest.password": "visitor-7731" },
+    });
+    if (!guest.ok) throw new Error(JSON.stringify(guest));
+    expect((await finished(guest.changeSetId)).status).toBe("applied");
+    const everything = JSON.stringify([
+      await db.select().from(commands).where(eq(commands.repeaterId, repeater.id)),
+      await db.select().from(configChangeSets).where(eq(configChangeSets.repeaterId, repeater.id)),
+      await db.select().from(configSnapshots).where(eq(configSnapshots.repeaterId, repeater.id)),
+    ]);
+    expect(everything).not.toContain("visitor-7731");
+    expect(everything).toContain("set guest.password ••••••");
+
+    // Editors change safe settings only; viewers none.
+    const editorId = randomUUID();
+    const viewerId = randomUUID();
+    await db.insert(users).values([
+      { id: editorId, name: "Ed", email: "ed@example.com", username: "ed" },
+      { id: viewerId, name: "Vi", email: "vi@example.com", username: "vi" },
+    ]);
+    await db.insert(grants).values([
+      { userId: editorId, resourceType: "repeater", resourceId: repeater.id, role: "editor" },
+      { userId: viewerId, resourceType: "repeater", resourceId: repeater.id, role: "viewer" },
+    ]);
+    const now = (await repeaterRow(repeater.id)).currentSnapshotId!;
+    await expect(
+      cfg.applyConfig({ ...ctx, userId: editorId }, repeater.id, {
+        baseSnapshotId: now,
+        values: { "radio.sf": "9" },
+        confirm: "Hilltop North",
+      }),
+    ).rejects.toThrow(/Only an Admin or the owner can change Spreading factor/);
+    await expect(
+      cfg.applyConfig({ ...ctx, userId: viewerId }, repeater.id, {
+        baseSnapshotId: now,
+        values: { tx: "18" },
+      }),
+    ).rejects.toThrow(/does not allow/);
+    const byEditor = await cfg.applyConfig({ ...ctx, userId: editorId }, repeater.id, {
+      baseSnapshotId: now,
+      values: { "advert.interval": "90" },
+    });
+    if (!byEditor.ok) throw new Error(JSON.stringify(byEditor));
+    await finished(byEditor.changeSetId);
+    expect((await applyCommand(byEditor.changeSetId)).requestedBy).toBe(editorId);
+
+    // History: who changed what, newest first.
+    const history = await cfg.changeHistory(db, repeater.id);
+    expect(history.map((h) => [h.requesterName, h.status, h.changes.map((c) => c.key).join(",")])).toEqual([
+      ["Ed", "applied", "advert.interval"],
+      ["Operator", "applied", "guest.password"],
+      ["Operator", "applied", "radio.sf"],
+      ["Operator", "applied", "tx"],
+      ["Operator", "conflict", "name"],
+      ["Operator", "applied", "name"],
+    ]);
+    const snaps = await cfg.snapshotHistory(db, repeater.id);
+    expect(snaps.map((s) => s.source)).toEqual(["apply", "apply", "apply", "apply", "read"]);
+  }, 180_000);
 });

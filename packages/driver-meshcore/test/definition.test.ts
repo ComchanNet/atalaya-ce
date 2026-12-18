@@ -112,7 +112,7 @@ describe("MeshCore config changes", () => {
     const ops = meshcore.planConfigApply(changes, current);
     expect(ops).toEqual([
       { kind: "login", role: "admin" },
-      { kind: "cli", command: "set tx 20", expect: "ok" },
+      { kind: "cli", command: "set tx 20", expect: "ok", optional: true },
     ]);
     expect(meshcore.planVerify(changes)).toEqual([
       { kind: "login", role: "admin" },
@@ -123,12 +123,90 @@ describe("MeshCore config changes", () => {
   it("writes radio parameters together, keeping the unchanged ones", () => {
     const changes = meshcore.diffConfig(current, { "radio.sf": 8 });
     const ops = meshcore.planConfigApply(changes, current);
-    expect(ops[1]).toEqual({ kind: "cli", command: "set radio 910.525,62.5,8,5", expect: "ok" });
+    expect(ops[1]).toEqual({
+      kind: "cli",
+      command: "set radio 910.525,62.5,8,5",
+      expect: "ok",
+      optional: true,
+    });
   });
 
   it("formats booleans as on/off", () => {
     const ops = meshcore.planConfigApply(meshcore.diffConfig(current, { repeat: false }), current);
     expect(ops[1]).toMatchObject({ command: "set repeat off" });
+  });
+
+  it("editing one field is one login, exactly one set and one verify get", () => {
+    const changes = meshcore.diffConfig(current, { ...current, name: "Hilltop North" });
+    const ops = meshcore.planApplyAndVerify(changes, current);
+    expect(ops.map((o) => (o.kind === "cli" ? o.command : o.kind))).toEqual([
+      "login",
+      "set name Hilltop North",
+      "get name",
+    ]);
+  });
+
+  it("changing two radio parameters is one set radio and one get radio", () => {
+    const changes = meshcore.diffConfig(current, { "radio.sf": 9, "radio.cr": 6 });
+    const ops = meshcore.planApplyAndVerify(changes, current);
+    expect(ops.map((o) => (o.kind === "cli" ? o.command : o.kind))).toEqual([
+      "login",
+      "set radio 910.525,62.5,9,6",
+      "get radio",
+    ]);
+  });
+
+  it("sets a write-only field without reading it back, and stores it redacted", () => {
+    const changes = meshcore.diffConfig(current, { "guest.password": "visitor" });
+    const ops = meshcore.planApplyAndVerify(changes, current);
+    expect(ops.map((o) => (o.kind === "cli" ? o.command : o.kind))).toEqual([
+      "login",
+      "set guest.password visitor",
+    ]);
+    expect(meshcore.redact(ops[1]!)).toMatchObject({ command: "set guest.password ••••••" });
+  });
+
+  it("reports each change: applied, refused, read back differently, or not read back", () => {
+    const changes = meshcore.diffConfig(current, {
+      name: "North",
+      tx: 30,
+      repeat: false,
+      "radio.sf": 9,
+      "guest.password": "visitor",
+    });
+    const ops = meshcore.planApplyAndVerify(changes, current);
+    const results = answer(ops, {
+      "set name North": "OK",
+      "set tx 30": { error: "Err - out of range" },
+      "set repeat off": "OK",
+      "set radio 910.525,62.5,9,5": "OK - reboot to apply",
+      "set guest.password visitor": "OK",
+      "get name": "> North",
+      "get tx": "> 22",
+      // `get repeat` never answers
+      "get radio": "> 910.525,62.5,8,5",
+    });
+    const { outcomes, verified } = meshcore.interpretApply(changes, ops, results);
+    expect(outcomes).toEqual({
+      name: { outcome: "applied" },
+      tx: { outcome: "failed", detail: "Err - out of range" },
+      repeat: { outcome: "unverified", detail: "No reply" },
+      "radio.sf": { outcome: "mismatch", detail: "Read back as 8." },
+      "guest.password": { outcome: "applied" },
+    });
+    expect(verified.values).toMatchObject({ name: "North", tx: 22, "radio.sf": 8 });
+  });
+
+  it("marks changes the command never reached as failed", () => {
+    const changes = meshcore.diffConfig(current, { name: "North", tx: 20 });
+    const ops = meshcore.planApplyAndVerify(changes, current);
+    const results = answer(ops, { "set name North": "OK" }).slice(0, 2);
+    const { outcomes } = meshcore.interpretApply(changes, ops, results);
+    expect(outcomes.name?.outcome).toBe("unverified");
+    expect(outcomes.tx).toEqual({
+      outcome: "failed",
+      detail: "Not sent: the command stopped before this setting.",
+    });
   });
 });
 

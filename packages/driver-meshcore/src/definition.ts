@@ -2,10 +2,11 @@
 import {
   checkVersion,
   REDACTED,
+  sameConfigValue,
+  type ApplyResult,
   type ConfigChange,
   type ConfigFieldDescriptor,
   type ConfigReadResult,
-  type ConfigValue,
   type ConfigValues,
   type FieldReadState,
   type NormalizedTelemetry,
@@ -43,11 +44,6 @@ function byCommand(fields: FieldSpec[], firmware?: string | null): Map<string, F
 }
 
 const login: Operation = { kind: "login", role: "admin" };
-
-function sameValue(a: ConfigValue | undefined, b: ConfigValue): boolean {
-  if (typeof a === "number" || typeof b === "number") return Math.abs(Number(a) - Number(b)) < 1e-6;
-  return a === b;
-}
 
 /** Version from a `ver` reply such as "v1.9.1-6cd8bde (Build: 03-Oct-2025)". */
 export function firmwareFromVer(reply: string): string | undefined {
@@ -175,7 +171,7 @@ export const meshcore: TechnologyDefinition = {
     for (const [key, to] of Object.entries(desired)) {
       const f = FIELD_BY_KEY.get(key);
       if (!f) continue;
-      if (!f.writeOnly && sameValue(current[key], to)) continue;
+      if (!f.writeOnly && sameConfigValue(current[key], to)) continue;
       changes.push({ key, from: f.writeOnly ? undefined : current[key], to });
     }
     return changes;
@@ -196,11 +192,16 @@ export const meshcore: TechnologyDefinition = {
             throw new Error(`Cannot set ${name}: ${f.label} is unknown. Read the settings first.`);
           return f.format(v);
         });
-        ops.push({ kind: "cli", command: `set ${name} ${parts.join(",")}`, expect: "ok" });
+        ops.push({ kind: "cli", command: `set ${name} ${parts.join(",")}`, expect: "ok", optional: true });
       } else {
         for (const f of specs) {
           const change = changes.find((c) => c.key === f.key)!;
-          ops.push({ kind: "cli", command: `set ${name} ${f.format(change.to)}`, expect: "ok" });
+          ops.push({
+            kind: "cli",
+            command: `set ${name} ${f.format(change.to)}`,
+            expect: "ok",
+            optional: true,
+          });
         }
       }
     }
@@ -212,6 +213,56 @@ export const meshcore: TechnologyDefinition = {
     return meshcore
       .planConfigRead({ ...ctx, fields })
       .filter((op) => !(op.kind === "cli" && op.command === "ver"));
+  },
+
+  planApplyAndVerify(changes, current, ctx = {}) {
+    // Each `set` is optional, so a setting the node refuses does not stop the others.
+    const verify = meshcore.planVerify(changes, ctx).filter((op) => op.kind !== "login");
+    return [...meshcore.planConfigApply(changes, current, ctx), ...verify];
+  },
+
+  interpretApply(changes, operations, results, ctx = {}) {
+    const resultAt = new Map(results.map((r) => [r.index, r]));
+    // Which changes each `set` carried.
+    const setResult = new Map<string, { ok: boolean; detail?: string }>();
+    operations.forEach((op, index) => {
+      if (op.kind !== "cli") return;
+      const name = op.command.match(/^set\s+(\S+)\s/)?.[1];
+      if (!name) return;
+      const r = resultAt.get(index);
+      const state = !r
+        ? { ok: false, detail: "Not sent: the command stopped before this setting." }
+        : r.ok
+          ? { ok: true }
+          : {
+              ok: false,
+              detail: (r.error ?? (r.code === "timeout" ? "No reply." : "Refused.")).slice(0, 200),
+            };
+      for (const c of changes) {
+        const f = FIELD_BY_KEY.get(c.key);
+        if (f && cliName(f, ctx.firmware) === name) setResult.set(c.key, state);
+      }
+    });
+    const verified = meshcore.parseConfigRead(operations, results, ctx);
+    const outcomes: ApplyResult["outcomes"] = {};
+    for (const c of changes) {
+      const f = FIELD_BY_KEY.get(c.key);
+      const set = setResult.get(c.key) ?? { ok: false, detail: "Not sent." };
+      if (!set.ok) {
+        outcomes[c.key] = { outcome: "failed", ...(set.detail ? { detail: set.detail } : {}) };
+      } else if (f?.writeOnly) {
+        outcomes[c.key] = { outcome: "applied" };
+      } else if (verified.fields[c.key]?.status === "ok") {
+        const back = verified.values[c.key];
+        outcomes[c.key] = sameConfigValue(back, c.to)
+          ? { outcome: "applied" }
+          : { outcome: "mismatch", detail: `Read back as ${String(back)}.` };
+      } else {
+        const detail = verified.fields[c.key]?.detail;
+        outcomes[c.key] = { outcome: "unverified", ...(detail ? { detail } : {}) };
+      }
+    }
+    return { outcomes, verified };
   },
 
   planEnrol() {

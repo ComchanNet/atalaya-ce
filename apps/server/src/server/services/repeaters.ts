@@ -14,53 +14,31 @@ import {
   users,
   type Database,
 } from "@atalaya/db";
-import type { ConfigReadResult, ConfigValues, FieldReadState } from "@atalaya/driver-core";
 import { ENROL_PROTOCOL_VERSION } from "@atalaya/protocol";
 import { and, asc, desc, eq, inArray, or, type SQL } from "drizzle-orm";
 import { ConflictError, NotFoundError, repeaterAudience, repeaterRole, requireRepeater } from "../dal";
 import { definitions } from "../drivers";
 import { edgesOnline, publishUserEvent } from "../gateway/bus";
 import { audit } from "./audit";
-import { issueCommand, requestCommand, type CommandInput, type Ctx } from "./edges";
+import { assertNotApplying, onApplyFinished } from "./config";
+import { requestCommand, type Ctx } from "./edges";
+import {
+  commandRepeater,
+  mergeWithCurrent,
+  notifyAudience,
+  TRUSTED,
+  type RepeaterStatus,
+  type SnapshotConfig,
+} from "./repeater-core";
 import { dropGrants } from "./sharing";
 
-export type RepeaterStatus =
-  "pending" | "untrusted" | "unsupported" | "reading" | "ready" | "partial" | "read_failed";
-
-/** What a config snapshot holds: values, how each field read, and the firmware that answered. */
-export interface SnapshotConfig {
-  values: ConfigValues;
-  fields: Record<string, FieldReadState>;
-  firmware?: string;
-  complete: boolean;
-}
+export type { RepeaterStatus, SnapshotConfig } from "./repeater-core";
 
 export const ENROL_TIMEOUT_MS = 120_000;
 export const READ_TIMEOUT_MS = 300_000;
 
-/** Statuses in which the radio is trusted and the repeater can be read or commanded. */
-const TRUSTED: RepeaterStatus[] = ["reading", "ready", "partial", "read_failed"];
-
-/** Tells everyone who can see the repeater that it changed. */
-async function notifyAudience(db: Database, redis: Ctx["redis"], id: string, extra: string[] = []) {
-  const people = new Set([...(await repeaterAudience(db, id)), ...extra]);
-  await Promise.all([...people].map((u) => publishUserEvent(redis, u, { kind: "repeater", id })));
-}
-
 const notify = (ctx: Ctx, id: string) => notifyAudience(ctx.db, ctx.redis, id, [ctx.userId]);
 
-/** Sends a command to a repeater through its owner's radio, on behalf of `ctx.userId`. */
-async function commandRepeater(
-  ctx: Ctx,
-  rep: { id: string; radioId: string; publicKey: string },
-  input: Omit<CommandInput, "radioId" | "repeaterId" | "targetPublicKey">,
-) {
-  const [radio] = await ctx.db.select().from(radios).where(eq(radios.id, rep.radioId)).limit(1);
-  if (!radio) throw new NotFoundError("The repeater's radio was removed.");
-  return issueCommand(ctx, radio, { ...input, repeaterId: rep.id, targetPublicKey: rep.publicKey });
-}
-
-/** The radio must be active, its edge online and new enough to enrol. */
 async function readyRadio(ctx: Ctx, radioId: string) {
   const [row] = await ctx.db
     .select({ radio: radios, edge: edges })
@@ -168,6 +146,7 @@ export async function addRepeater(ctx: Ctx, input: AddRepeaterInput) {
 /** Sends the admin password again, e.g. after a factory reset made the repeater forget the radio. */
 export async function enrolAgain(ctx: Ctx, repeaterId: string, password: string) {
   const { repeater: rep } = await requireRepeater(ctx, repeaterId, "repeater:enrol");
+  await assertNotApplying(ctx.redis, repeaterId);
   if (rep.status === "pending") throw new ConflictError("Enrolment is already running.");
   await readyRadio(ctx, rep.radioId);
   await ctx.db
@@ -180,6 +159,7 @@ export async function enrolAgain(ctx: Ctx, repeaterId: string, password: string)
 /** Reads every setting, or only those the last read missed. */
 export async function readConfig(ctx: Ctx, repeaterId: string, opts: { onlyMissing?: boolean } = {}) {
   const { repeater: rep } = await requireRepeater(ctx, repeaterId, "config:read");
+  await assertNotApplying(ctx.redis, repeaterId);
   if (!TRUSTED.includes(rep.status as RepeaterStatus))
     throw new ConflictError("Enrol the radio with this repeater before reading its settings.");
   if (rep.status === "reading") throw new ConflictError("A read is already running.");
@@ -241,6 +221,7 @@ export async function sendAdvert(ctx: Ctx, repeaterId: string) {
 
 export async function rebootRepeater(ctx: Ctx, repeaterId: string) {
   const { repeater: rep } = await requireRepeater(ctx, repeaterId, "repeater:reboot");
+  await assertNotApplying(ctx.redis, repeaterId);
   if (!TRUSTED.includes(rep.status as RepeaterStatus)) throw new ConflictError("Enrol the radio first.");
   return commandRepeater(ctx, rep, {
     kind: "reboot",
@@ -290,6 +271,11 @@ export async function onRepeaterCommandFinished(db: Database, redis: Ctx["redis"
   if (!cmd?.repeaterId || ["queued", "sent", "acked"].includes(cmd.status)) return;
   const [rep] = await db.select().from(repeaters).where(eq(repeaters.id, cmd.repeaterId)).limit(1);
   if (!rep) return;
+  if (cmd.kind === "config.apply") {
+    await onApplyFinished(db, redis, cmd.id);
+    await notifyAudience(db, redis, rep.id);
+    return;
+  }
   const ctx: Ctx = { db, redis, userId: rep.ownerId };
   const driver = definitions.get(rep.technology);
   const results = ((cmd.result as { results?: Results } | null)?.results ?? []) as Results;
@@ -368,25 +354,6 @@ export async function onRepeaterCommandFinished(db: Database, redis: Ctx["redis"
     await set({ lastSeenAt: now });
   }
   await notifyAudience(db, redis, rep.id);
-}
-
-/** Fields this read did not address keep the values of the current snapshot. */
-async function mergeWithCurrent(
-  db: Database,
-  snapshotId: string | null,
-  read: ConfigReadResult,
-): Promise<SnapshotConfig> {
-  if (!snapshotId) return read;
-  const [prev] = await db
-    .select({ config: configSnapshots.config })
-    .from(configSnapshots)
-    .where(eq(configSnapshots.id, snapshotId));
-  const old = prev?.config as SnapshotConfig | undefined;
-  if (!old) return read;
-  const fields = { ...old.fields, ...read.fields };
-  const values = { ...old.values, ...read.values };
-  const complete = Object.values(fields).every((f) => f.status === "ok" || f.status === "unsupported");
-  return { values, fields, firmware: read.firmware ?? old.firmware, complete } as SnapshotConfig;
 }
 
 /** Trust news from the edge (credential.status). */
