@@ -9,7 +9,7 @@ RUN corepack enable
 WORKDIR /repo
 
 FROM base AS build
-COPY pnpm-lock.yaml pnpm-workspace.yaml package.json ./
+COPY pnpm-lock.yaml pnpm-workspace.yaml package.json .pnpmfile.cjs ./
 COPY apps/server/package.json apps/server/
 COPY packages/db/package.json packages/db/
 COPY packages/mailer/package.json packages/mailer/
@@ -49,9 +49,14 @@ ENV NODE_ENV=production \
     ATALAYA_MIGRATIONS_DIR=/app/drizzle \
     ATALAYA_VERSION=${VERSION}
 # tini as PID 1: forwards signals (graceful shutdown on SIGTERM) and reaps zombies.
+# npm, corepack and Yarn come with the base image but are never run here; removing them also
+# removes the old packages they bundle (such as npm's tar) that vulnerability scans report.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends tini \
- && rm -rf /var/lib/apt/lists/*
+ && rm -rf /var/lib/apt/lists/* \
+ && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+           /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
+           /opt/yarn-* /usr/local/bin/yarn /usr/local/bin/yarnpkg
 WORKDIR /app
 COPY --from=build --chown=node:node /out ./
 USER node

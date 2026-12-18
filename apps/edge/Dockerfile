@@ -9,7 +9,7 @@ RUN corepack enable
 WORKDIR /repo
 
 FROM base AS build
-COPY pnpm-lock.yaml pnpm-workspace.yaml package.json ./
+COPY pnpm-lock.yaml pnpm-workspace.yaml package.json .pnpmfile.cjs ./
 COPY apps/edge/package.json apps/edge/
 COPY packages/protocol/package.json packages/protocol/
 COPY packages/driver-core/package.json packages/driver-core/
@@ -35,9 +35,14 @@ LABEL org.opencontainers.image.title="atalaya-edge" \
       org.opencontainers.image.version="${VERSION}"
 ENV NODE_ENV=production ATALAYA_DATA_DIR=/data ATALAYA_EDGE_VERSION=${VERSION}
 # tini as PID 1: forwards signals (graceful shutdown on SIGTERM) and reaps zombies.
+# npm, corepack and Yarn come with the base image but are never run here; removing them also
+# removes the old packages they bundle (such as npm's tar) that vulnerability scans report.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends tini \
- && rm -rf /var/lib/apt/lists/*
+ && rm -rf /var/lib/apt/lists/* \
+ && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+           /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
+           /opt/yarn-* /usr/local/bin/yarn /usr/local/bin/yarnpkg
 WORKDIR /app
 COPY --from=build --chown=node:node /out ./
 # Serial devices are usually group dialout; run with --group-add dialout (see docs).

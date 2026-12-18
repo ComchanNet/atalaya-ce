@@ -48,5 +48,6 @@ The first release: configuration management and telemetry history for MeshCore r
 - [Docker Compose example](deploy/README.md) for one host: server, TimescaleDB, Redis, optional
   HTTPS through Caddy, an optional edge, and backup and restore.
 - [Load test](docs/load-test.md): 500 edges and 5,000 repeaters on two replicas.
+- Runtime images hold only Node and Atalaya: no npm, corepack or Yarn, and no build or test tools.
 - Images are signed with cosign (keyless) and carry an SBOM and SLSA provenance. Releases fail on
   fixable HIGH or CRITICAL vulnerabilities.
