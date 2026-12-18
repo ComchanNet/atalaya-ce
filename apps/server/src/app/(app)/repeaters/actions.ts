@@ -9,6 +9,7 @@ import { applyConfig, type ConflictRecord } from "@/server/services/config";
 import type { Ctx } from "@/server/services/edges";
 import * as cli from "@/server/services/cli";
 import * as svc from "@/server/services/repeaters";
+import * as routes from "@/server/services/routes";
 
 const ctx = actionCtx;
 const failure = actionFailure;
@@ -127,6 +128,44 @@ export async function refreshContactsAction(formData: FormData): Promise<ActionS
   try {
     const { delivered } = await svc.discoverOnRadio(c, id.parse(formData.get("radioId")));
     return delivered ? { ok: true } : { ok: false, message: "The edge is offline." };
+  } catch (error) {
+    return failure(error);
+  }
+}
+
+// ---- paths -------------------------------------------------------------------------------
+
+const routeIdOf = (formData: FormData) => id.parse(formData.get("routeId"));
+
+export async function chooseRouteAction(formData: FormData): Promise<ActionState> {
+  const routeId = routeIdOf(formData);
+  return simple(formData, (c, r) => routes.useRoute(c, r, routeId));
+}
+
+export async function floodNextAction(formData: FormData): Promise<ActionState> {
+  return simple(formData, routes.floodNext);
+}
+
+export async function keepRouteAction(formData: FormData): Promise<ActionState> {
+  return simple(formData, routes.keepRoute);
+}
+
+export async function forgetRouteAction(formData: FormData): Promise<ActionState> {
+  const routeId = routeIdOf(formData);
+  return simple(formData, (c, r) => routes.forgetRoute(c, r, routeId));
+}
+
+export async function testRouteAction(formData: FormData): Promise<ActionState> {
+  return simple(formData, routes.testRoute, "repeater.route_test");
+}
+
+export async function addRouteAction(_prev: ActionState, formData: FormData): Promise<ActionState> {
+  const c = await ctx();
+  const repeaterId = id.parse(formData.get("repeaterId"));
+  try {
+    await routes.addRoute(c, repeaterId, String(formData.get("path") ?? "").slice(0, 400));
+    revalidatePath(`/repeaters/${repeaterId}`);
+    return { ok: true, message: "Path added." };
   } catch (error) {
     return failure(error);
   }

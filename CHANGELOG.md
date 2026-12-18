@@ -7,6 +7,16 @@ commits; its notes start with the section here headed with that version.
 
 ## Unreleased
 
+### Paths to repeaters
+
+- Every path a radio uses to reach a repeater is recorded with how commands along it went. After
+  two commands in a row get no reply, the next one switches to the known path with the best
+  success rate it has not tried yet, and floods once none is left. A radio never gives up a stale
+  path by itself, and a flood's reply does not always teach it the best one.
+- A new Paths tab on the repeater page shows the current path and every known path, with hops
+  named where the radio knows them. Editors can test the path now, flood next time, choose a path
+  for the next command, add one by hand, or forget one.
+
 ### Server
 
 - Each edge's messages are handled in the order the edge sent them. Out of order, a radio could

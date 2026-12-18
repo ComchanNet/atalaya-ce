@@ -10,7 +10,14 @@ import {
   type RuntimeEvents,
   type RuntimeFactory,
 } from "@atalaya/driver-core";
-import type { DiscoveredNode, Operation, RadioContacts, RadioInfo, TransportConfig } from "@atalaya/protocol";
+import type {
+  DiscoveredNode,
+  Operation,
+  RadioContacts,
+  RadioInfo,
+  Route,
+  TransportConfig,
+} from "@atalaya/protocol";
 import { CayenneLpp, type Connection, type Contact, type ContactMessage } from "@liamcottle/meshcore.js";
 import { EventEmitter } from "node:events";
 import { ACL_ADMIN, classifyReply } from "../cli-table";
@@ -20,12 +27,17 @@ import {
   AutoAdd,
   Cmd,
   Code,
+  CONTACT,
+  encodeRoute,
   fromHex,
   hex,
+  parseContact,
   parseDeviceInfo,
   parseLogin,
   parseSent,
+  routeOf,
   TXT_CLI,
+  withRoute,
   type DeviceInfo,
   type LoginReply,
 } from "./frames";
@@ -252,8 +264,9 @@ class MeshcoreRadio implements RadioRuntime {
     frame: number[],
     match: (f: Frame) => T | null | undefined,
     signal?: AbortSignal,
+    ms = 5000,
   ): Promise<T> {
-    const reply = nextFrame(conn, match, 5000, signal, () => new Error("The radio did not answer."));
+    const reply = nextFrame(conn, match, ms, signal, () => new Error("The radio did not answer."));
     try {
       await conn.sendToRadioFrame(Uint8Array.from(frame));
       return await reply.promise;
@@ -441,6 +454,59 @@ class MeshcoreRadio implements RadioRuntime {
       await this.discoverNodes(signal).catch(() => undefined);
     }
     return fromHex(target);
+  }
+
+  // ---- routes ----------------------------------------------------------------------------
+
+  /**
+   * The radio's own record of a contact: null when it is no contact, "unsupported" when the
+   * firmware cannot look one up by key.
+   */
+  async #record(conn: Connection, key: Uint8Array, signal: AbortSignal) {
+    const id = hex(key);
+    const r = await this.#request(
+      conn,
+      [Cmd.GetContactByKey, ...key],
+      (f) => {
+        if (f[0] === Code.Err) return { c: f[1] === ERR_UNSUPPORTED ? ("unsupported" as const) : null };
+        const c = parseContact(f);
+        return c && c.publicKey === id ? { c } : null;
+      },
+      signal,
+      ROUTE_READ_MS,
+    );
+    return r.c;
+  }
+
+  async route(target: string, signal: AbortSignal): Promise<Route | undefined> {
+    const key = fromHex(target);
+    const rec = await this.#record(this.#link(), key, signal);
+    if (rec !== "unsupported") return rec?.route;
+    await this.discoverNodes(signal);
+    const c = this.#contacts.get(target);
+    return c ? routeOf(c.outPathLen, c.outPath) : undefined;
+  }
+
+  async setRoute(target: string, route: Route, signal: AbortSignal): Promise<void> {
+    const conn = this.#link();
+    const key = await this.#contact(target, signal);
+    if (route.kind === "flood") {
+      await this.#set(conn, [Cmd.ResetPath, ...key], "forget its path to the repeater", signal);
+    } else {
+      let rec = await this.#record(conn, key, signal);
+      if (rec === "unsupported") {
+        const c = this.#contacts.get(target);
+        rec = c ? { publicKey: target, raw: recordOf(c) } : null;
+      }
+      if (!rec) throw new Error("The radio has no contact for the repeater.");
+      await this.#set(conn, [...withRoute(rec.raw, route)], "store the path to the repeater", signal);
+    }
+    const cached = this.#contacts.get(target);
+    if (cached) {
+      const e = encodeRoute(route);
+      cached.outPathLen = e.pathLen;
+      cached.outPath = e.path;
+    }
   }
 
   // ---- requests --------------------------------------------------------------------------
@@ -727,6 +793,33 @@ class MeshcoreRadio implements RadioRuntime {
       ...(check.warning ? { warning: check.warning } : {}),
     };
   }
+}
+
+/**
+ * A contact lookup is local to the radio, but a radio still sending a request may not answer it
+ * at once: a real one took 8 s to confirm a send.
+ */
+const ROUTE_READ_MS = 8000;
+
+/** ERR_CODE_UNSUPPORTED_CMD: the firmware does not know the command. */
+const ERR_UNSUPPORTED = 1;
+
+/** A contact record (RESP_CODE_CONTACT layout) built from meshcore.js's parsed contact. */
+function recordOf(c: Contact): Uint8Array {
+  const f = new Uint8Array(CONTACT.size);
+  const v = new DataView(f.buffer);
+  f[0] = Code.Contact;
+  f.set(c.publicKey.subarray(0, 32), CONTACT.key);
+  f[33] = c.type;
+  f[34] = c.flags;
+  f[CONTACT.pathLen] = c.outPathLen & 0xff;
+  f.set(c.outPath.subarray(0, 64), CONTACT.path);
+  f.set(new TextEncoder().encode(c.advName).subarray(0, 31), 100);
+  v.setUint32(132, c.lastAdvert >>> 0, true);
+  v.setInt32(136, c.advLat | 0, true);
+  v.setInt32(140, c.advLon | 0, true);
+  v.setUint32(144, c.lastMod >>> 0, true);
+  return f;
 }
 
 /** Atalaya's contact policy for companions: add repeaters only; when full, replace the oldest. */

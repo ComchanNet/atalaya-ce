@@ -4,6 +4,7 @@ import {
   operationResultSchema,
   operationSchema,
   radioInfoSchema,
+  routeSchema,
   serialPortSchema,
   technologySchema,
   transportSchema,
@@ -67,6 +68,18 @@ export const payloads = {
     status: z.enum(["succeeded", "failed", "timeout", "cancelled"]),
     results: z.array(operationResultSchema).max(200),
     error: z.string().max(500).optional(),
+    /**
+     * For a command to a node: the route the radio held when the command started, and the one it
+     * holds now (a flooded reply teaches it a path). Absent when the radio has no contact for it.
+     */
+    route: z
+      .object({
+        used: routeSchema.optional(),
+        now: routeSchema.optional(),
+        /** Why the route the server asked for could not be set. */
+        error: z.string().max(200).optional(),
+      })
+      .optional(),
   }),
   "node.discovered": z.object({ radioId: uuid, nodes: z.array(discoveredNodeSchema).max(500) }),
   "node.advert": z.object({ radioId: uuid, node: discoveredNodeSchema }),
@@ -96,7 +109,13 @@ export const payloads = {
     commandId: uuid,
     radioId: uuid,
     /** Absent for radio-level operations such as `discover`. */
-    target: z.object({ publicKey: pubKey }).optional(),
+    target: z
+      .object({
+        publicKey: pubKey,
+        /** Set the radio's route to the node before the operations. Absent: keep what it has. */
+        route: routeSchema.optional(),
+      })
+      .optional(),
     operations: z.array(operationSchema).min(1).max(100),
     priority: commandPriority,
     timeoutMs: z.number().int().min(1000).max(600_000),

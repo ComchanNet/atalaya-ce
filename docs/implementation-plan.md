@@ -163,6 +163,7 @@ The edge runs a `RadioManager` that holds one `EdgeRuntime` instance and one com
 
 - **Edge runtime:** wraps `@liamcottle/meshcore.js`. `NodeJSSerialConnection(path)` for USB, `TCPConnection(host, port)` for TCP. On connect it calls `getSelfInfo`, `syncDeviceTime` and `getContacts`, and reports repeaters (`AdvType.Repeater`) as discovered nodes. It also sets the radio's contact policy, which the radio keeps in flash: add repeaters only (manual-add mode with the repeater auto-add bit), and when the list is full replace the oldest contact. It writes only what differs, reads it back, and reports the result with the radio's info; firmware without the auto-add config is left alone. A radio test does not change the radio.
 - **Login session cache:** one login per repeater per session window, always with a blank password, which the repeater answers with the enrolled radio's saved admin rights (repeater v1.9.1 and later). Re-login on auth failure.
+- **Routes:** a companion keeps one path per contact and sends direct along it, or floods when it has none. It learns the path from the reply to a flood and never gives it up by itself, so after the mesh changes it keeps sending along a path that no longer arrives. Around each command to a node the edge reads the contact's path (`CMD_GET_CONTACT_BY_KEY`, or the contact list on firmware without it) and reports the route the command started on and the one the radio holds after it. When the server asks for a route, the edge sets it first: `CMD_RESET_PATH` for flood, or the radio's own contact record with only the path changed (`CMD_ADD_UPDATE_CONTACT`). Path lengths carry the hop hash size (1 to 3 bytes) in their top two bits. See 9.6.
 - **CLI correlation:** send with `TxtTypes.CliData`. Wait for the next `CliData` contact message whose `pubKeyPrefix` matches, and allow only one outstanding CLI command per repeater. A timeout produces `timeout`, never a guessed success.
 - **Config fields (initial set):** name; radio (freq, bw, sf, cr); tx power; lat/lon; advert interval; flood advert interval; flood max; repeat on/off; airtime factor; rx/tx/direct tx delay; guest password; allow read-only. Each maps to a `get <key>` / `set <key> <value>` pair. **Pin the supported firmware versions and generate this mapping from a versioned table**, because the repeater CLI changes between releases. Read the firmware version (`ver`) during onboarding. Supported: repeater v1.9.1 and later, companion v1.11.0 and later (latest recommended); onboarding refuses older firmware with an upgrade message. A setting the repeater's version lacks shows as unsupported instead of failing. Repeater v1.18 moved radio settings into an internal settings table, so check the command names from that version on.
 - **Danger levels:** radio parameter changes (freq, bw, sf, cr) can strand a repeater off-mesh once it reboots. Mark these `dangerous`: they need typed confirmation in the UI and are Admin-only.
@@ -191,10 +192,10 @@ Transport: `wss://<host>/api/edge/v1/ws`. The edge sends `Authorization: Bearer 
 | edge → server | `radio.status` | one radio connected / disconnected / error, with `radioId` |
 | server → edge | `credential.set` | `{publicKey, password}` for a one-time enrolment; held in memory only by the server, discarded by the edge after use |
 | edge → server | `credential.status` | per repeater: whether it trusts this radio as admin or guest, or the last failure; never a password |
-| server → edge | `cmd.request` | `{commandId, radioId, target: {publicKey}, operations: Operation[], timeoutMs}`; never a password; logins use a blank password, which the repeater's access list answers with admin rights |
+| server → edge | `cmd.request` | `{commandId, radioId, target: {publicKey, route?}, operations: Operation[], timeoutMs}`; never a password; logins use a blank password, which the repeater's access list answers with admin rights. `route` (flood, or a direct path) is set on the radio before the operations |
 | edge → server | `cmd.ack` | accepted into that radio's queue (position) |
 | edge → server | `cmd.progress` | per-operation result as it completes |
-| edge → server | `cmd.result` | final status `succeeded / failed / timeout / cancelled` + results |
+| edge → server | `cmd.result` | final status `succeeded / failed / timeout / cancelled` + results; for a command to a node, the route the radio held before and after it |
 | server → edge | `cmd.cancel` | cancel a queued command |
 | edge → server | `node.discovered`, `node.advert` | contacts and adverts seen by a radio, with `radioId` |
 | server → edge | `edge.revoke` | key revoked; edge disconnects and stops retrying |
@@ -246,7 +247,14 @@ repeaters(id, owner_id → users, property_id → properties NULL, radio_id → 
           trust_status jsonb /* per role: trusted_at, failed_at, last_error; reported by the edge */,
           telemetry_enabled bool default true, telemetry_interval_min int default 60,
           current_snapshot_id → config_snapshots, status, last_seen_at,
+          route jsonb NULL /* as the radio holds it, after the last command */, route_reported_at,
+          route_next jsonb NULL /* set with the next command */, route_next_reason ('failures'|'user'),
+          route_fail_streak int, route_tried jsonb /* route keys left since the last reply */,
           UNIQUE(owner_id, technology, public_key))
+
+repeater_routes(id, repeater_id → repeaters, route_key /* 'flood' or '<hash size>:<hops hex>' */, route jsonb,
+                source ('flood'|'learned'|'added'), successes, failures, reply_ms_total,
+                last_success_at, last_failure_at, created_at, UNIQUE(repeater_id, route_key))
 
 grants(id, user_id → users, resource_type ('property'|'repeater'), resource_id,
        role ('admin'|'editor'|'viewer'), granted_by → users, created_at,
@@ -381,6 +389,12 @@ Rules:
 - Alerting on top of this can come later: low battery, high noise floor, missed N samples.
 - Implementation notes (milestone 5): schedulers are BullMQ `every` + `offset` (offset = first four bytes of SHA-256 of the repeater id, modulo the interval). Each worker-role replica reconciles them at start and every five minutes, and leaves an unchanged scheduler untouched, so a restart adds no run; iteration job ids are deterministic, so replicas never run one twice. A collection is skipped while the previous one is still in flight. Scheduled commands have `origin='scheduler'` and no requester, and are left out of the repeater's command history. Temperature from the node's LPP sensors has its own column. `telemetry_daily` is real-time (`materialized_only = false`) so the year view reaches today. Health: online within two intervals, stale within a day, offline after that; battery charge is estimated from a single-cell lithium curve, low below 20 %. Latest values come from a `DISTINCT ON` query over the last week rather than a Redis cache for now.
 
+### 9.6 Routes to a repeater
+- Every route a repeater's radio uses or learns is kept with its record: commands that reached the repeater (anything answered, a refusal included) and commands that got no reply. Flood is a route too. A path the radio learns from a flooded reply is added as soon as the edge reports it.
+- After 2 commands in a row get no reply, the next command carries another route: the known path with the best success rate ((successes + 1) / (attempts + 2)) not yet tried since the last reply, the one that worked last on a tie. A path that has only failed is skipped; one never tried is a candidate. When no path is left, the next command floods, and the cycle starts over with every path.
+- The route is spent once the edge set it (or could not). A failure of the radio itself (it did not confirm a send) says nothing about the route and is not counted.
+- The repeater page's Paths tab shows the radio's current path (hops by hash, named when exactly one known node fits), a waiting switch and why, the run of failures, and every known path with its record. Editors can test now (a status check), flood next time, use a path for the next command, keep the current one, add a path by hand, and forget a path. Each is audited.
+
 ---
 
 ## 10. UI (Next.js App Router)
@@ -395,6 +409,7 @@ Routes (`app/`):
 (app)/repeaters/[id]           overview (status + sparkline cards)
 (app)/repeaters/[id]/telemetry charts with range picker (24h / 7d / 30d / 1y, rollups for long ranges)
 (app)/repeaters/[id]/config    generated form, diff preview, apply progress, snapshot history and compare
+(app)/repeaters/[id]/paths     current path, known paths and their record; use, add, forget, test
 (app)/repeaters/[id]/console   CLI (admin)
 (app)/repeaters/[id]/history   command and audit log, filterable, CSV export
 (app)/repeaters/[id]/sharing   grants and invitations

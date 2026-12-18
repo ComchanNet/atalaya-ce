@@ -3,7 +3,14 @@ import type { OperationError, RadioRuntime, TrustEvent } from "@atalaya/driver-c
 import type { DiscoveredNode, Operation } from "@atalaya/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import { meshcore } from "../src";
-import { createMeshcoreFactory, SIM_ADMIN_PASSWORD, SimulatedCompanion } from "../src/edge";
+import {
+  createMeshcoreFactory,
+  setSimulatedNetwork,
+  SIM_ADMIN_PASSWORD,
+  SimulatedCompanion,
+  simulatedRepeaterKeys,
+} from "../src/edge";
+import { encodeRoute, routeOf } from "../src/edge/frames";
 
 const factory = createMeshcoreFactory({
   createConnection: (t) => {
@@ -297,5 +304,48 @@ describe("contact policy", () => {
       policy: "unsupported",
     });
     expect(sent).not.toContain(SET_OTHER_PARAMS);
+  });
+});
+
+describe("routes", () => {
+  const sig = () => AbortSignal.timeout(5000);
+  const login = { kind: "login", role: "guest" } as const;
+
+  it("learns a path from a flooded reply, and follows a path it is given", async () => {
+    const { rt, transport } = await radio(2);
+    const key = simulatedRepeaterKeys(transport)[1]!;
+    const node = { publicKey: key } as DiscoveredNode;
+    expect(await rt.route!(key, sig())).toEqual({ kind: "flood" });
+
+    await run(rt, node, login);
+    expect(await rt.route!(key, sig())).toMatchObject({ kind: "direct", hashSize: 1, path: /^[0-9a-f]{2}$/ });
+
+    // The relay moved: the stored path no longer arrives, and the radio keeps it anyway.
+    setSimulatedNetwork(transport, key, { floodPath: "c3d4", working: ["c3d4"] });
+    await expect(run(rt, node, login)).rejects.toMatchObject({ code: "timeout" });
+
+    await rt.setRoute!(key, { kind: "direct", path: "c3d4", hashSize: 1 }, sig());
+    expect(await rt.route!(key, sig())).toEqual({ kind: "direct", path: "c3d4", hashSize: 1 });
+    await expect(run(rt, node, login)).resolves.toEqual({ role: "guest" });
+
+    await rt.setRoute!(key, { kind: "flood" }, sig());
+    expect(await rt.route!(key, sig())).toEqual({ kind: "flood" });
+  });
+
+  it("reads a contact's path length with 1-, 2- and 3-byte hop hashes", () => {
+    for (const route of [
+      { kind: "flood" },
+      { kind: "direct", path: "", hashSize: 1 },
+      { kind: "direct", path: "a1b2c3", hashSize: 1 },
+      { kind: "direct", path: "a1b2c3d4", hashSize: 2 },
+      { kind: "direct", path: "a1b2c3d4e5f6", hashSize: 3 },
+    ] as const) {
+      const { pathLen, path } = encodeRoute(route);
+      expect(routeOf(pathLen, path)).toEqual(route);
+    }
+    expect(encodeRoute({ kind: "direct", path: "a1b2c3d4", hashSize: 2 }).pathLen).toBe(0x42);
+    // A 4-byte hash size is reserved; meshcore.js reads the length as a signed byte.
+    expect(routeOf(0xc1, new Uint8Array(64))).toBeUndefined();
+    expect(routeOf(-1, new Uint8Array(64))).toEqual({ kind: "flood" });
   });
 });

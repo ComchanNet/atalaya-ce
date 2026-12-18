@@ -9,8 +9,8 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Connection } from "@liamcottle/meshcore.js";
-import type { TransportConfig } from "@atalaya/protocol";
-import { Cmd, Code, hex, TXT_CLI } from "./frames";
+import type { Route, TransportConfig } from "@atalaya/protocol";
+import { Cmd, Code, CONTACT, encodeRoute, hex, routeOf, TXT_CLI } from "./frames";
 import { OWN_FRAMES, TRANSPORT_ERROR, TRANSPORT_OPEN } from "./transports";
 
 type Sim = Extract<TransportConfig, { kind: "simulated" }>;
@@ -43,6 +43,18 @@ interface SimRepeater {
   sessions: Map<string, number>;
   lastTs: Map<string, number>;
   bootedAt: number;
+  /** How the mesh reaches it: see `setSimulatedNetwork`. */
+  net: SimNetwork;
+}
+
+/** The mesh between the companion and one repeater. Paths are hex, one byte per hop. */
+export interface SimNetwork {
+  /** The path a flooded reply teaches the radio. */
+  floodPath: string;
+  /** Paths a direct message arrives by. */
+  working: string[];
+  /** Floods do not get through either (the repeater is off the air). */
+  down?: boolean;
 }
 
 interface World {
@@ -51,6 +63,8 @@ interface World {
   repeaters: SimRepeater[];
   /** The companion's own settings, kept like its flash. Fresh radios add every advert. */
   prefs: { manualAdd: number; autoAdd: number; maxHops: number };
+  /** The companion's stored path to each repeater (hex key); none means flood. */
+  paths: Map<string, Route>;
 }
 
 const worlds = new Map<string, World>();
@@ -86,6 +100,8 @@ function world(t: Sim): World {
     const name = `${PLACES[i % PLACES.length]}${i >= PLACES.length ? ` ${Math.floor(i / PLACES.length) + 1}` : ""}`;
     const old = t.repeaters >= 3 && i === t.repeaters - 1;
     const keep = saved[key.toString("hex")];
+    // Every other repeater is a neighbour; the rest are one relay away.
+    const floodPath = i % 2 === 0 ? "" : digest(`relay:${t.seed}:${i}`).subarray(0, 1).toString("hex");
     return {
       key,
       firmware: old ? "v1.8.2" : "v1.19.0",
@@ -111,6 +127,7 @@ function world(t: Sim): World {
       sessions: new Map(),
       lastTs: new Map(),
       bootedAt: Date.now() - (i + 2) * 86_400_000,
+      net: { floodPath, working: [floodPath] },
     };
   });
   const w: World = {
@@ -118,6 +135,7 @@ function world(t: Sim): World {
     name: `Sim ${t.seed}`,
     repeaters,
     prefs: { manualAdd: 0, autoAdd: 0, maxHops: 0 },
+    paths: new Map(),
   };
   worlds.set(id, w);
   return w;
@@ -194,14 +212,15 @@ class Out {
   }
 }
 
-function contactFrame(code: number, r: SimRepeater, now: number) {
+function contactFrame(code: number, r: SimRepeater, now: number, route: Route = { kind: "flood" }) {
+  const { pathLen, path } = encodeRoute(route);
   return new Out()
     .u8(code)
     .bytes(r.key)
     .u8(2)
     .u8(0)
-    .i8(-1)
-    .bytes(new Uint8Array(64))
+    .u8(pathLen)
+    .bytes(path)
     .fixed(r.config.name ?? "", 32)
     .u32(Math.floor(now / 1000) - 120)
     .i32(Math.round(Number(r.config.lat) * 1e6))
@@ -288,8 +307,38 @@ export class SimulatedCompanion extends Connection {
     return 150 + Math.round(Math.random() * 350);
   }
 
-  #sent(estTimeoutMs = 2500) {
-    this.#push(new Out().u8(Code.Sent).u8(1).u32(0).u32(estTimeoutMs).done(), this.timing.sentDelayMs);
+  #sent(flood = true, estTimeoutMs = 2500) {
+    this.#push(
+      new Out()
+        .u8(Code.Sent)
+        .u8(flood ? 1 : 0)
+        .u32(0)
+        .u32(estTimeoutMs)
+        .done(),
+      this.timing.sentDelayMs,
+    );
+  }
+
+  /**
+   * Sends a request to a repeater the way the companion would: direct along its stored path, or
+   * flood without one. Reports RESP_CODE_SENT and whether the request arrives. The reply to a
+   * flood teaches the radio the network's path, as a real one learns it (`learn`, called once the
+   * reply is on its way).
+   */
+  #route(r: SimRepeater | undefined): { arrives: boolean; learn: () => void } {
+    const id = r ? r.key.toString("hex") : "";
+    const route = this.#world.paths.get(id) ?? { kind: "flood" };
+    this.#sent(route.kind === "flood");
+    if (!r) return { arrives: false, learn: () => undefined };
+    if (route.kind === "direct")
+      return { arrives: r.net.working.includes(route.path), learn: () => undefined };
+    return {
+      arrives: !r.net.down,
+      learn: () => {
+        this.#world.paths.set(id, { kind: "direct", path: r.net.floodPath, hashSize: 1 });
+        this.#push(new Out().u8(Code.PushPathUpdated).bytes(r.key).done());
+      },
+    };
   }
 
   /** Whether this reply is lost on the air (each listed kind once). */
@@ -362,7 +411,9 @@ export class SimulatedCompanion extends Connection {
       case Cmd.GetContacts: {
         const now = Date.now();
         this.#push(new Out().u8(Code.ContactsStart).u32(w.repeaters.length).done());
-        w.repeaters.forEach((r, i) => this.#push(contactFrame(Code.Contact, r, now), 6 + i));
+        w.repeaters.forEach((r, i) =>
+          this.#push(contactFrame(Code.Contact, r, now, w.paths.get(r.key.toString("hex"))), 6 + i),
+        );
         return this.#push(
           new Out()
             .u8(Code.EndOfContacts)
@@ -371,8 +422,23 @@ export class SimulatedCompanion extends Connection {
           10 + w.repeaters.length,
         );
       }
-      case Cmd.AddUpdateContact:
+      case Cmd.AddUpdateContact: {
+        const r = this.#repeater(f.subarray(CONTACT.key, CONTACT.key + 32));
+        const route = routeOf(f[CONTACT.pathLen] ?? 0xff, f.subarray(CONTACT.path, CONTACT.path + 64));
+        if (r && route) w.paths.set(r.key.toString("hex"), route);
         return this.#push(new Out().u8(Code.Ok).done());
+      }
+      case Cmd.ResetPath: {
+        const r = this.#repeater(f.subarray(1, 33));
+        if (!r) return this.#push(new Out().u8(Code.Err).u8(2).done());
+        w.paths.delete(r.key.toString("hex"));
+        return this.#push(new Out().u8(Code.Ok).done());
+      }
+      case Cmd.GetContactByKey: {
+        const r = this.#repeater(f.subarray(1, 33));
+        if (!r) return this.#push(new Out().u8(Code.Err).u8(2).done());
+        return this.#push(contactFrame(Code.Contact, r, Date.now(), w.paths.get(r.key.toString("hex"))));
+      }
       case Cmd.SyncNextMessage: {
         const next = this.#inbox.shift();
         return this.#push(next ?? new Out().u8(Code.NoMoreMessages).done());
@@ -391,9 +457,9 @@ export class SimulatedCompanion extends Connection {
   }
 
   #login(key: Uint8Array, password: string) {
-    this.#sent();
     const r = this.#repeater(key);
-    if (!r) return; // not a simulated repeater: no reply
+    const via = this.#route(r);
+    if (!r || !via.arrives) return; // not a simulated repeater, or lost on the way: no reply
     const me = this.#world.radioKey.toString("hex");
     let rights: number | null = null;
     if (password === SIM_ADMIN_PASSWORD) rights = 3;
@@ -403,6 +469,7 @@ export class SimulatedCompanion extends Connection {
     if (rights === null) return; // a repeater ignores a wrong password
     r.sessions.set(me, rights);
     if (this.#lost(password ? "admin-login" : "login")) return;
+    via.learn();
     const admin = (rights & 3) === 3;
     this.#push(
       new Out()
@@ -422,14 +489,15 @@ export class SimulatedCompanion extends Connection {
     const ts = f.readUInt32LE(3);
     const r = this.#repeater(f.subarray(7, 13));
     const command = f.subarray(13).toString().trim();
-    this.#sent();
-    if (!r || txtType !== TXT_CLI) return;
+    const via = this.#route(r);
+    if (!r || !via.arrives || txtType !== TXT_CLI) return;
     const me = this.#world.radioKey.toString("hex");
     if (ts <= (r.lastTs.get(me) ?? 0)) return; // replay: dropped
     r.lastTs.set(me, ts);
     if (((r.sessions.get(me) ?? 0) & 3) !== 3) return; // CLI is for admins only
     const reply = this.#cli(r, command);
     if (reply === null || this.#lost(command.split(/\s+/)[0]!)) return;
+    via.learn();
     this.#later(this.#air(), () => {
       this.#inbox.push(
         new Out()
@@ -515,10 +583,11 @@ export class SimulatedCompanion extends Connection {
   }
 
   #status(key: Uint8Array) {
-    this.#sent();
     const r = this.#repeater(key);
+    const via = this.#route(r);
     const me = this.#world.radioKey.toString("hex");
-    if (!r || !r.sessions.has(me)) return;
+    if (!r || !via.arrives || !r.sessions.has(me)) return;
+    via.learn();
     const up = Math.round((Date.now() - r.bootedAt) / 1000);
     const data = new Out()
       .u16(Math.round(3950 + wobble(r.key, 86_400_000, 150)))
@@ -547,9 +616,10 @@ export class SimulatedCompanion extends Connection {
   }
 
   #telemetry(key: Uint8Array) {
-    this.#sent();
     const r = this.#repeater(key);
-    if (!r) return;
+    const via = this.#route(r);
+    if (!r || !via.arrives) return;
+    via.learn();
     const volts = Math.round((3.95 + wobble(r.key, 86_400_000, 0.15)) * 100);
     const temp = Math.round((21.5 + wobble(r.key.subarray(4), 86_400_000, 6)) * 10);
     const lpp = Buffer.alloc(8);
@@ -564,6 +634,16 @@ export class SimulatedCompanion extends Connection {
       this.#air(),
     );
   }
+}
+
+/**
+ * Changes the mesh between a simulated radio and one of its repeaters (hex key), as a moved relay
+ * or a new one would. The radio keeps the path it stored, which may then no longer work.
+ */
+export function setSimulatedNetwork(t: Sim, publicKey: string, net: Partial<SimNetwork>) {
+  const r = world(t).repeaters.find((x) => x.key.toString("hex") === publicKey);
+  if (!r) throw new Error(`no simulated repeater ${publicKey}`);
+  r.net = { ...r.net, ...net };
 }
 
 /** The repeaters a simulated radio hears, for tests. */

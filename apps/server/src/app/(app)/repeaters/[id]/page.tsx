@@ -34,6 +34,7 @@ import { CliConsole } from "./cli-console";
 import { EnrolForm } from "./enrol-form";
 import { PropertySelect } from "./property-select";
 import { SettingsForm, type FieldView } from "./settings-form";
+import { PathsPanel } from "./paths-panel";
 import { isRange, TelemetryPanel } from "./telemetry-panel";
 
 export const metadata: Metadata = { title: "Repeater" };
@@ -41,6 +42,7 @@ export const metadata: Metadata = { title: "Repeater" };
 const TABS = [
   ["telemetry", "Telemetry"],
   ["settings", "Device Settings"],
+  ["paths", "Paths"],
   ["cli", "CLI"],
   ["activity", "Activity"],
   ["sharing", "Sharing"],
@@ -131,6 +133,7 @@ export default async function RepeaterPage({
   const tabs = TABS.filter(
     ([t]) =>
       (t !== "settings" || caps.has("config:read")) &&
+      (t !== "paths" || caps.has("config:read")) &&
       (t !== "cli" || caps.has("cli:use")) &&
       (t !== "activity" || caps.has("history:read:limited")) &&
       (t !== "sharing" || caps.has("grants:manage")),
@@ -567,6 +570,14 @@ export default async function RepeaterPage({
               enabled={rep.telemetryEnabled}
               intervalMin={rep.telemetryIntervalMin}
               units={await unitsOf(ctx.db, ctx.userId)}
+            />
+          ) : tab === "paths" ? (
+            <PathsPanel
+              db={ctx.db}
+              repeater={rep}
+              radioName={radio.name}
+              canManage={caps.has("config:write")}
+              canTest={trusted}
             />
           ) : tab === "cli" ? (
             <CliConsole

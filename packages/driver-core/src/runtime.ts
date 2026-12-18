@@ -4,6 +4,7 @@ import type {
   Operation,
   OperationErrorCode,
   RadioInfo,
+  Route,
   TransportConfig,
 } from "@atalaya/protocol";
 
@@ -61,6 +62,10 @@ export interface RadioRuntime {
     opts?: ExecuteOptions,
   ): Promise<unknown>;
   on<E extends keyof RuntimeEvents>(event: E, listener: RuntimeEvents[E]): void;
+  /** The route the radio holds for a node, or undefined when it has no contact for it. */
+  route?(target: string, signal: AbortSignal): Promise<Route | undefined>;
+  /** Sets the radio's route to a node, adding the node to its contacts if need be. */
+  setRoute?(target: string, route: Route, signal: AbortSignal): Promise<void>;
 }
 
 export interface RuntimeFactory {

@@ -42,6 +42,7 @@ import { forgetTrace, instruments, observe, traceOf, withSpan } from "../observa
 import { unseal, type SealKey } from "../secrets";
 import type { SealedCommand } from "../services/edges";
 import { onRepeaterCommandFinished, onTrustReport } from "../services/repeaters";
+import { pendingRoute, recordCommandRoute } from "../services/routes";
 import { edgeKeyMatches, parseEdgeKey } from "./keys";
 
 export const RADIO_TEST_DEADLINE_MS = 30_000;
@@ -518,6 +519,9 @@ export function createGateway(deps: GatewayDeps): Gateway {
     void notify(c, { kind: "command", id: r.commandId, edgeId: c.edgeId });
     if (!updated.length) return;
     await recordFinished([r.commandId]);
+    await recordCommandRoute(db, redis, r).catch((err: Error) =>
+      log.error({ commandId: r.commandId, err: err.message }, "could not record the route"),
+    );
     await onRepeaterCommandFinished(db, redis, r.commandId);
   }
 
@@ -624,10 +628,14 @@ export function createGateway(deps: GatewayDeps): Gateway {
       // Just before the command, in memory on both ends; never stored or logged.
       send(c, "credential.set", { commandId: cmd.id, secret: sealed.secret });
     }
+    // A route waiting for the next command: chosen after commands got no reply, or by someone.
+    const route = cmd.repeaterId && cmd.targetPublicKey ? await pendingRoute(db, cmd.repeaterId) : undefined;
     send(c, "cmd.request", {
       commandId: cmd.id,
       radioId: cmd.radioId,
-      ...(cmd.targetPublicKey ? { target: { publicKey: cmd.targetPublicKey } } : {}),
+      ...(cmd.targetPublicKey
+        ? { target: { publicKey: cmd.targetPublicKey, ...(route ? { route } : {}) } }
+        : {}),
       operations,
       priority: cmd.priority,
       timeoutMs: cmd.timeoutMs,

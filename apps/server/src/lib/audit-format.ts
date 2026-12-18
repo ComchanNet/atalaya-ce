@@ -27,7 +27,20 @@ const actionLabel: Record<string, string> = {
   "repeater.advert": "Advert sent",
   "repeater.reboot": "Reboot sent",
   "repeater.property_changed": "Property changed",
+  "repeater.route_test": "Path tested",
+  "repeater.route_added": "Path added",
+  "repeater.route_chosen": "Path chosen for the next command",
+  "repeater.route_forgotten": "Path forgotten",
 };
+
+/** A route key ("flood", or hash size and hops, e.g. "1:a17f") as hops: "A1 → 7F". */
+export function routeWords(key: unknown): string {
+  if (key === "flood") return "Flood";
+  const m = typeof key === "string" ? /^([123]):([0-9a-f]*)$/.exec(key) : null;
+  if (!m) return str(key);
+  const hops = m[2]!.match(new RegExp(`.{${Number(m[1]) * 2}}`, "g")) ?? [];
+  return hops.length ? hops.join(" → ").toUpperCase() : "Direct, no relay";
+}
 
 export const labelOf = (action: string) => actionLabel[action] ?? action;
 
@@ -71,6 +84,10 @@ export function summaryOf(e: AuditLike, names: Map<string, string>): string {
       return `${who(d.userId)} (${str(d.role)})`;
     case "repeater.added":
       return str(d.name);
+    case "repeater.route_added":
+    case "repeater.route_chosen":
+    case "repeater.route_forgotten":
+      return routeWords(d.route);
     case "repeater.property_changed":
       return d.propertyId ? "Placed in a property" : "Taken out of its property";
     default:

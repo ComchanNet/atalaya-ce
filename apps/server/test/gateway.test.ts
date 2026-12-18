@@ -27,7 +27,7 @@ import {
   verifyAuditChain,
   type Database,
 } from "@atalaya/db";
-import { SIM_ADMIN_PASSWORD } from "@atalaya/driver-meshcore/edge";
+import { SIM_ADMIN_PASSWORD, setSimulatedNetwork } from "@atalaya/driver-meshcore/edge";
 import { runMigrations } from "@atalaya/db/migrate";
 import { EDGE_WS_PATH, encode, PROTOCOL_VERSION, type Payload, type RadioInfo } from "@atalaya/protocol";
 import { eq } from "drizzle-orm";
@@ -47,6 +47,7 @@ import * as cli from "@/server/services/cli";
 import * as cfg from "@/server/services/config";
 import { collectTelemetry } from "@/server/services/telemetry";
 import * as reps from "@/server/services/repeaters";
+import * as routes from "@/server/services/routes";
 
 const sealKey = sealKeyFrom("integration-test-secret-integration-test-secret");
 
@@ -828,5 +829,79 @@ describe("remote CLI", () => {
     // A burst of lines is cut off.
     await redis.set(`atalaya:rate:cli:${adminId}`, String(cli.CLI_RATE_LIMIT), "EX", 60);
     await expect(cli.runCli(asAdmin, repeater.id, "ver")).rejects.toThrow(/Too many/);
+  }, 180_000);
+});
+
+describe("routes to a repeater", () => {
+  it("records each path, switches to the best other one after failures, and floods when none is left", async () => {
+    const { edge, key } = await svc.createEdge(ctx, "route edge");
+    await startEdge(replicas[0]!.url, key);
+    await waitFor(() => owner(edge.id));
+    const seed = `sim-route-${process.pid}`;
+    const { radio, nodes } = await addActiveRadio(edge.id, seed, 2);
+    const transport = { kind: "simulated" as const, seed, repeaters: 2 };
+    // One relay away: its flooded reply teaches the radio a one-hop path.
+    const tower = nodes.find((n) => n.name === "Water Tower")!;
+    const { repeater } = await reps.addRepeater(ctx, {
+      radioId: radio.id,
+      publicKey: tower.publicKey,
+      password: SIM_ADMIN_PASSWORD,
+    });
+    const ready = await waitFor(async () => {
+      const r = await repeaterRow(repeater.id);
+      return r.status === "ready" && r.route ? r : null;
+    }, 45_000);
+    // The first command flooded; the reply taught the radio its path, used ever since.
+    const learned = ready.route!;
+    expect(learned).toMatchObject({ kind: "direct", hashSize: 1, path: /^[0-9a-f]{2}$/ });
+    const rows = async () => {
+      const { rows: r } = await routes.routesOf(db, { id: repeater.id, radioId: radio.id });
+      return new Map(r.map((x) => [x.routeKey, x]));
+    };
+    const learnedKey = routes.routeKey(learned);
+    expect((await rows()).get("flood")).toMatchObject({ successes: 1, failures: 0, source: "flood" });
+    expect((await rows()).get(learnedKey)!.successes).toBeGreaterThan(0);
+
+    // Someone knows another way; then the relay moves, and the stored path stops arriving.
+    await routes.addRoute(ctx, repeater.id, "c3 d4");
+    setSimulatedNetwork(transport, tower.publicKey, { floodPath: "c3d4", working: ["c3d4"] });
+    const check = () => routes.testRoute(ctx, repeater.id);
+    await check();
+    await waitFor(async () => (await repeaterRow(repeater.id)).routeFailStreak === 1, 20_000);
+    expect((await repeaterRow(repeater.id)).routeNext).toBeNull();
+    await check();
+    const switched = await waitFor(async () => (await repeaterRow(repeater.id)).routeNext, 20_000);
+    expect(switched).toEqual({ kind: "direct", path: "c3d4", hashSize: 1 });
+    expect((await repeaterRow(repeater.id)).routeNextReason).toBe("failures");
+
+    // The next command sets it on the radio, and gets through.
+    await check();
+    const after = await waitFor(async () => {
+      const r = await repeaterRow(repeater.id);
+      return r.routeNext === null && routes.routeKey(r.route!) === "1:c3d4" ? r : null;
+    }, 20_000);
+    expect(after.routeFailStreak).toBe(0);
+    expect((await rows()).get("1:c3d4")).toMatchObject({ successes: 1, failures: 0, source: "added" });
+    expect((await rows()).get(learnedKey)!.failures).toBe(2);
+
+    // Forget the old path; then this one fails too, and with no path left the radio floods.
+    await routes.forgetRoute(ctx, repeater.id, (await rows()).get(learnedKey)!.id);
+    setSimulatedNetwork(transport, tower.publicKey, { floodPath: "e5", working: ["e5"] });
+    await check();
+    await waitFor(async () => (await repeaterRow(repeater.id)).routeFailStreak === 1, 20_000);
+    await check();
+    expect(await waitFor(async () => (await repeaterRow(repeater.id)).routeNext, 20_000)).toEqual({
+      kind: "flood",
+    });
+    await check();
+    const flooded = await waitFor(async () => {
+      const r = await repeaterRow(repeater.id);
+      return r.routeNext === null && routes.routeKey(r.route!) === "1:e5" ? r : null;
+    }, 20_000);
+    expect(flooded.routeTried).toEqual([]);
+    const final = await rows();
+    expect(final.get("flood")!.successes).toBe(2);
+    expect(final.get("1:e5")).toMatchObject({ source: "learned" });
+    expect(final.has(learnedKey)).toBe(false);
   }, 180_000);
 });

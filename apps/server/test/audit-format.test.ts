@@ -42,6 +42,13 @@ describe("audit wording", () => {
       summaryOf(event("grant.changed", { userId: "u2", role: "admin", previousRole: "editor" }), names),
     ).toBe("Vera as admin (was editor)");
   });
+
+  it("writes paths as hops", () => {
+    expect(summaryOf(event("repeater.route_chosen", { route: "1:a17f" }), names)).toBe("A1 → 7F");
+    expect(summaryOf(event("repeater.route_added", { route: "2:a1b2c3d4" }), names)).toBe("A1B2 → C3D4");
+    expect(summaryOf(event("repeater.route_chosen", { route: "flood" }), names)).toBe("Flood");
+    expect(summaryOf(event("repeater.route_forgotten", { route: "1:" }), names)).toBe("Direct, no relay");
+  });
 });
 
 describe("audit CSV", () => {

@@ -1,6 +1,7 @@
 // Atalaya's own tables: edges, radios, properties, repeaters, sharing, config, commands,
 // audit and telemetry. Repeater passwords are deliberately absent: they are never stored.
 import {
+  bigint,
   bigserial,
   boolean,
   customType,
@@ -21,6 +22,9 @@ import {
 import { users } from "./auth";
 
 const bytea = customType<{ data: Buffer }>({ dataType: () => "bytea" });
+
+/** How a radio reaches a node: the protocol's `Route`. */
+export type StoredRoute = { kind: "flood" } | { kind: "direct"; path: string; hashSize: number };
 
 const createdAt = () => timestamp({ withTimezone: true }).notNull().defaultNow();
 const tstz = () => timestamp({ withTimezone: true });
@@ -181,8 +185,45 @@ export const repeaters = pgTable(
     statusDetail: text(),
     lastSeenAt: tstz(),
     createdAt: createdAt(),
+    // How the radio reaches the repeater. See repeater_routes for every route it has used.
+    /** The route the radio held after the last command, as the edge read it. */
+    route: jsonb().$type<StoredRoute>(),
+    routeReportedAt: tstz(),
+    /** A route to set on the radio with the next command, and who chose it ("failures" or "user"). */
+    routeNext: jsonb().$type<StoredRoute>(),
+    routeNextReason: text(),
+    /** Commands in a row that got no reply. */
+    routeFailStreak: integer().notNull().default(0),
+    /** Routes tried and left since the last command that got a reply, by route key. */
+    routeTried: jsonb().$type<string[]>().notNull().default([]),
   },
   (t) => [index().on(t.radioId), index().on(t.propertyId), unique().on(t.ownerId, t.technology, t.publicKey)],
+);
+
+/**
+ * Every route a repeater's radio has used or learned, with how commands along it went. Flood is
+ * one row too ("flood"); a direct path's key is its hash size and hops, e.g. "1:a1b2".
+ */
+export const repeaterRoutes = pgTable(
+  "repeater_routes",
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    repeaterId: uuid()
+      .notNull()
+      .references(() => repeaters.id, { onDelete: "cascade" }),
+    routeKey: text().notNull(),
+    route: jsonb().$type<StoredRoute>().notNull(),
+    /** learned: the radio stored it after a flooded reply. added: someone entered it. */
+    source: text().notNull(),
+    successes: integer().notNull().default(0),
+    failures: integer().notNull().default(0),
+    /** Sum of the successful commands' durations, for an average. */
+    replyMsTotal: bigint({ mode: "number" }).notNull().default(0),
+    lastSuccessAt: tstz(),
+    lastFailureAt: tstz(),
+    createdAt: createdAt(),
+  },
+  (t) => [unique().on(t.repeaterId, t.routeKey)],
 );
 
 export const grants = pgTable(

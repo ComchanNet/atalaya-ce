@@ -65,6 +65,25 @@ export const radioInfoSchema = z.object({
 });
 export type RadioInfo = z.infer<typeof radioInfoSchema>;
 
+/**
+ * How a radio reaches a node. `flood`: every repeater passes the message on, and the reply teaches
+ * the radio a path. `direct`: the message follows `path`, the hops' hashes in order (each
+ * `hashSize` bytes of the hop's public key, as hex). An empty path is a neighbour heard directly.
+ */
+export const routeSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("flood") }),
+  z
+    .object({
+      kind: z.literal("direct"),
+      path: z.string().regex(/^(?:[0-9a-f]{2}){0,64}$/),
+      hashSize: z.number().int().min(1).max(3),
+    })
+    .refine((r) => (r.path.length / 2) % r.hashSize === 0 && r.path.length / 2 / r.hashSize <= 63, {
+      message: "A path is whole hops, at most 63.",
+    }),
+]);
+export type Route = z.infer<typeof routeSchema>;
+
 export const discoveredNodeSchema = z.object({
   publicKey: z.string().regex(/^[0-9a-f]{64}$/),
   name: z.string().max(64),

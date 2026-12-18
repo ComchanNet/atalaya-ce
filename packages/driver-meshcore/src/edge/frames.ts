@@ -1,6 +1,8 @@
 // Companion protocol frames the edge reads byte by byte, where meshcore.js drops fields we need
 // (firmware version, login rights). Frame layouts follow the MeshCore companion firmware.
 
+import type { Route } from "@atalaya/protocol";
+
 export const Code = {
   Ok: 0,
   Err: 1,
@@ -16,6 +18,8 @@ export const Code = {
   DeviceInfo: 13,
   ContactMsgRecvV3: 16,
   PushAdvert: 0x80,
+  /** [0x81, public key 32]: the radio stored a new path to this contact (a flooded reply taught it). */
+  PushPathUpdated: 0x81,
   PushMsgWaiting: 0x83,
   PushLoginSuccess: 0x85,
   PushLoginFail: 0x86,
@@ -30,12 +34,17 @@ export const Cmd = {
   SendTxtMsg: 2,
   GetContacts: 4,
   SetDeviceTime: 6,
+  /** A whole contact record (the layout of `CONTACT`), the code byte 9 instead of 3. */
   AddUpdateContact: 9,
   SyncNextMessage: 10,
+  /** [13, public key 32]: forget the path, so the next message floods. */
+  ResetPath: 13,
   GetBatteryVoltage: 20,
   DeviceQuery: 22,
   SendLogin: 26,
   SendStatusReq: 27,
+  /** [30, public key 32] → the contact record (code 3), or ERR 2 when it is no contact. */
+  GetContactByKey: 30,
   SendTelemetryReq: 39,
   /** [38, manual_add_contacts]: 1 = add only the types in the auto-add config, 0 = add every advert. */
   SetOtherParams: 38,
@@ -57,6 +66,56 @@ export const AutoAdd = {
 export const AUTO_ADD_BITS = 0x1f;
 
 export const TXT_CLI = 1;
+
+/** Byte offsets in a contact record: RESP_CODE_CONTACT (3) and CMD_ADD_UPDATE_CONTACT (9). */
+export const CONTACT = { key: 1, pathLen: 35, path: 36, size: 148 } as const;
+/** A contact's path length when it has no path: messages to it flood. */
+export const OUT_PATH_UNKNOWN = 0xff;
+const MAX_PATH_BYTES = 64;
+
+/**
+ * The route a contact's stored path stands for. The path length's top two bits are the hop hash
+ * size less one (1 to 3 bytes), the low six the hop count. Undefined for a length this code cannot
+ * read (a reserved hash size, or more bytes than a path holds).
+ */
+export function routeOf(pathLen: number, path: Uint8Array): Route | undefined {
+  const len = pathLen & 0xff;
+  if (len === OUT_PATH_UNKNOWN) return { kind: "flood" };
+  const hashSize = (len >> 6) + 1;
+  const bytes = (len & 63) * hashSize;
+  if (hashSize > 3 || bytes > MAX_PATH_BYTES || bytes > path.length) return undefined;
+  return { kind: "direct", path: hex(path.subarray(0, bytes)), hashSize };
+}
+
+/** A route as a contact's path length byte and its 64 path bytes. */
+export function encodeRoute(route: Route): { pathLen: number; path: Uint8Array } {
+  const path = new Uint8Array(MAX_PATH_BYTES);
+  if (route.kind === "flood") return { pathLen: OUT_PATH_UNKNOWN, path };
+  const bytes = fromHex(route.path);
+  path.set(bytes.subarray(0, MAX_PATH_BYTES));
+  return { pathLen: ((route.hashSize - 1) << 6) | (bytes.length / route.hashSize), path };
+}
+
+/** A contact record from GET_CONTACT_BY_KEY (or the contact list), with its route. */
+export function parseContact(f: Uint8Array): { publicKey: string; route?: Route; raw: Uint8Array } | null {
+  if (f[0] !== Code.Contact || f.length < CONTACT.path + MAX_PATH_BYTES) return null;
+  const route = routeOf(f[CONTACT.pathLen]!, f.subarray(CONTACT.path, CONTACT.path + MAX_PATH_BYTES));
+  return {
+    publicKey: hex(f.subarray(CONTACT.key, CONTACT.key + 32)),
+    ...(route ? { route } : {}),
+    raw: f,
+  };
+}
+
+/** CMD_ADD_UPDATE_CONTACT from a contact record the radio sent, with only the route changed. */
+export function withRoute(record: Uint8Array, route: Route): Uint8Array {
+  const out = Uint8Array.from(record);
+  out[0] = Cmd.AddUpdateContact;
+  const { pathLen, path } = encodeRoute(route);
+  out[CONTACT.pathLen] = pathLen;
+  out.set(path, CONTACT.path);
+  return out;
+}
 
 const cstring = (bytes: Uint8Array) => {
   const end = bytes.indexOf(0);
