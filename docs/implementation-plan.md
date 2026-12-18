@@ -469,14 +469,14 @@ docker run -d --name atalaya-edge --restart unless-stopped \
   --device /dev/ttyACM0 --device /dev/ttyUSB0 --group-add dialout \
   -v atalaya-edge:/data \
   -e ATALAYA_API_KEY=atl_edge_xxx -e ATALAYA_URL=wss://atalaya.example.com \
-  ghcr.io/comchannet/atalaya-edge:1
+  ghcr.io/comchannet/atalaya-edge:latest
 
 # Radios plugged in later: expose /dev and allow USB serial device classes
 docker run -d --name atalaya-edge --restart unless-stopped \
   -v /dev:/dev --device-cgroup-rule='c 166:* rmw' --device-cgroup-rule='c 188:* rmw' \
   --group-add dialout -v atalaya-edge:/data \
   -e ATALAYA_API_KEY=atl_edge_xxx -e ATALAYA_URL=wss://atalaya.example.com \
-  ghcr.io/comchannet/atalaya-edge:1
+  ghcr.io/comchannet/atalaya-edge:latest
 ```
 
 A container sees only the devices passed when it starts. The second form lets the UI add USB radios plugged in later without restarting the container. Device majors 166 (`ttyACM`) and 188 (`ttyUSB`) cover common USB serial radios. TCP radios need neither form.
@@ -492,7 +492,7 @@ When the server runs with `ATALAYA_DEV_RADIOS=true`, the Add radio form also off
   - Integration tests (Testcontainers): DAL and permissions against real Postgres, Redis routing across two in-process server instances, BullMQ scheduling.
   - End-to-end (Playwright + compose with the simulated edge): onboard edge → add repeater → edit config (asserting the minimal command set) → telemetry chart → share as viewer (config hidden) → CLI denied for editor.
   - Contract tests that pin the MeshCore CLI mapping, recorded from real radios: full runs on repeater v1.17.1, v1.18.0 and v1.19.0, and basic checks on v1.9.1 and v1.12.0, including a blank-password login after enrolment.
-- **CI/CD (GitHub Actions):** lint (ESLint + Prettier), typecheck, test, `next build`, multi-arch images (amd64 and arm64, each built natively on its own runner, smoke-tested on that architecture, then joined into one image), SBOM and SLSA provenance, Trivy scan (a release fails on fixable HIGH or CRITICAL findings), keyless cosign signing, and a GitHub release from `CHANGELOG.md`. Images go to GHCR as `atalaya-server` and `atalaya-edge`, tagged `1.2.3`, `1.2`, `1` and `latest` on `v*` tags, and by branch and commit otherwise. Renovate keeps dependencies current.
+- **CI/CD (GitHub Actions):** lint (ESLint + Prettier), typecheck, test, `next build`, multi-arch images (amd64 and arm64, each built natively on its own runner, smoke-tested on that architecture, then joined into one image), SBOM and SLSA provenance, Trivy scan (a published build fails on fixable HIGH or CRITICAL findings), keyless cosign signing, and a GitHub release for a `vYY.MM.CC` tag. Images go to GHCR as `atalaya-server` and `atalaya-edge`, versioned `YY.MM.CC` (two-digit year, two-digit month, and the commit's number that month on `main`, from `scripts/version.sh`). Every commit to `main` is published, tagged `YY.MM.CC`, `YY.MM` (the newest that month), `latest` and `sha-…`. Renovate keeps dependencies current.
 - **Observability:** OpenTelemetry over OTLP/HTTP, on when `OTEL_EXPORTER_OTLP_ENDPOINT` is set. A command's spans (`command.issue` in the Server Action, `command.deliver` on the replica holding the edge, `command.result` wherever the result lands) share one trace: its context is kept in Redis under the command id. The edge has no tracing and logs the command id instead. Metrics: edges connected per replica, commands issued and completed, command duration, telemetry samples by outcome, queue depth by state, HTTP duration. See `docs/operations.md`.
 - **Backups:** Postgres PITR (WAL archiving), or nightly `pg_dump` with TimescaleDB's pre- and post-restore steps on small installs. Redis is treated as rebuildable: job schedulers are re-registered from Postgres at boot. `docs/operations.md` has the procedures.
 - **Retention:** keep audit events indefinitely (configurable). Keep raw telemetry for 13 months (TimescaleDB retention policy) and daily aggregates indefinitely.
@@ -511,7 +511,7 @@ When the server runs with `ATALAYA_DEV_RADIOS=true`, the Add radio form also off
 | 4 | Configuration management | Generated config form, diff, minimal apply, verify, conflict detection, per-repeater lock, snapshot history and compare, danger confirmations | Editing one field sends exactly one `set` (+ one verify `get`); history shows who changed what |
 | 5 | Telemetry | Job schedulers with jitter, collection, normalization, charts, offline gaps, hypertable with continuous aggregate, compression and retention policies, dashboard health cards | 7 days of hourly data render with gaps marked; scheduler survives replica restarts with no duplicate jobs |
 | 6 | CLI and audit | xterm console, CLI classification and confirmations, audit viewer, CSV export, hash-chain verifier | Every CLI line is auditable with redaction; editors are blocked server-side |
-| 7 | Hardening and release | OTel, rate limits, CSP, backup docs, operator docs (edge install for Pi), load test (500 edges, 5k repeaters), security review | v1.0.0 images signed and published |
+| 7 | Hardening and release | OTel, rate limits, CSP, backup docs, operator docs (edge install for Pi), load test (500 edges, 5k repeaters), security review | First release images signed and published |
 
 ---
 
@@ -527,8 +527,8 @@ When the server runs with `ATALAYA_DEV_RADIOS=true`, the Add radio form also off
 | Telemetry storage | TimescaleDB is available in the target Postgres | §7 hypertable, continuous aggregate, compression and retention |
 | Email delivery | Postal via `@atech/postal`, behind a `Mailer` interface | §2, §8 sharing, §8.1 account emails, §11 env |
 | Load target | 500 edges and 5,000 repeaters on two replicas. Met: all 500 edges online in 1.6 s, and telemetry for all 5,000 repeaters at once in 29 s with no errors (`docs/load-test.md`) | §13, milestone 7 |
-| Publishing | Images are published only from a pushed `v*` tag, by CI. Tagging v1.0.0 is a deliberate manual step | §13 CI/CD, milestone 7 |
+| Publishing | Versions are `YY.MM.CC`, and every commit to `main` that passes CI is published. A GitHub release is a deliberate `vYY.MM.CC` tag on a published commit | §13 CI/CD, milestone 7 |
 
 ## 16. Open decisions
 
-- **Where to publish.** The repository is [ComchanNet/atalaya-ce](https://github.com/ComchanNet/atalaya-ce), and the images are `ghcr.io/comchannet/atalaya-server` and `ghcr.io/comchannet/atalaya-edge`. The repository is public, so the images can be pulled without signing in, and attestations and the free arm64 runners are available to it. Remaining steps for v1.0.0: push `main` and let CI pass; after the first publish, check that both GHCR packages show as public (an organization's settings can make new packages private); then push the `v1.0.0` tag.
+- **Where to publish.** The repository is [ComchanNet/atalaya-ce](https://github.com/ComchanNet/atalaya-ce), and the images are `ghcr.io/comchannet/atalaya-server` and `ghcr.io/comchannet/atalaya-edge`. The repository is public, so the images can be pulled without signing in, and attestations and the free arm64 runners are available to it. Remaining for the first release: let CI publish from `main`, check that both GHCR packages show as public (an organization's settings can make new packages private), then push a `vYY.MM.CC` tag for that version.

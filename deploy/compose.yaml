@@ -53,7 +53,7 @@ services:
       retries: 30
 
   server:
-    image: ${ATALAYA_SERVER_IMAGE:-ghcr.io/comchannet/atalaya-server:1}
+    image: ${ATALAYA_SERVER_IMAGE:-ghcr.io/comchannet/atalaya-server:latest}
     restart: unless-stopped
     <<: [*hardening, *logging]
     # Allow a replica's graceful shutdown (it hands edges to other replicas and finishes jobs).
@@ -70,7 +70,7 @@ services:
       # 1 when Caddy (the https profile) or another proxy is in front, 0 when clients connect directly.
       ATALAYA_TRUSTED_PROXIES: ${ATALAYA_TRUSTED_PROXIES:-0}
       ATALAYA_ADMIN_PASSWORD: ${ATALAYA_ADMIN_PASSWORD:-}
-      ATALAYA_EDGE_IMAGE: ${ATALAYA_EDGE_IMAGE:-ghcr.io/comchannet/atalaya-edge:1}
+      ATALAYA_EDGE_IMAGE: ${ATALAYA_EDGE_IMAGE:-ghcr.io/comchannet/atalaya-edge:latest}
       POSTAL_URL: ${POSTAL_URL:-}
       POSTAL_API_KEY: ${POSTAL_API_KEY:-}
       MAIL_FROM: ${MAIL_FROM:-}
@@ -101,7 +101,7 @@ services:
   # Usually edges run elsewhere: see docs/edge-raspberry-pi.md.
   edge:
     profiles: ["edge"]
-    image: ${ATALAYA_EDGE_IMAGE:-ghcr.io/comchannet/atalaya-edge:1}
+    image: ${ATALAYA_EDGE_IMAGE:-ghcr.io/comchannet/atalaya-edge:latest}
     restart: unless-stopped
     <<: [*hardening, *logging]
     depends_on: [server]

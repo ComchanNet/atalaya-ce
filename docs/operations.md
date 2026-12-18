@@ -80,7 +80,7 @@ Run the images read-only, with no capabilities:
 docker run -d --name atalaya --restart unless-stopped \
   --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
   --env-file /etc/atalaya/server.env -p 3000:3000 \
-  ghcr.io/comchannet/atalaya-server:1
+  ghcr.io/comchannet/atalaya-server:26.12.13
 ```
 
 The image runs as uid 1000 with tini as PID 1. [`deploy/compose.yaml`](../deploy/compose.yaml) is a
@@ -92,14 +92,14 @@ false`, `capabilities: {drop: [ALL]}` and an `emptyDir` at `/tmp`.
 ### Verifying images
 
 Release images are published from [ComchanNet/atalaya-ce](https://github.com/ComchanNet/atalaya-ce).
-They are signed with Sigstore keyless signing from its release workflow,
-and carry an SBOM and SLSA provenance:
+They are signed with Sigstore keyless signing from its CI workflow on `main`, and carry an SBOM
+and SLSA provenance:
 
 ```bash
-cosign verify ghcr.io/comchannet/atalaya-server:1.0.0 \
-  --certificate-identity-regexp '^https://github\.com/ComchanNet/atalaya-ce/\.github/workflows/ci\.yml@refs/tags/v' \
+cosign verify ghcr.io/comchannet/atalaya-server:26.12.13 \
+  --certificate-identity-regexp '^https://github\.com/ComchanNet/atalaya-ce/\.github/workflows/ci\.yml@refs/heads/main$' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
-gh attestation verify oci://ghcr.io/comchannet/atalaya-server:1.0.0 --repo ComchanNet/atalaya-ce
+gh attestation verify oci://ghcr.io/comchannet/atalaya-server:26.12.13 --repo ComchanNet/atalaya-ce
 ```
 
 Every image is one multi-arch image for `linux/amd64` and `linux/arm64`: Docker pulls the right
@@ -107,8 +107,19 @@ one for the host. CI builds each architecture natively and runs a smoke test on 
 against a real database, the edge's serial support) before publishing. `cosign verify` checks the
 multi-arch image and each architecture's image.
 
-Tags: `1.0.0` is fixed. `1.0` and `1` move to the newest patch or minor release, and `latest`
-to the newest release.
+Versions are `YY.MM.CC`: the year, the month, and the commit's number that month on `main`.
+Every commit to `main` that passes CI is published. Tags:
+
+| Tag            | Points to                         | Use it for                                |
+| -------------- | --------------------------------- | ----------------------------------------- |
+| `26.12.13`     | One build; never moves            | Production: pin it and upgrade on purpose |
+| `26.12`        | The newest build of December 2026 | Taking fixes within a month               |
+| `latest`       | The newest build                  | Trying Atalaya, and test installs         |
+| `sha-<commit>` | The build of that commit          | Matching an image to the source           |
+
+GitHub releases (`v26.12.13`) mark versions worth announcing; their notes list the changes. Each
+edge's version is shown next to it under **Connected radios**. For a running server, read the
+image label: `docker inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' atalaya`.
 
 ## Backups
 

@@ -1,9 +1,11 @@
 # Changelog
 
-Releases follow [semantic versioning](https://semver.org). Image tags match: `1.0.0`, `1.0`, `1`
-and `latest`.
+Versions are `YY.MM.CC`: the year, the month, and the commit's number that month on `main` (see
+`scripts/version.sh`). Every commit to `main` publishes images tagged with its version, `YY.MM`
+(the newest that month) and `latest`. A GitHub release is a `vYY.MM.CC` tag on one of those
+commits; its notes start with the section here headed with that version.
 
-## [1.0.0] — not yet released
+## Unreleased — the first release
 
 The first release: configuration management and telemetry history for MeshCore repeaters.
 

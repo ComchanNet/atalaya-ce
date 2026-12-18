@@ -90,8 +90,11 @@ docker run -d --name atalaya-edge --restart unless-stopped \
   --group-add dialout -v atalaya-edge:/data \
   --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
   --env-file /etc/atalaya/edge.env \
-  ghcr.io/comchannet/atalaya-edge:1
+  ghcr.io/comchannet/atalaya-edge:latest
 ```
+
+`latest` is the newest build. To pin a version, use its tag instead, such as `26.12.13`: see
+[image tags](operations.md#verifying-images).
 
 What the options do:
 
@@ -124,7 +127,7 @@ its name and public key. Check them and press **Confirm radio**. Then add repeat
 ## Upgrading
 
 ```bash
-docker pull ghcr.io/comchannet/atalaya-edge:1
+docker pull ghcr.io/comchannet/atalaya-edge:latest
 docker rm -f atalaya-edge
 ```
 

@@ -1,5 +1,7 @@
 name: CI
 
+# Every commit to main is a version, YY.MM.CC (scripts/version.sh), published as images. A v* tag
+# on one of those commits makes a GitHub release for it.
 on:
   push:
     branches: [main]
@@ -36,13 +38,40 @@ jobs:
           pnpm db:generate
           git diff --exit-code -- packages/db/drizzle || (echo "::error::Schema changed without a migration. Run pnpm db:generate." && exit 1)
 
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      month: ${{ steps.v.outputs.month }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The version counts this month's commits on main, so it needs the history.
+          fetch-depth: 0
+          # On a pull request, the branch head rather than the merge commit GitHub makes for it.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - id: v
+        env:
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          version=$(scripts/version.sh)
+          # Pull requests are not published; their builds are labelled with the PR number.
+          [ -n "$PR" ] && version="${version}-pr${PR}"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "month=$(scripts/version.sh --month)" >> "$GITHUB_OUTPUT"
+          echo "Version: $version" >> "$GITHUB_STEP_SUMMARY"
+
   # Each image is built natively on its own architecture: arm64 on GitHub's Arm runners (no QEMU
   # emulation, which is several times slower for a Next.js build), then smoke-tested and scanned
   # there. Set the repository variable ARM64_RUNNER to use another runner label; on an x86 runner
   # the job falls back to QEMU.
   image:
     name: Image (${{ matrix.image }}, ${{ matrix.arch }})
-    needs: check
+    # A tag releases images main already published, so tags build nothing.
+    if: github.ref_type != 'tag'
+    needs: [check, version]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     permissions:
@@ -59,7 +88,8 @@ jobs:
           - arch: arm64
             runner: ${{ vars.ARM64_RUNNER || 'ubuntu-24.04-arm' }}
     env:
-      PUBLISH: ${{ github.event_name != 'pull_request' }}
+      PUBLISH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       # GHCR names must be lowercase (the owner is ComchanNet): ghcr.io/comchannet/atalaya-….
@@ -73,11 +103,7 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.IMAGE }}
-          tags: |
-            type=semver,pattern={{version}}
-            type=ref,event=branch
-            type=ref,event=pr
-            type=sha
+          tags: type=raw,value=${{ env.VERSION }}
 
       - name: Build
         uses: docker/build-push-action@v6
@@ -89,20 +115,20 @@ jobs:
           tags: atalaya-${{ matrix.image }}:smoke
           provenance: false
           labels: ${{ steps.meta.outputs.labels }}
-          build-args: VERSION=${{ steps.meta.outputs.version }}
+          build-args: VERSION=${{ env.VERSION }}
           cache-from: type=gha,scope=${{ matrix.image }}-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=${{ matrix.image }}-${{ matrix.arch }}
       - name: Smoke test
         run: docker/smoke-test.sh ${{ matrix.image }} atalaya-${{ matrix.image }}:smoke
       - name: Scan for vulnerabilities
-        uses: aquasecurity/trivy-action@0.33.1
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: atalaya-${{ matrix.image }}:smoke
           scan-type: image
           severity: HIGH,CRITICAL
           ignore-unfixed: true
-          # A release fails on fixable findings; other builds report them.
-          exit-code: ${{ startsWith(github.ref, 'refs/tags/v') && '1' || '0' }}
+          # A build that would be published fails on fixable findings; pull requests report them.
+          exit-code: ${{ env.PUBLISH == 'true' && '1' || '0' }}
 
       - name: Log in to GHCR
         if: env.PUBLISH == 'true'
@@ -122,7 +148,7 @@ jobs:
           file: apps/${{ matrix.image }}/Dockerfile
           platforms: linux/${{ matrix.arch }}
           labels: ${{ steps.meta.outputs.labels }}
-          build-args: VERSION=${{ steps.meta.outputs.version }}
+          build-args: VERSION=${{ env.VERSION }}
           cache-from: type=gha,scope=${{ matrix.image }}-${{ matrix.arch }}
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
           sbom: true
@@ -142,12 +168,12 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # Joins the per-architecture images into one multi-arch image under its tags, then signs and
-  # attests it.
+  # Joins the per-architecture images into one multi-arch image, tagged YY.MM.CC, YY.MM (the
+  # newest of that month), latest and sha-…, then signs and attests it.
   publish:
     name: Publish (${{ matrix.image }})
-    needs: image
-    if: github.event_name != 'pull_request'
+    needs: [image, version]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -160,6 +186,8 @@ jobs:
       fail-fast: false
       matrix:
         image: [server, edge]
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - name: Image name
         run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/atalaya-${{ matrix.image }}" >> "$GITHUB_ENV"
@@ -178,15 +206,11 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.IMAGE }}
-          # A v1.2.3 tag publishes 1.2.3, 1.2, 1 and latest; main publishes main and sha-…
           tags: |
-            type=ref,event=branch
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}},enable=${{ !startsWith(github.ref, 'refs/tags/v0.') }}
+            type=raw,value=${{ env.VERSION }}
+            type=raw,value=${{ needs.version.outputs.month }}
             type=sha
-          flavor: |
-            latest=${{ startsWith(github.ref, 'refs/tags/v') }}
+          flavor: latest=true
       - name: Create the multi-arch image
         working-directory: ${{ runner.temp }}/digests
         env:
@@ -198,15 +222,14 @@ jobs:
             $(printf "${IMAGE}@sha256:%s " *)
       - name: Check both architectures are present
         id: index
-        env:
-          TAG: ${{ steps.meta.outputs.version }}
         run: |
-          docker buildx imagetools inspect "${IMAGE}:${TAG}"
-          platforms=$(docker buildx imagetools inspect "${IMAGE}:${TAG}" --format '{{json .Manifest}}' \
+          docker buildx imagetools inspect "${IMAGE}:${VERSION}"
+          platforms=$(docker buildx imagetools inspect "${IMAGE}:${VERSION}" --format '{{json .Manifest}}' \
             | jq -r '[.manifests[].platform | select(.os == "linux") | .architecture] | sort | join(",")')
           [ "$platforms" = "amd64,arm64" ] || { echo "::error::expected amd64,arm64, got $platforms"; exit 1; }
-          digest=$(docker buildx imagetools inspect "${IMAGE}:${TAG}" --format '{{json .Manifest}}' | jq -r .digest)
+          digest=$(docker buildx imagetools inspect "${IMAGE}:${VERSION}" --format '{{json .Manifest}}' | jq -r .digest)
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "Published ${IMAGE}:${VERSION}" >> "$GITHUB_STEP_SUMMARY"
       - uses: sigstore/cosign-installer@v3
       - name: Sign the image and each architecture
         env:
@@ -219,20 +242,36 @@ jobs:
           subject-digest: ${{ steps.index.outputs.digest }}
           push-to-registry: true
 
+  # Push a tag vYY.MM.CC on a commit main has published, e.g. git tag v26.12.13 <commit>. The tag
+  # must match that commit's version and both images must exist.
   release:
     name: GitHub release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: publish
+    needs: [check, version]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
-      - name: Create the release from CHANGELOG.md
+      - name: Check the tag and the images
+        run: |
+          if [ "$TAG" != "v${VERSION}" ]; then
+            echo "::error::tag $TAG does not match this commit's version v${VERSION}"
+            exit 1
+          fi
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          for image in server edge; do
+            docker buildx imagetools inspect "ghcr.io/${owner}/atalaya-${image}:${VERSION}" > /dev/null \
+              || { echo "::error::ghcr.io/${owner}/atalaya-${image}:${VERSION} is not published"; exit 1; }
+          done
+      - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
         run: |
-          version="${TAG#v}"
-          awk -v v="$version" '$0 ~ "^## \\[?"v"\\]?" {on=1; next} on && /^## / {exit} on' CHANGELOG.md > notes.md
-          gh release create "$TAG" --title "Atalaya $version" --notes-file notes.md --verify-tag
+          # Notes: the CHANGELOG.md section for this version if there is one, then GitHub's list of changes.
+          awk -v v="$VERSION" '$0 ~ "^## \\[?"v"\\]?" {on=1; next} on && /^## / {exit} on' CHANGELOG.md > notes.md
+          gh release create "$TAG" --title "Atalaya $VERSION" --notes-file notes.md --generate-notes --verify-tag
