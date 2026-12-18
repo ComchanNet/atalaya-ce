@@ -468,6 +468,54 @@ export async function repeaterDetail(db: Database, userId: string, repeaterId: s
   return { ...row, role, snapshot: snapshot ?? null, history };
 }
 
+export interface Located {
+  id: string;
+  name: string;
+  lat: number;
+  lon: number;
+}
+
+/** A location from a settings read. MeshCore reports 0, 0 when none is set. */
+export function locationOf(values: Record<string, unknown> | undefined): { lat: number; lon: number } | null {
+  const lat = Number(values?.lat);
+  const lon = Number(values?.lon);
+  if (
+    !Number.isFinite(lat) ||
+    !Number.isFinite(lon) ||
+    values?.lat === undefined ||
+    values?.lon === undefined
+  )
+    return null;
+  if (lat === 0 && lon === 0) return null;
+  if (Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
+  return { lat, lon };
+}
+
+/**
+ * The other repeaters in a property with a known location, for the map on a repeater's page:
+ * only those whose settings this user may read, since a location is one of them.
+ */
+export async function neighbourLocations(
+  db: Database,
+  userId: string,
+  rep: { id: string; propertyId: string | null },
+): Promise<Located[]> {
+  if (!rep.propertyId) return [];
+  const rows = await db
+    .select({ repeater: repeaters, config: configSnapshots.config })
+    .from(repeaters)
+    .innerJoin(configSnapshots, eq(configSnapshots.id, repeaters.currentSnapshotId))
+    .where(and(eq(repeaters.propertyId, rep.propertyId), ne(repeaters.id, rep.id)));
+  const out: Located[] = [];
+  for (const r of rows) {
+    const at = locationOf((r.config as { values?: Record<string, unknown> }).values);
+    if (!at) continue;
+    const role = await repeaterRole(db, userId, r.repeater);
+    if (role && can(role, "config:read")) out.push({ id: r.repeater.id, name: r.repeater.name, ...at });
+  }
+  return out;
+}
+
 /** Active radios and the repeaters each has heard, for the Add a repeater dialog. */
 export async function addOptions(db: Database, userId: string) {
   const active = await db

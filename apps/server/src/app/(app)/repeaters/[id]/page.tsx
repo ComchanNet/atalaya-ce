@@ -26,7 +26,12 @@ import {
 } from "@/server/services/config";
 import { ownProperties } from "@/server/services/properties";
 import { cliLog } from "@/server/services/cli";
-import { repeaterDetail, type SnapshotConfig } from "@/server/services/repeaters";
+import {
+  locationOf,
+  neighbourLocations,
+  repeaterDetail,
+  type SnapshotConfig,
+} from "@/server/services/repeaters";
 import { unitsOf } from "@/server/unit-system";
 import { readConfigAction, rebootAction, removeRepeaterAction, sendAdvertAction } from "../actions";
 import { RepeaterWorkspace } from "../workspace";
@@ -35,6 +40,7 @@ import { CliConsole } from "./cli-console";
 import { EnrolForm } from "./enrol-form";
 import { PropertySelect } from "./property-select";
 import { SettingsForm, type FieldView } from "./settings-form";
+import { LocationMap, NoLocation } from "./location-map";
 import { PathsPanel } from "./paths-panel";
 import { isRange, TelemetryPanel } from "./telemetry-panel";
 
@@ -161,6 +167,9 @@ export default async function RepeaterPage({
   );
   const trusted = ["reading", "ready", "partial", "read_failed"].includes(rep.status);
   const radioHashSize = (radio.selfInfo as RadioInfo | null)?.pathHashSize;
+  const location = locationOf(values);
+  const neighbours =
+    location && caps.has("config:read") ? await neighbourLocations(ctx.db, ctx.userId, rep) : [];
   const busy = rep.status === "pending" || rep.status === "reading";
   const field = (k: string) => fields.find((f) => f.key === k);
 
@@ -350,30 +359,39 @@ export default async function RepeaterPage({
       ) : null}
 
       {caps.has("config:read") ? (
-        <section aria-label="Current state">
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-[17px]">Current state</CardTitle>
-              <CardDescription>
-                {snapshot
-                  ? snapshot.source === "apply"
-                    ? `As read back after the change ${timeAgo(snapshot.capturedAt)}`
-                    : `From the settings read ${timeAgo(snapshot.capturedAt)}`
-                  : "Appears once the settings have been read."}
-              </CardDescription>
-            </CardHeader>
-            <CardContent>
-              <dl className="grid grid-cols-[repeat(auto-fit,minmax(160px,1fr))] gap-3">
-                {stats.map(([label, value]) => (
-                  <div key={label} className="rounded-xl border border-border bg-surface px-3.5 py-3">
-                    <dt className="text-xs text-muted-foreground">{label}</dt>
-                    <dd className="mt-1 font-display text-[17px] font-semibold">{value}</dd>
-                  </div>
-                ))}
-              </dl>
-            </CardContent>
-          </Card>
-        </section>
+        <div className="flex flex-wrap items-start gap-4">
+          <section aria-label="Current state" className="min-w-0 flex-[3_1_420px]">
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-[17px]">Current state</CardTitle>
+                <CardDescription>
+                  {snapshot
+                    ? snapshot.source === "apply"
+                      ? `As read back after the change ${timeAgo(snapshot.capturedAt)}`
+                      : `From the settings read ${timeAgo(snapshot.capturedAt)}`
+                    : "Appears once the settings have been read."}
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <dl className="grid grid-cols-[repeat(auto-fit,minmax(160px,1fr))] gap-3">
+                  {stats.map(([label, value]) => (
+                    <div key={label} className="rounded-xl border border-border bg-surface px-3.5 py-3">
+                      <dt className="text-xs text-muted-foreground">{label}</dt>
+                      <dd className="mt-1 font-display text-[17px] font-semibold">{value}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </CardContent>
+            </Card>
+          </section>
+          <div className="flex-[2_1_260px] max-w-[380px] max-sm:max-w-none">
+            {location ? (
+              <LocationMap here={{ name: rep.name, ...location }} others={neighbours} />
+            ) : (
+              <NoLocation read={!!snapshot} />
+            )}
+          </div>
+        </div>
       ) : null}
 
       <div>

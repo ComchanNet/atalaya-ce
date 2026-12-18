@@ -408,7 +408,7 @@ Routes (`app/`):
 (app)/                         dashboard: fleet health, offline edges, low-battery repeaters, recent activity
 (app)/properties               list + create
 (app)/properties/[id]          repeaters in property, aggregate health, sharing
-(app)/repeaters/[id]           overview (status + sparkline cards)
+(app)/repeaters/[id]           overview (status + sparkline cards, location map)
 (app)/repeaters/[id]/telemetry charts with range picker (24h / 7d / 30d / 1y, rollups for long ranges)
 (app)/repeaters/[id]/config    generated form, diff preview, apply progress, snapshot history and compare
 (app)/repeaters/[id]/paths     current path, known paths and their record; use, add, forget, test

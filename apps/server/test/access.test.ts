@@ -7,6 +7,7 @@ import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testconta
 import {
   auditEvents,
   commands,
+  configSnapshots,
   createDatabase,
   grants,
   radios,
@@ -305,6 +306,42 @@ describe("audit and notices", () => {
     }
     expect(sent).toContain("admin@example.com: Owner shared Hilltop with you");
     expect(sent).toHaveLength(queued.length);
+  });
+});
+
+describe("the location map", () => {
+  it("plots only the neighbours in the property whose settings the person may read", async () => {
+    const [radio] = await db.select({ id: radios.id }).from(radios).limit(1);
+    const locate = async (repeaterId: string, lat: number, lon: number) => {
+      const [snap] = await db
+        .insert(configSnapshots)
+        .values({
+          repeaterId,
+          technology: "meshcore",
+          source: "read",
+          config: { values: { lat, lon }, fields: {} },
+        })
+        .returning();
+      await db.update(repeaters).set({ currentSnapshotId: snap!.id }).where(eq(repeaters.id, repeaterId));
+    };
+    const tower = await addRepeater(radio!.id, "Water Tower");
+    const unset = await addRepeater(radio!.id, "Barn");
+    for (const r of [tower, unset]) await props.setRepeaterProperty(as("owner"), r, propertyId);
+    await locate(repA, 37.77, -122.42);
+    await locate(tower, 37.78, -122.41);
+    await locate(unset, 0, 0); // MeshCore's "no location"
+
+    const [a] = await db.select().from(repeaters).where(eq(repeaters.id, repA));
+    const names = async (p: Person) => (await reps.neighbourLocations(db, ids[p], a!)).map((n) => n.name);
+    expect(await names("owner")).toEqual(["Water Tower"]);
+    expect(await names("propAdmin")).toEqual(["Water Tower"]);
+    // Shared on Hilltop alone: the tower's location is not theirs to see.
+    expect(await names("editor")).toEqual([]);
+    expect(await names("viewer")).toEqual([]);
+    expect(reps.locationOf({ lat: 0, lon: 0 })).toBeNull();
+    expect(reps.locationOf({ lat: 91, lon: 0 })).toBeNull();
+    expect(reps.locationOf({})).toBeNull();
+    expect(reps.locationOf({ lat: 37.5, lon: -122 })).toEqual({ lat: 37.5, lon: -122 });
   });
 });
 

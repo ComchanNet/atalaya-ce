@@ -22,6 +22,14 @@ commits; its notes start with the section here headed with that version.
 - Settings with a list of choices show the choice's name instead of its raw value in the settings
   summary and the change history.
 
+### Repeater page
+
+- A map beside the current state shows where the repeater is, with the other repeaters of its
+  property around it to scale. It is drawn from the coordinates alone, with no map service, so no
+  one else learns where the repeaters are. It shows only to people who can read the settings, and
+  plots only the neighbours whose settings they can read too. Farther neighbours are named with
+  their distance and direction.
+
 ### Server
 
 - Each edge's messages are handled in the order the edge sent them. Out of order, a radio could
