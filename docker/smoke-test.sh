@@ -48,7 +48,7 @@ if [[ "$kind" == "edge" ]]; then
     echo "edge exited" >&2
     exit 1
   fi
-  docker logs "$run-app" 2>&1 | grep -q '"connection' || { docker logs "$run-app"; echo "no connection attempt logged" >&2; exit 1; }
+  grep -q '"connection' <<<"$(docker logs "$run-app" 2>&1)" || { docker logs "$run-app"; echo "no connection attempt logged" >&2; exit 1; }
   echo "edge ok"
   exit 0
 fi
@@ -90,7 +90,9 @@ if [[ "$status" != "200" ]]; then
   exit 1
 fi
 echo "health 200"
-docker logs "$run-app" 2>&1 | grep -q "database migrations applied" || { docker logs "$run-app"; echo "migrations not applied" >&2; exit 1; }
+# Not `docker logs | grep -q`: grep stops at the first match, and with pipefail the writer's
+# SIGPIPE fails the check even though the line was found.
+grep -q "database migrations applied" <<<"$(docker logs "$run-app" 2>&1)" || { docker logs "$run-app"; echo "migrations not applied" >&2; exit 1; }
 echo "migrations applied"
 [[ "$(fetch /sign-in)" == "200" ]] || { docker logs "$run-app"; echo "sign-in page failed" >&2; exit 1; }
 echo "sign-in page 200"
