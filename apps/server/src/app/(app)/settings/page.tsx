@@ -18,7 +18,7 @@ function Row({
   body,
   meta,
 }: {
-  href: "/edges" | "/properties" | "/change-password" | "/admin/users" | "/admin/audit";
+  href: "/edges" | "/properties" | "/settings/account" | "/admin/users" | "/admin/audit";
   title: string;
   body: string;
   meta?: React.ReactNode;
@@ -77,9 +77,9 @@ export default async function SettingsPage() {
           }
         />
         <Row
-          href="/change-password"
+          href="/settings/account"
           title="Profile & account"
-          body={`Signed in as ${user.name} (${user.username ? `@${user.username}` : user.email}). Change your password.`}
+          body={`Signed in as ${user.name} (${user.username ? `@${user.username}` : user.email}). Light or dark mode, and your password.`}
         />
         {isSiteAdmin(user) ? (
           <Row

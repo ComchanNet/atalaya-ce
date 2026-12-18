@@ -1,42 +1,56 @@
 @import "tailwindcss";
 
-/* Design tokens from the Atalaya design (light). */
-@theme inline {
-  --color-background: #ffffff;
-  --color-foreground: #15132b;
-  --color-foreground-2: #3e3b57;
-  --color-muted-foreground: #5e5b78;
-  --color-muted: #f7f5ff;
-  --color-surface: #fbfaff;
-  --color-card: #ffffff;
-  --color-border: #e7e4f2;
-  --color-border-soft: #f1eff7;
-  --color-input: #dcd8ea;
-  --color-control: #e1ddf0;
-  --color-ring: #6b46f2;
-  --color-ink: #15132b;
-  --color-primary: #6b46f2;
-  --color-primary-foreground: #ffffff;
-  --color-primary-strong: #4a2dc8;
-  --color-primary-soft: #f3f0ff;
-  --color-primary-line: #dcd4ff;
-  --color-primary-selected: #b9a9ff;
-  --color-teal: #0e8c99;
-  --color-success: #1fa97a;
-  --color-success-fg: #0b6b4e;
-  --color-success-bg: #e3f6ee;
-  --color-warning: #f2a93b;
-  --color-warning-fg: #8a5300;
-  --color-warning-bg: #fdf1dc;
-  --color-neutral: #8e8aa3;
-  --color-neutral-fg: #4f4c66;
-  --color-neutral-bg: #eeedf3;
-  --color-destructive: #d64545;
-  --color-destructive-fg: #b42318;
-  --color-destructive-bg: #fdecea;
-  --color-info-fg: #1e3a6e;
-  --color-info-bg: #eef4ff;
-  --color-info-line: #c9d9f7;
+/*
+ * Design tokens. Each colour is light-dark(light, dark): the `color-scheme` set on <html> from the
+ * user's theme (data-theme light, dark or system) picks the side. Utilities read the variables, so
+ * a theme change needs no new classes.
+ */
+@theme {
+  --color-background: light-dark(#ffffff, #121120);
+  --color-foreground: light-dark(#15132b, #ecebf5);
+  --color-foreground-2: light-dark(#3e3b57, #cbc8de);
+  --color-muted-foreground: light-dark(#5e5b78, #a09cba);
+  --color-muted: light-dark(#f7f5ff, #1f1d33);
+  --color-surface: light-dark(#fbfaff, #17162a);
+  --color-card: light-dark(#ffffff, #1b1a2c);
+  --color-border: light-dark(#e7e4f2, #302d48);
+  --color-border-soft: light-dark(#f1eff7, #26243b);
+  --color-input: light-dark(#dcd8ea, #3d3a58);
+  --color-control: light-dark(#e1ddf0, #3a3757);
+  --color-ring: light-dark(#6b46f2, #9a80ff);
+  --color-ink: light-dark(#15132b, #2a2648);
+  --color-primary: light-dark(#6b46f2, #7b5af6);
+  --color-primary-foreground: light-dark(#ffffff, #ffffff);
+  --color-primary-strong: light-dark(#4a2dc8, #c0b0ff);
+  --color-primary-hover: light-dark(#4a2dc8, #6643ea);
+  --color-primary-soft: light-dark(#f3f0ff, #262046);
+  --color-primary-line: light-dark(#dcd4ff, #40367a);
+  --color-primary-selected: light-dark(#b9a9ff, #6553c4);
+  --color-primary-dash: light-dark(#c9bff5, #4d4190);
+  --color-link-hover: light-dark(#2f1a94, #ddd4ff);
+  --color-teal: light-dark(#0e8c99, #2bb3c0);
+  --color-teal-fg: light-dark(#0b6f79, #6fd3dc);
+  --color-success: light-dark(#1fa97a, #2fbf8a);
+  --color-success-fg: light-dark(#0b6b4e, #74dfb5);
+  --color-success-bg: light-dark(#e3f6ee, #11302a);
+  --color-success-line: light-dark(#bfe8d6, #1e5443);
+  --color-warning: light-dark(#f2a93b, #f2a93b);
+  --color-warning-fg: light-dark(#8a5300, #f5c56f);
+  --color-warning-bg: light-dark(#fdf1dc, #33270f);
+  --color-warning-line: light-dark(#f5d9a8, #5c4517);
+  --color-neutral: light-dark(#8e8aa3, #8e8aa3);
+  --color-neutral-fg: light-dark(#4f4c66, #c4c1d8);
+  --color-neutral-bg: light-dark(#eeedf3, #28263c);
+  --color-destructive: light-dark(#d64545, #e25c5c);
+  --color-destructive-fg: light-dark(#b42318, #ff9d92);
+  --color-destructive-bg: light-dark(#fdecea, #3a1b1e);
+  --color-destructive-line: light-dark(#f3c7c1, #62302d);
+  --color-invalid: light-dark(#e8a39b, #b8544c);
+  --color-info-fg: light-dark(#1e3a6e, #aac5f6);
+  --color-info-bg: light-dark(#eef4ff, #172239);
+  --color-info-line: light-dark(#c9d9f7, #2d4068);
+  --color-chart-gap: light-dark(#e9e5f3, #2a2840);
+  --color-chart-grid: light-dark(#eeebf6, #26243b);
   --font-sans: var(--font-inter), system-ui, sans-serif;
   --font-display: var(--font-space-grotesk), var(--font-inter), sans-serif;
   --font-mono: var(--font-jetbrains-mono), ui-monospace, monospace;
@@ -47,8 +61,15 @@
 }
 
 @layer base {
-  html {
+  html,
+  html[data-theme="light"] {
     color-scheme: light;
+  }
+  html[data-theme="dark"] {
+    color-scheme: dark;
+  }
+  html[data-theme="system"] {
+    color-scheme: light dark;
   }
   body {
     background: var(--color-background);

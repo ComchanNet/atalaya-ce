@@ -91,7 +91,7 @@ export function AddRepeaterDialog({
           type="button"
           aria-label="Add a repeater"
           title="Add a repeater"
-          className="grid size-[52px] place-items-center rounded-full bg-primary text-primary-foreground shadow-[0_8px_20px_rgba(107,70,242,0.3)] hover:bg-primary-strong"
+          className="grid size-[52px] place-items-center rounded-full bg-primary text-primary-foreground shadow-[0_8px_20px_rgba(107,70,242,0.3)] hover:bg-primary-hover"
         >
           <Plus className="size-6" aria-hidden />
         </button>
@@ -100,7 +100,7 @@ export function AddRepeaterDialog({
         <Dialog.Overlay className="fixed inset-0 z-50 bg-[rgba(21,19,43,0.48)]" />
         <Dialog.Content
           aria-describedby="add-step"
-          className="fixed left-1/2 top-1/2 z-50 max-h-[calc(100dvh-48px)] w-[calc(100%-48px)] max-w-[560px] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-[22px] bg-card shadow-[0_30px_80px_rgba(21,19,43,0.32)]"
+          className="fixed left-1/2 top-1/2 z-50 max-h-[calc(100dvh-48px)] w-[calc(100%-48px)] max-w-[560px] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-[22px] bg-card shadow-dialog"
         >
           <form action={action} className="flex flex-col gap-5 p-6">
             <div className="flex items-start justify-between gap-3">
@@ -238,7 +238,7 @@ export function AddRepeaterDialog({
                           <label
                             key={c.publicKey}
                             className={cn(
-                              "flex min-h-[52px] items-center gap-2.5 border-b border-[#F0EEF7] px-3 py-2 last:border-b-0",
+                              "flex min-h-[52px] items-center gap-2.5 border-b border-border-soft px-3 py-2 last:border-b-0",
                               c.managed ? "cursor-not-allowed opacity-60" : "cursor-pointer",
                               picked === c.publicKey && "bg-primary-soft",
                             )}
@@ -290,7 +290,7 @@ export function AddRepeaterDialog({
                           placeholder="64 hex characters"
                           spellCheck={false}
                           aria-invalid={keyLen > 0 && !key}
-                          className="resize-y break-all rounded-[10px] border border-input px-3 py-2.5 font-mono text-xs font-normal leading-normal aria-invalid:border-[#e8a39b]"
+                          className="resize-y break-all rounded-[10px] border border-input px-3 py-2.5 font-mono text-xs font-normal leading-normal aria-invalid:border-invalid"
                         />
                       </label>
                       <div className="-mt-1 flex justify-between gap-2 text-xs">
@@ -401,7 +401,7 @@ export function AddRepeaterDialog({
                   </label>
                   <div
                     role="note"
-                    className="flex gap-2.5 rounded-xl border border-[#C9D9F7] bg-[#EEF4FF] p-3 text-[#1E3A6E]"
+                    className="flex gap-2.5 rounded-xl border border-info-line bg-info-bg p-3 text-info-fg"
                   >
                     <Info className="mt-0.5 size-4 shrink-0" aria-hidden />
                     <p className="text-xs leading-normal">

@@ -12,8 +12,8 @@ export function Alert({
       className={cn(
         "rounded-xl border px-3 py-2.5 text-[13px] leading-normal",
         variant === "default" && "border-border bg-surface text-foreground-2",
-        variant === "destructive" && "border-[#f3c7c1] bg-destructive-bg text-destructive-fg",
-        variant === "success" && "border-[#bfe8d6] bg-success-bg text-success-fg",
+        variant === "destructive" && "border-destructive-line bg-destructive-bg text-destructive-fg",
+        variant === "success" && "border-success-line bg-success-bg text-success-fg",
         variant === "info" && "border-info-line bg-info-bg text-info-fg",
         className,
       )}

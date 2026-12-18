@@ -4,8 +4,8 @@ import { cn } from "@/lib/utils";
 import type { Database } from "@atalaya/db";
 import { RANGES, telemetrySeries, type RangeKey } from "@/server/services/telemetry";
 
-const PURPLE = "#6B46F2";
-const TEAL = "#0E8C99";
+const PURPLE = "var(--color-primary)";
+const TEAL = "var(--color-teal)";
 
 const dayFmt = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
 const monthFmt = new Intl.DateTimeFormat("en-US", { month: "short", year: "2-digit" });
@@ -150,13 +150,21 @@ function ChartCard({ chart: c, labels, long }: { chart: Chart; labels: string[];
           aria-label={`${c.title} over ${long}${c.bands.length ? `, with ${c.bands.length} gap${c.bands.length === 1 ? "" : "s"}` : ""}`}
         >
           {c.bands.map((b) => (
-            <rect key={b.x} x={b.x} y={0} width={b.w} height={40} fill="#E9E5F3" fillOpacity={0.7}>
+            <rect
+              key={b.x}
+              x={b.x}
+              y={0}
+              width={b.w}
+              height={40}
+              fill="var(--color-chart-gap)"
+              fillOpacity={0.7}
+            >
               <title>Gap: {b.label}</title>
             </rect>
           ))}
           <path
             d="M0 2H100M0 14H100M0 26H100M0 38H100"
-            stroke="#EEEBF6"
+            stroke="var(--color-chart-grid)"
             strokeWidth={1}
             vectorEffect="non-scaling-stroke"
           />
@@ -181,7 +189,7 @@ function ChartCard({ chart: c, labels, long }: { chart: Chart; labels: string[];
             />
           ) : null}
         </svg>
-        <div className="flex w-10 shrink-0 flex-col justify-between text-[11px] leading-none text-[#0B6F79]">
+        <div className="flex w-10 shrink-0 flex-col justify-between text-[11px] leading-none text-teal-fg">
           {(c.s2?.ticks ?? []).map((t, i) => (
             <span key={i}>{t}</span>
           ))}

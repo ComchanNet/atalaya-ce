@@ -8,6 +8,7 @@ import { Redis } from "ioredis";
 import { GenericContainer, type StartedTestContainer } from "testcontainers";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { chainState, checkAuditChain } from "@/server/jobs/audit";
+import { setTheme, themeOf } from "@/server/theme";
 
 let pg: StartedPostgreSqlContainer;
 let redisC: StartedTestContainer;
@@ -56,4 +57,18 @@ describe("audit chain check", () => {
     });
     expect(await chainState(redis)).toMatchObject({ ok: false, broken: { reason: "hash" } });
   }, 120_000);
+});
+
+// Shares this file's database to avoid starting another container.
+describe("theme preference", () => {
+  it("defaults to light for existing accounts, and keeps a choice", async () => {
+    await db.execute(
+      sql`INSERT INTO users (id, name, email) VALUES ('theme-user', 'Theme', 'theme@atalaya.invalid')`,
+    );
+    expect(await themeOf(db, "theme-user")).toBe("light");
+    await setTheme(db, "theme-user", "dark");
+    expect(await themeOf(db, "theme-user")).toBe("dark");
+    // Unknown users (a session for a deleted account) follow the device.
+    expect(await themeOf(db, "nobody")).toBe("system");
+  });
 });

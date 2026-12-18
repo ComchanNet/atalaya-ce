@@ -36,6 +36,13 @@
       "when": 1797555415243,
       "tag": "0004_telemetry",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797559775045,
+      "tag": "0005_theme_preference",
+      "breakpoints": true
     }
   ]
 }

@@ -228,7 +228,7 @@ export default async function EdgePage({ params }: { params: Promise<{ id: strin
                 <span
                   aria-hidden
                   className={cn(
-                    "absolute -right-0.5 -bottom-0.5 size-3 rounded-full border-2 border-white",
+                    "absolute -right-0.5 -bottom-0.5 size-3 rounded-full border-2 border-card",
                     r.status === "active" && isOnline && r.linkStatus === "connected"
                       ? "bg-success"
                       : r.status === "active" && isOnline

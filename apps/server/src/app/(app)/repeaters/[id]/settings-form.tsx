@@ -149,7 +149,7 @@ export function SettingsForm({
       {groups.map((g) => (
         <fieldset key={g} className="rounded-[20px] border border-border bg-card px-5 pb-3 pt-1">
           <legend className="px-1 font-display text-base font-semibold">{g}</legend>
-          <div className="divide-y divide-[#F0EEF7]">
+          <div className="divide-y divide-border-soft">
             {fields
               .filter((f) => f.group === g)
               .map((f) => {
@@ -201,7 +201,7 @@ export function SettingsForm({
                           onClick={() => edit(f.key, !(value === true))}
                           className={cn(
                             "relative inline-flex h-6 w-11 items-center rounded-full transition-colors",
-                            value === true ? "bg-primary" : "bg-[#DCD8EA]",
+                            value === true ? "bg-primary" : "bg-input",
                           )}
                         >
                           <span className="sr-only">{value === true ? "On" : "Off"}</span>
@@ -260,7 +260,7 @@ export function SettingsForm({
 
       {canWrite ? (
         review && dirty.length ? (
-          <div className="grid gap-3 rounded-[20px] border border-[#B9A9FF] bg-[#F7F5FF] px-5 py-4">
+          <div className="grid gap-3 rounded-[20px] border border-primary-selected bg-muted px-5 py-4">
             <p className="font-display text-base font-semibold">
               Review {dirty.length} change{dirty.length === 1 ? "" : "s"}
             </p>

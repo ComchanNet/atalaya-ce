@@ -96,7 +96,7 @@ export default async function ConnectedRadiosPage() {
                 <span
                   aria-hidden
                   className={cn(
-                    "absolute -right-0.5 -bottom-0.5 size-3 rounded-full border-2 border-white",
+                    "absolute -right-0.5 -bottom-0.5 size-3 rounded-full border-2 border-card",
                     e.revokedAt ? "bg-destructive" : isOnline ? "bg-success" : "bg-neutral",
                   )}
                 />

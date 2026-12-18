@@ -171,7 +171,7 @@ export function SideNav({ initialCollapsed, radios }: { initialCollapsed: boolea
         {expanded ? (
           <Link
             href="/edges"
-            className="flex min-h-10 items-center justify-center rounded-xl border border-dashed border-[#c9bff5] bg-card font-medium text-primary-strong hover:bg-primary-soft"
+            className="flex min-h-10 items-center justify-center rounded-xl border border-dashed border-primary-dash bg-card font-medium text-primary-strong hover:bg-primary-soft"
           >
             + Connect a radio
           </Link>

@@ -91,7 +91,7 @@ export function TopBar({
             </span>
           </DropdownMenuLabel>
           <DropdownMenuItem asChild>
-            <Link href="/settings">Profile &amp; account</Link>
+            <Link href="/settings/account">Profile &amp; account</Link>
           </DropdownMenuItem>
           <DropdownMenuItem asChild>
             <Link href="/edges">Connected radios</Link>

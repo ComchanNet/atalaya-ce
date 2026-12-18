@@ -1,6 +1,10 @@
 // Tables owned by Better Auth (core + username + admin plugins). Property names must match
 // Better Auth's field names, because the Drizzle adapter maps by them.
-import { boolean, index, pgTable, text, timestamp } from "drizzle-orm/pg-core";
+import { boolean, index, pgEnum, pgTable, text, timestamp } from "drizzle-orm/pg-core";
+
+/** The colour theme a user picked in their account settings. `system` follows the device. */
+export const themePreference = pgEnum("theme_preference", ["light", "dark", "system"]);
+export type ThemePreference = (typeof themePreference.enumValues)[number];
 
 const timestamps = {
   createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
@@ -27,6 +31,7 @@ export const users = pgTable("users", {
   // Atalaya
   mustChangePassword: boolean().notNull().default(false),
   createdBy: text(),
+  theme: themePreference().notNull().default("light"),
   ...timestamps,
 });
 

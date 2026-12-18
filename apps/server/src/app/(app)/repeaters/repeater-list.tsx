@@ -153,7 +153,7 @@ export function RepeaterList({ items, selectedId }: { items: ListItem[]; selecte
               className={cn(
                 "flex w-full items-start gap-3 rounded-[14px] border p-3 text-left",
                 pending
-                  ? "border-dashed border-[#B9A9FF] bg-card"
+                  ? "border-dashed border-primary-selected bg-card"
                   : on
                     ? "border-primary-selected bg-primary-soft"
                     : "border-border bg-card hover:border-primary-selected",

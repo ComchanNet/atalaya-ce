@@ -28,7 +28,7 @@ export default async function ResetPasswordPage({
             <Alert variant="destructive">This link is invalid or has expired.</Alert>
             <Link
               href="/forgot-password"
-              className="text-center text-[13px] font-medium text-primary-strong hover:text-[#2f1a94]"
+              className="text-center text-[13px] font-medium text-primary-strong hover:text-link-hover"
             >
               Request a new link
             </Link>

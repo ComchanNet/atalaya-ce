@@ -48,7 +48,7 @@ export function KeyReveal({
   ].join("\n");
 
   return (
-    <div className="grid gap-3 rounded-2xl border border-[#f5d9a8] bg-warning-bg/60 p-4">
+    <div className="grid gap-3 rounded-2xl border border-warning-line bg-warning-bg/60 p-4">
       <p className="text-[13px] font-semibold text-warning-fg">Copy this key now. It is shown only once.</p>
       <div className="flex flex-wrap items-center gap-2">
         <code className="min-w-0 flex-1 break-all rounded-[10px] border border-input bg-card px-3 py-2 font-mono text-xs text-primary-strong">
