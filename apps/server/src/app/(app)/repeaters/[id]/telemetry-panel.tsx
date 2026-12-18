@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { buildCharts, GAP_REASON, type Chart } from "@/lib/telemetry-charts";
+import type { UnitSystem } from "@/lib/units";
 import { cn } from "@/lib/utils";
 import type { Database } from "@atalaya/db";
 import { RANGES, telemetrySeries, type RangeKey } from "@/server/services/telemetry";
@@ -39,15 +40,18 @@ export async function TelemetryPanel({
   range,
   enabled,
   intervalMin,
+  units,
 }: {
   db: Database;
   repeaterId: string;
   range: RangeKey;
   enabled: boolean;
   intervalMin: number;
+  /** The viewer's unit system, for temperature. */
+  units: UnitSystem;
 }) {
   const series = await telemetrySeries(db, repeaterId, range);
-  const { charts, gaps } = buildCharts(series);
+  const { charts, gaps } = buildCharts(series, units);
   const labels = xLabels(range, series.from, series.to);
   const long = range === "24h" ? "the last 24 hours" : `the last ${RANGES[range].label}`;
 

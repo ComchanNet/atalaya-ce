@@ -6,7 +6,9 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { requireUser } from "@/server/auth/session";
 import { db } from "@/server/db";
 import { themeOf } from "@/server/theme";
+import { unitsOf } from "@/server/unit-system";
 import { ThemePicker } from "./theme-picker";
+import { UnitsPicker } from "./units-picker";
 
 export const metadata: Metadata = { title: "Profile & account" };
 
@@ -21,7 +23,7 @@ function Field({ label, value }: { label: string; value: React.ReactNode }) {
 
 export default async function AccountPage() {
   const user = await requireUser();
-  const theme = await themeOf(db(), user.id);
+  const [theme, units] = await Promise.all([themeOf(db(), user.id), unitsOf(db(), user.id)]);
 
   return (
     <div className="grid max-w-3xl grid-cols-[minmax(0,1fr)] gap-5">
@@ -43,6 +45,19 @@ export default async function AccountPage() {
         </CardHeader>
         <CardContent>
           <ThemePicker current={theme} />
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Units</CardTitle>
+          <CardDescription>
+            How measurements such as temperature are shown to you. Radio values (dBm, volts) are the same in
+            both.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <UnitsPicker current={units} />
         </CardContent>
       </Card>
 

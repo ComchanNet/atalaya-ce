@@ -25,6 +25,7 @@ The first release: configuration management and telemetry history for MeshCore r
   from 24 hours to a year.
 - Properties, and sharing with Viewer, Editor and Admin roles.
 - Light and dark themes, or match the device, chosen per user in account settings.
+- Metric or imperial units, chosen per user in account settings: temperature in °C or °F.
 - A remote CLI for owners and admins. Dangerous commands need the repeater's name typed, and
   passwords are redacted everywhere.
 - A hash-chained, append-only audit log, checked every night, with per-repeater activity and CSV

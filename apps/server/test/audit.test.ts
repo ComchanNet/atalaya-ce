@@ -9,6 +9,7 @@ import { GenericContainer, type StartedTestContainer } from "testcontainers";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { chainState, checkAuditChain } from "@/server/jobs/audit";
 import { setTheme, themeOf } from "@/server/theme";
+import { setUnits, unitsOf } from "@/server/unit-system";
 
 let pg: StartedPostgreSqlContainer;
 let redisC: StartedTestContainer;
@@ -70,5 +71,17 @@ describe("theme preference", () => {
     expect(await themeOf(db, "theme-user")).toBe("dark");
     // Unknown users (a session for a deleted account) follow the device.
     expect(await themeOf(db, "nobody")).toBe("system");
+  });
+});
+
+describe("units preference", () => {
+  it("defaults to metric for existing accounts, and keeps a choice", async () => {
+    await db.execute(
+      sql`INSERT INTO users (id, name, email) VALUES ('units-user', 'Units', 'units@atalaya.invalid')`,
+    );
+    expect(await unitsOf(db, "units-user")).toBe("metric");
+    await setUnits(db, "units-user", "imperial");
+    expect(await unitsOf(db, "units-user")).toBe("imperial");
+    expect(await unitsOf(db, "nobody")).toBe("metric");
   });
 });

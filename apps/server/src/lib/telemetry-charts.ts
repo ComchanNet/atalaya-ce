@@ -1,6 +1,7 @@
 // Telemetry series to chart geometry, as in the design: a 100×40 viewBox, a solid first series with
 // an area, an optional dashed second series (on its own right-hand axis when its unit differs), and
 // shaded bands where samples are missing. Pure, so the gap rules are testable.
+import { DEFAULT_UNITS, unitOf, type Quantity, type UnitSystem } from "@/lib/units";
 import { batteryPercent, type SeriesPoint } from "@/server/services/telemetry";
 
 type Metric = (p: SeriesPoint) => number | null;
@@ -10,6 +11,8 @@ interface SeriesSpec {
   unit: string;
   decimals: number;
   value: Metric;
+  /** A measurement shown in the viewer's unit system; `value` and `unit` are then metric. */
+  quantity?: Quantity;
 }
 
 interface ChartSpec {
@@ -63,7 +66,7 @@ export const CHARTS: ChartSpec[] = [
   {
     key: "temperature",
     title: "Temperature",
-    s1: { label: "Board", unit: " °C", decimals: 1, value: (p) => p.temperatureC },
+    s1: { label: "Board", unit: " °C", decimals: 1, value: (p) => p.temperatureC, quantity: "temperature" },
   },
   {
     key: "signal",
@@ -237,7 +240,24 @@ function latestOf(points: SeriesPoint[], s: SeriesSpec): string {
   return "—";
 }
 
-export function buildCharts(series: { from: number; to: number; stepMs: number; points: SeriesPoint[] }): {
+/** A series in the viewer's units: converted values (so lines, ticks and latest agree) and suffix. */
+function inUnits(s: SeriesSpec, units: UnitSystem): SeriesSpec {
+  if (!s.quantity) return s;
+  const unit = unitOf(s.quantity, units);
+  return {
+    ...s,
+    unit: unit.suffix,
+    value: (p) => {
+      const v = s.value(p);
+      return v === null ? null : unit.convert(v);
+    },
+  };
+}
+
+export function buildCharts(
+  series: { from: number; to: number; stepMs: number; points: SeriesPoint[] },
+  units: UnitSystem = DEFAULT_UNITS,
+): {
   charts: Chart[];
   gaps: Gap[];
 } {
@@ -250,7 +270,12 @@ export function buildCharts(series: { from: number; to: number; stepMs: number; 
     return { x: x0, w: r2(Math.max(0.4, x1 - x0)), label: GAP_REASON[g.reason] ?? g.reason };
   });
   const charts: Chart[] = [];
-  for (const spec of CHARTS) {
+  for (const chart of CHARTS) {
+    const spec = {
+      ...chart,
+      s1: inUnits(chart.s1, units),
+      ...(chart.s2 ? { s2: inUnits(chart.s2, units) } : {}),
+    };
     const v1 = points
       .filter((p) => p.ok)
       .map(spec.s1.value)

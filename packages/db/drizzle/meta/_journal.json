@@ -43,6 +43,13 @@
       "when": 1797559775045,
       "tag": "0005_theme_preference",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797587184739,
+      "tag": "0006_unit_system",
+      "breakpoints": true
     }
   ]
 }

@@ -108,11 +108,15 @@ A repeater's role is the higher of its own grant and its property's. **Access Sh
 you have shared and what is shared with you. New grantees get an email notice, sent by the worker
 through a BullMQ queue with retries.
 
-### Appearance
+### Appearance and units
 
 Each user picks Light, Dark or Match system under **Settings → Profile & account**. The choice is
 saved with the account, so it follows them to every device, and the server applies it before the
 page is sent, so it never flashes. Sign-in pages follow the device.
+
+The same page sets **Units**: Metric or Imperial. Temperatures are stored in °C and shown in °F to
+anyone who picks Imperial, in charts, axes and latest readings alike. Radio and electrical values
+(dBm, dB, volts) are the same in both. New and existing accounts start on Metric.
 
 The edge's `/data` volume holds only its outbox and the list of confirmed radios. Repeater admin
 passwords are never stored on the edge or the server: the server relays one sealed for its command

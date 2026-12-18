@@ -26,6 +26,7 @@ import {
 import { ownProperties } from "@/server/services/properties";
 import { cliLog } from "@/server/services/cli";
 import { repeaterDetail, type SnapshotConfig } from "@/server/services/repeaters";
+import { unitsOf } from "@/server/unit-system";
 import { readConfigAction, rebootAction, removeRepeaterAction, sendAdvertAction } from "../actions";
 import { RepeaterWorkspace } from "../workspace";
 import { ActivityPanel } from "./activity-panel";
@@ -559,6 +560,7 @@ export default async function RepeaterPage({
               range={isRange(sp.range) ? sp.range : "24h"}
               enabled={rep.telemetryEnabled}
               intervalMin={rep.telemetryIntervalMin}
+              units={await unitsOf(ctx.db, ctx.userId)}
             />
           ) : tab === "cli" ? (
             <CliConsole

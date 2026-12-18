@@ -5,6 +5,9 @@ import { boolean, index, pgEnum, pgTable, text, timestamp } from "drizzle-orm/pg
 /** The colour theme a user picked in their account settings. `system` follows the device. */
 export const themePreference = pgEnum("theme_preference", ["light", "dark", "system"]);
 export type ThemePreference = (typeof themePreference.enumValues)[number];
+/** How a user sees measurements, such as temperature: metric (°C) or imperial (°F). */
+export const unitSystem = pgEnum("unit_system", ["metric", "imperial"]);
+export type UnitSystem = (typeof unitSystem.enumValues)[number];
 
 const timestamps = {
   createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
@@ -32,6 +35,7 @@ export const users = pgTable("users", {
   mustChangePassword: boolean().notNull().default(false),
   createdBy: text(),
   theme: themePreference().notNull().default("light"),
+  units: unitSystem().notNull().default("metric"),
   ...timestamps,
 });
 

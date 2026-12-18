@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildCharts, findGaps } from "@/lib/telemetry-charts";
+import { formatMeasure } from "@/lib/units";
 import type { SeriesPoint } from "@/server/services/telemetry";
 
 const HOUR = 3_600_000;
@@ -82,5 +83,36 @@ describe("telemetry charts", () => {
     expect(battery.s2?.ticks).toHaveLength(4);
     expect(battery.bands).toEqual([{ x: 25, w: 50, label: "radio offline" }]);
     expect(gaps).toHaveLength(1);
+  });
+});
+
+describe("units", () => {
+  const warm = (t: number, temperatureC: number | null): SeriesPoint => ({ ...ok(t), temperatureC });
+  const series = (points: SeriesPoint[]) => ({ from: 0, to: 4 * HOUR, stepMs: HOUR, points });
+
+  it("converts and formats stored metric values", () => {
+    expect(formatMeasure("temperature", 21.5, "metric")).toBe("21.5 °C");
+    expect(formatMeasure("temperature", 21.5, "imperial")).toBe("70.7 °F");
+    expect(formatMeasure("temperature", -40, "imperial")).toBe("-40.0 °F");
+    expect(formatMeasure("temperature", 0, "imperial", 0)).toBe("32 °F");
+    expect(formatMeasure("temperature", null, "imperial")).toBe("—");
+    expect(formatMeasure("temperature", Number.NaN, "metric")).toBe("—");
+  });
+
+  it("shows temperature in the viewer's units, and leaves radio values alone", () => {
+    const points = [warm(HOUR, 20), warm(2 * HOUR, 25), warm(3 * HOUR, 30)];
+    const metric = buildCharts(series(points)).charts;
+    const imperial = buildCharts(series(points), "imperial").charts;
+    const temp = (cs: typeof metric) => cs.find((c) => c.key === "temperature")!;
+
+    expect(temp(metric).s1.latest).toBe("30.0 °C");
+    expect(temp(imperial).s1.latest).toBe("86.0 °F");
+    // The axis is in the same units as the line (within rounding); the line's shape does not change.
+    const ticksF = temp(imperial).s1.ticks.map(Number);
+    temp(metric).s1.ticks.forEach((c, i) => expect(ticksF[i]).toBeCloseTo((Number(c) * 9) / 5 + 32, 0));
+    expect(temp(imperial).s1.path).toBe(temp(metric).s1.path);
+    // Battery voltage is the same in both systems.
+    const battery = (cs: typeof metric) => cs.find((c) => c.key === "battery")!;
+    expect(battery(imperial).s1.latest).toBe(battery(metric).s1.latest);
   });
 });
