@@ -22,6 +22,7 @@ import { edgesOnline, publishUserEvent } from "../gateway/bus";
 import { audit } from "./audit";
 import { scheduleTelemetry, unscheduleTelemetry } from "../jobs/telemetry";
 import { assertNotApplying, onApplyFinished } from "./config";
+import { onCliFinished } from "./cli";
 import { recordTelemetry } from "./telemetry";
 import { requestCommand, type Ctx } from "./edges";
 import {
@@ -280,6 +281,14 @@ export async function onRepeaterCommandFinished(db: Database, redis: Ctx["redis"
     return;
   }
   if (cmd.kind === "telemetry") await recordTelemetry(db, cmd.id);
+  if (cmd.kind === "cli") {
+    const { reread } = await onCliFinished(db, redis, cmd, rep);
+    if (reread.length && TRUSTED.includes(rep.status as RepeaterStatus))
+      await db
+        .update(repeaters)
+        .set({ status: "reading", statusDetail: "Changed from the CLI. Reading the setting again." })
+        .where(eq(repeaters.id, rep.id));
+  }
   const ctx: Ctx = { db, redis, userId: rep.ownerId };
   const driver = definitions.get(rep.technology);
   const results = ((cmd.result as { results?: Results } | null)?.results ?? []) as Results;

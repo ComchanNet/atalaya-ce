@@ -24,9 +24,12 @@ import {
   type ChangeRecord,
 } from "@/server/services/config";
 import { ownProperties } from "@/server/services/properties";
+import { cliLog } from "@/server/services/cli";
 import { repeaterDetail, type SnapshotConfig } from "@/server/services/repeaters";
 import { readConfigAction, rebootAction, removeRepeaterAction, sendAdvertAction } from "../actions";
 import { RepeaterWorkspace } from "../workspace";
+import { ActivityPanel } from "./activity-panel";
+import { CliConsole } from "./cli-console";
 import { EnrolForm } from "./enrol-form";
 import { PropertySelect } from "./property-select";
 import { SettingsForm, type FieldView } from "./settings-form";
@@ -38,6 +41,7 @@ const TABS = [
   ["telemetry", "Telemetry"],
   ["settings", "Device Settings"],
   ["cli", "CLI"],
+  ["activity", "Activity"],
   ["sharing", "Sharing"],
 ] as const;
 type Tab = (typeof TABS)[number][0];
@@ -106,7 +110,14 @@ export default async function RepeaterPage({
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ tab?: string; from?: string; to?: string; range?: string }>;
+  searchParams: Promise<{
+    tab?: string;
+    from?: string;
+    to?: string;
+    range?: string;
+    kind?: string;
+    before?: string;
+  }>;
 }) {
   const [{ id }, sp, ctx] = await Promise.all([params, searchParams, actionCtx()]);
   if (!/^[0-9a-f-]{36}$/.test(id)) notFound();
@@ -119,6 +130,7 @@ export default async function RepeaterPage({
     ([t]) =>
       (t !== "settings" || caps.has("config:read")) &&
       (t !== "cli" || caps.has("cli:use")) &&
+      (t !== "activity" || caps.has("history:read:limited")) &&
       (t !== "sharing" || caps.has("grants:manage")),
   );
   const tab: Tab = tabs.find(([t]) => t === sp.tab)?.[0] ?? tabs[0]![0];
@@ -548,10 +560,17 @@ export default async function RepeaterPage({
               enabled={rep.telemetryEnabled}
               intervalMin={rep.telemetryIntervalMin}
             />
+          ) : tab === "cli" ? (
+            <CliConsole
+              repeaterId={rep.id}
+              repeaterName={rep.name}
+              keyPrefix={rep.publicKey.slice(0, 8).toUpperCase()}
+              radioName={radio.name}
+              log={(await cliLog(ctx, rep.id)).map(({ at, ...l }) => ({ ...l, time: timeFmt.format(at) }))}
+              {...(trusted ? {} : { disabled: "Enrol the radio first" })}
+            />
           ) : (
-            <p className="text-[13px] text-muted-foreground">
-              A remote CLI for this repeater, with dangerous commands confirmed, arrives in a later release.
-            </p>
+            <ActivityPanel db={ctx.db} repeaterId={rep.id} role={role} userId={ctx.userId} sp={sp} />
           )}
         </div>
       </div>

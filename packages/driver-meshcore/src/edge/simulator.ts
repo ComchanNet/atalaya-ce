@@ -438,7 +438,36 @@ export class SimulatedCompanion extends Connection {
         return "OK";
       }
       case "password":
-        return "OK - password changed";
+        return `password now: ${[key, value].filter(Boolean).join(" ")}`;
+      case "stats-core": {
+        const up = Math.round((Date.now() - r.bootedAt) / 1000);
+        return JSON.stringify({
+          battery_mv: Math.round(3950 + wobble(r.key, 86_400_000, 150)),
+          uptime_secs: up,
+          errors: 0,
+          queue_len: 0,
+        });
+      }
+      case "stats-radio":
+        return JSON.stringify({
+          noise_floor: Math.round(-112 + wobble(r.key.subarray(1), 3_600_000, 4)),
+          last_rssi: Math.round(-88 + wobble(r.key.subarray(2), 600_000, 8)),
+          last_snr: 7.25,
+          tx_air_secs: 120,
+          rx_air_secs: 340,
+        });
+      case "stats-packets":
+        return JSON.stringify({
+          recv: 1832,
+          sent: 1207,
+          flood_tx: 700,
+          direct_tx: 507,
+          flood_rx: 1400,
+          direct_rx: 432,
+        });
+      case "neighbors":
+      case "neighbours":
+        return "-none-";
       default:
         return "Unknown command";
     }

@@ -1,8 +1,16 @@
+import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
-import { sql } from "drizzle-orm";
+import { desc, eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { appendAuditEvent, chainHash, createDatabase, type Database } from "../src";
+import {
+  appendAuditEvent,
+  canonicalJson,
+  chainHash,
+  createDatabase,
+  verifyAuditChain,
+  type Database,
+} from "../src";
 import { runMigrations } from "../src/migrate";
 import { auditEvents } from "../src/schema";
 
@@ -89,5 +97,51 @@ describe("schema v1", () => {
       );
     expect(await cause(db.execute(sql`UPDATE audit_events SET action = 'x'`))).toMatch(/append-only/);
     expect(await cause(db.execute(sql`DELETE FROM audit_events`))).toMatch(/append-only/);
+  });
+
+  it("verifies the chain, resumes from a checked row, and finds tampering", async () => {
+    await appendAuditEvent(db, {
+      actorKind: "user",
+      actorUserId: "u1",
+      action: "test.three",
+      ip: "::FFFF:10.0.0.7",
+      details: { when: new Date("2026-12-01T00:00:00Z"), skip: undefined },
+    });
+    const full = await verifyAuditChain(db, { batch: 2 });
+    expect(full).toMatchObject({ ok: true, checked: 3 });
+
+    // A row written before every field was hashed (absent fields left out) still verifies.
+    const [last] = await db.select().from(auditEvents).orderBy(desc(auditEvents.id)).limit(1);
+    const occurredAt = new Date();
+    const legacy = createHash("sha256")
+      .update(last!.hash)
+      .update(
+        canonicalJson({ actorKind: "system", action: "test.legacy", occurredAt: occurredAt.toISOString() }),
+      )
+      .digest();
+    await db.insert(auditEvents).values({
+      actorKind: "system",
+      action: "test.legacy",
+      occurredAt,
+      prevHash: last!.hash,
+      hash: legacy,
+    });
+    const since = await verifyAuditChain(db, { after: { id: full.lastId!, hash: full.lastHash! } });
+    expect(since).toMatchObject({ ok: true, checked: 1 });
+
+    // Someone with the table owner's rights edits a row behind the trigger's back.
+    await db.execute(sql`ALTER TABLE audit_events DISABLE TRIGGER audit_events_append_only`);
+    await db.execute(sql`UPDATE audit_events SET details = '{"b":3,"a":1}' WHERE action = 'test.one'`);
+    await db.execute(sql`ALTER TABLE audit_events ENABLE TRIGGER audit_events_append_only`);
+    const [one] = await db.select().from(auditEvents).where(eq(auditEvents.action, "test.one"));
+    expect(await verifyAuditChain(db)).toMatchObject({
+      ok: false,
+      checked: 0,
+      broken: { id: one!.id, reason: "hash" },
+    });
+    expect(await verifyAuditChain(db, { after: { id: 999999, hash: "00" } })).toMatchObject({
+      ok: false,
+      broken: { reason: "missing" },
+    });
   });
 });

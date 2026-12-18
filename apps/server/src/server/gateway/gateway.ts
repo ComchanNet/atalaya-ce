@@ -5,7 +5,7 @@ import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import { commands, discoveredNodes, edges, radios, repeaters, type Database } from "@atalaya/db";
 import { REDACTED } from "@atalaya/driver-core";
-import type { ProtocolError } from "@atalaya/protocol";
+import type { OperationResult, ProtocolError } from "@atalaya/protocol";
 import {
   CloseCode,
   decodeFromEdge,
@@ -36,6 +36,7 @@ import {
   type InstanceMessage,
   type UserEvent,
 } from "./bus";
+import { definitions } from "../drivers";
 import { unseal, type SealKey } from "../secrets";
 import type { SealedCommand } from "../services/edges";
 import { onRepeaterCommandFinished, onTrustReport } from "../services/repeaters";
@@ -248,11 +249,12 @@ export function createGateway(deps: GatewayDeps): Gateway {
             ),
           );
         return void notify(c, { kind: "command", id: msg.payload.commandId, edgeId: c.edgeId });
-      case "cmd.progress":
+      case "cmd.progress": {
+        const [progress] = await redactResults(c, msg.payload.commandId, [msg.payload.result]);
         await db
           .update(commands)
           .set({
-            result: sql`jsonb_set(coalesce(${commands.result}, '{}'::jsonb), '{progress}', coalesce(${commands.result}->'progress', '[]'::jsonb) || ${JSON.stringify([msg.payload.result])}::jsonb)`,
+            result: sql`jsonb_set(coalesce(${commands.result}, '{}'::jsonb), '{progress}', coalesce(${commands.result}->'progress', '[]'::jsonb) || ${JSON.stringify([progress])}::jsonb)`,
           })
           .where(
             and(
@@ -262,6 +264,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
             ),
           );
         return void notify(c, { kind: "command", id: msg.payload.commandId, edgeId: c.edgeId });
+      }
       case "cmd.result":
         return onCommandResult(c, msg.payload);
       case "node.discovered":
@@ -395,14 +398,29 @@ export function createGateway(deps: GatewayDeps): Gateway {
       .where(and(eq(radios.id, radioId), eq(radios.edgeId, c.edgeId)));
   }
 
+  /** Hides secrets in replies (a password read back or echoed) before anything is stored. */
+  async function redactResults(c: Connection, commandId: string, results: OperationResult[]) {
+    const [cmd] = await db
+      .select({ operations: commands.operations, technology: radios.technology })
+      .from(commands)
+      .innerJoin(radios, eq(radios.id, commands.radioId))
+      .where(and(eq(commands.id, commandId), eq(commands.edgeId, c.edgeId)))
+      .limit(1);
+    if (!cmd) return results;
+    const driver = definitions.get(cmd.technology);
+    const ops = (cmd.operations ?? []) as Parameters<typeof driver.redactResult>[0][];
+    return results.map((r) => driver.redactResult(ops[r.index], r));
+  }
+
   async function onCommandResult(c: Connection, r: Payload<"cmd.result">) {
+    const results = await redactResults(c, r.commandId, r.results);
     // Results are accepted only for commands issued to this edge.
     const updated = await db
       .update(commands)
       .set({
         status: r.status,
         completedAt: new Date(),
-        result: sql`coalesce(${commands.result}, '{}'::jsonb) || ${JSON.stringify({ results: r.results })}::jsonb`,
+        result: sql`coalesce(${commands.result}, '{}'::jsonb) || ${JSON.stringify({ results })}::jsonb`,
         error: r.error ?? null,
       })
       .where(

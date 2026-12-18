@@ -1,0 +1,56 @@
+import { capabilitiesOf } from "@atalaya/auth-policy";
+import { CSV_HEADER, csvRow } from "@/lib/audit-format";
+import { getSession } from "@/server/auth/session";
+import { isUserError, requireRepeater } from "@/server/dal";
+import { db } from "@/server/db";
+import { ACTIVITY_KINDS, repeaterActivity, type ActivityKind } from "@/server/services/audit";
+
+export const dynamic = "force-dynamic";
+
+/** At most this many rows per export, newest first. */
+const MAX_ROWS = 10_000;
+
+/** The repeater's activity as CSV, with the same scope as the Activity tab. */
+export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
+  const session = await getSession();
+  if (!session || session.user.mustChangePassword)
+    return Response.json({ error: "unauthorized" }, { status: 401 });
+  const { id } = await params;
+  if (!/^[0-9a-f-]{36}$/.test(id)) return Response.json({ error: "not found" }, { status: 404 });
+  const userId = session.user.id;
+  let role;
+  try {
+    ({ role } = await requireRepeater({ db: db(), userId }, id, "history:read:limited"));
+  } catch (error) {
+    if (!isUserError(error)) throw error;
+    return Response.json({ error: error.message }, { status: error.name === "ForbiddenError" ? 403 : 404 });
+  }
+  const full = capabilitiesOf(role).has("history:read");
+  const k = new URL(req.url).searchParams.get("kind") ?? "all";
+  const kind: ActivityKind = k in ACTIVITY_KINDS ? (k as ActivityKind) : "all";
+
+  const lines = [CSV_HEADER.join(",")];
+  let before: number | undefined;
+  for (let n = 0; n < MAX_ROWS;) {
+    const page = await repeaterActivity(db(), {
+      repeaterId: id,
+      userId,
+      full,
+      kind,
+      limit: 1000,
+      ...(before ? { before } : {}),
+    });
+    for (const e of page.events) lines.push(csvRow(e, page.names));
+    n += page.events.length;
+    if (!page.more || !page.events.length) break;
+    before = page.events.at(-1)!.id;
+  }
+  const day = new Date().toISOString().slice(0, 10);
+  return new Response(lines.join("\r\n") + "\r\n", {
+    headers: {
+      "content-type": "text/csv; charset=utf-8",
+      "content-disposition": `attachment; filename="repeater-activity-${day}.csv"`,
+      "cache-control": "no-store",
+    },
+  });
+}

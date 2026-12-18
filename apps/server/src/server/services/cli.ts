@@ -1,0 +1,201 @@
+// Remote CLI: one line at a time, Owner and Admin only. Every line is audited when it is sent and
+// when it finishes, with passwords redacted from the line and from the reply.
+import type { repeaters } from "@atalaya/db";
+import { appendAuditEvent, commands, users, type Database } from "@atalaya/db";
+import type { Operation } from "@atalaya/protocol";
+import { and, desc, eq } from "drizzle-orm";
+import { requireRepeater } from "../dal";
+import { definitions } from "../drivers";
+import { audit } from "./audit";
+import { assertNotApplying } from "./config";
+import { ConflictError, type Ctx } from "./edges";
+import { commandRepeater, TRUSTED, type RepeaterStatus } from "./repeater-core";
+
+export const CLI_TIMEOUT_MS = 60_000;
+export const CLI_MAX_LENGTH = 160;
+/** Lines per user per minute, across all repeaters. */
+export const CLI_RATE_LIMIT = 30;
+
+export type CliClass = "read" | "write" | "dangerous";
+
+export type CliResult =
+  | { status: "sent"; commandId: string; classification: CliClass; command: string }
+  /** Dangerous: nothing was sent. Send again with the repeater's name typed as `confirm`. */
+  | { status: "confirm"; classification: "dangerous"; command: string; repeaterName: string };
+
+export interface CliEntry {
+  id: string;
+  at: Date;
+  command: string;
+  status: string;
+  reply: string | null;
+  error: string | null;
+  by: string | null;
+}
+
+/** A single printable line. */
+export function cleanCliLine(line: string): string {
+  const command = line.trim();
+  if (!command) throw new ConflictError("Type a command.");
+  if (command.length > CLI_MAX_LENGTH)
+    throw new ConflictError(`Commands are at most ${CLI_MAX_LENGTH} characters.`);
+  for (let i = 0; i < command.length; i++) {
+    const c = command.charCodeAt(i);
+    if (c < 32 || c === 127) throw new ConflictError("Commands are a single line of printable text.");
+  }
+  return command;
+}
+
+async function rateLimit(ctx: Ctx) {
+  const key = `atalaya:rate:cli:${ctx.userId}`;
+  const n = await ctx.redis.incr(key);
+  if (n === 1) await ctx.redis.expire(key, 60);
+  if (n > CLI_RATE_LIMIT)
+    throw new ConflictError("Too many commands in a minute. Wait a moment and try again.");
+}
+
+/** Sends one CLI line to a repeater through its owner's radio. */
+export async function runCli(
+  ctx: Ctx,
+  repeaterId: string,
+  line: string,
+  opts: { confirm?: string } = {},
+): Promise<CliResult> {
+  const { repeater: rep } = await requireRepeater(ctx, repeaterId, "cli:use");
+  const command = cleanCliLine(line);
+  if (!TRUSTED.includes(rep.status as RepeaterStatus)) throw new ConflictError("Enrol the radio first.");
+  const driver = definitions.get(rep.technology);
+  const classification = driver.classifyCli(command);
+  const op: Operation = /^reboot$/i.test(command) ? { kind: "reboot" } : { kind: "cli", command };
+  const shown = driver.redact(op);
+  const shownCommand = shown.kind === "cli" ? shown.command : command;
+  if (classification === "dangerous" && opts.confirm?.trim() !== rep.name)
+    return { status: "confirm", classification, command: shownCommand, repeaterName: rep.name };
+  if (classification !== "read") await assertNotApplying(ctx.redis, rep.id);
+  await rateLimit(ctx);
+  const { command: cmd } = await commandRepeater(ctx, rep, {
+    kind: "cli",
+    operations: [{ kind: "login", role: "admin" }, op],
+    priority: "interactive",
+    timeoutMs: CLI_TIMEOUT_MS,
+  });
+  await audit(ctx, {
+    action: "cli.command",
+    resourceType: "repeater",
+    resourceId: rep.id,
+    commandId: cmd.id,
+    details: {
+      command: shownCommand,
+      classification,
+      ...(classification === "dangerous" ? { confirmed: true } : {}),
+    },
+  });
+  return { status: "sent", commandId: cmd.id, classification, command: shownCommand };
+}
+
+type Results = { index: number; ok: boolean; data?: unknown; error?: string }[];
+
+/** The line and reply of a CLI command, as stored (redacted). */
+export function cliLineOf(cmd: { operations: unknown; result: unknown; error: string | null }) {
+  const ops = (cmd.operations ?? []) as Operation[];
+  const index = ops.findIndex((o) => o.kind === "cli" || o.kind === "reboot");
+  const op = ops[index];
+  const command = op?.kind === "cli" ? op.command : op?.kind === "reboot" ? "reboot" : "";
+  const results = ((cmd.result as { results?: Results } | null)?.results ?? []) as Results;
+  const r = results.find((x) => x.index === index);
+  const login = results.find((x) => x.index === 0);
+  const reply = r?.ok
+    ? typeof r.data === "string"
+      ? r.data
+      : r.data === undefined
+        ? ""
+        : JSON.stringify(r.data)
+    : null;
+  const error =
+    r && !r.ok ? (r.error ?? "failed") : login && !login.ok ? (login.error ?? "Login failed") : cmd.error;
+  return { command, reply, error };
+}
+
+/** Recent CLI lines on a repeater, oldest first, for the console. */
+export async function cliLog(ctx: Ctx, repeaterId: string, limit = 40): Promise<CliEntry[]> {
+  await requireRepeater(ctx, repeaterId, "cli:use");
+  return cliEntries(ctx.db, and(eq(commands.repeaterId, repeaterId), eq(commands.kind, "cli"))!, limit);
+}
+
+/** One CLI line, for the console to show its reply. */
+export async function cliEntry(ctx: Ctx, repeaterId: string, commandId: string): Promise<CliEntry | null> {
+  await requireRepeater(ctx, repeaterId, "cli:use");
+  const [entry] = await cliEntries(
+    ctx.db,
+    and(eq(commands.repeaterId, repeaterId), eq(commands.kind, "cli"), eq(commands.id, commandId))!,
+    1,
+  );
+  return entry ?? null;
+}
+
+async function cliEntries(db: Database, where: ReturnType<typeof eq>, limit: number): Promise<CliEntry[]> {
+  const rows = await db
+    .select({
+      id: commands.id,
+      queuedAt: commands.queuedAt,
+      status: commands.status,
+      operations: commands.operations,
+      result: commands.result,
+      error: commands.error,
+      by: users.name,
+    })
+    .from(commands)
+    .leftJoin(users, eq(users.id, commands.requestedBy))
+    .where(where)
+    .orderBy(desc(commands.queuedAt))
+    .limit(limit);
+  return rows
+    .reverse()
+    .map((c) => ({ id: c.id, at: c.queuedAt, status: c.status, by: c.by, ...cliLineOf(c) }));
+}
+
+/**
+ * When a CLI command finishes: audit the reply, and if it changed a setting Atalaya models, read
+ * that setting again so the saved settings stay true.
+ */
+export async function onCliFinished(
+  db: Database,
+  redis: Ctx["redis"],
+  cmd: typeof commands.$inferSelect,
+  rep: typeof repeaters.$inferSelect,
+): Promise<{ reread: string[] }> {
+  const { command, reply, error } = cliLineOf(cmd);
+  await appendAuditEvent(db, {
+    actorKind: "system",
+    action: "cli.finished",
+    resourceType: "repeater",
+    resourceId: rep.id,
+    commandId: cmd.id,
+    details: {
+      command,
+      requestedBy: cmd.requestedBy,
+      status: cmd.status,
+      ...(reply !== null ? { reply: reply.slice(0, 500) } : {}),
+      ...(error ? { error: error.slice(0, 500) } : {}),
+    },
+  }).catch(() => undefined);
+  if (cmd.status !== "succeeded") return { reread: [] };
+  const driver = definitions.get(rep.technology);
+  const firmware = rep.firmwareVersion ?? undefined;
+  const readable = new Set(
+    driver
+      .configFields(firmware ? { firmware } : {})
+      .filter((f) => !f.writeOnly)
+      .map((f) => f.key),
+  );
+  const fields = driver.cliTouches(command, firmware ? { firmware } : {}).filter((k) => readable.has(k));
+  if (!fields.length) return { reread: [] };
+  await commandRepeater({ db, redis, userId: rep.ownerId }, rep, {
+    kind: "config.read",
+    operations: driver.planConfigRead({ ...(firmware ? { firmware } : {}), fields }),
+    priority: "read",
+    timeoutMs: 120_000,
+    origin: "system",
+  }).catch(() => undefined);
+  return { reread: fields };
+}

@@ -73,6 +73,19 @@ property pages show online, stale or offline and the estimated battery charge. T
 Redis (BullMQ job schedulers): every worker-role replica reconciles it with the database at start
 and every five minutes, and each run happens once whichever replica picks it up.
 
+### CLI and audit
+
+Owners and Admins of a repeater get a **CLI** tab: one line at a time, sent through the owner's
+radio after a blank-password admin login. Editors and Viewers are refused by the server, not just
+hidden from the tab. Dangerous lines (`reboot`, `password`, `set radio`, `set tx`, `setperm`, …) are
+sent only after the repeater's name is typed. Each line is audited when it is sent and when it
+finishes; passwords are replaced by `••••••` in the stored line, the stored reply and the audit
+entry. A `set` of a setting Atalaya tracks is read back from the repeater afterwards.
+
+The **Activity** tab lists the repeater's audit trail (Editors see their own actions and the
+settings history) with filters and CSV export. Site admins get **Settings → Audit log**, which checks
+the whole hash chain every night and on demand, and lists account events.
+
 ### Properties and sharing
 
 Under **Settings → Properties**, group repeaters into properties (a site, a customer). Share a whole

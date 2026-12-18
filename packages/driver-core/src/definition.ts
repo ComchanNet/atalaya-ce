@@ -140,5 +140,9 @@ export interface TechnologyDefinition {
   // Safety
   /** Hides secrets before an operation is stored, audited or logged. */
   redact(op: Operation): Operation;
+  /** Hides secrets in an operation's result (e.g. the reply to reading a password). */
+  redactResult(op: Operation | undefined, result: OperationResult): OperationResult;
   classifyCli(command: string): "read" | "write" | "dangerous";
+  /** Settings a CLI line may change, so they can be read again afterwards. */
+  cliTouches(command: string, ctx?: PlanContext): string[];
 }

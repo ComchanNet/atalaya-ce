@@ -7,6 +7,7 @@ import { actionCtx, actionFailure } from "@/server/action-context";
 import type { ActionState } from "@/server/errors";
 import { applyConfig, type ConflictRecord } from "@/server/services/config";
 import type { Ctx } from "@/server/services/edges";
+import * as cli from "@/server/services/cli";
 import * as svc from "@/server/services/repeaters";
 
 const ctx = actionCtx;
@@ -172,6 +173,30 @@ export async function applyConfigAction(input: {
         message: "Someone changed the same settings since you opened the form. Nothing was sent.",
       };
     return { ok: false, fieldErrors: r.fieldErrors, message: Object.values(r.fieldErrors)[0] };
+  } catch (error) {
+    return failure(error);
+  }
+}
+
+// ---- remote CLI ------------------------------------------------------------------------------
+
+export type CliActionState = { ok: true; result: cli.CliResult } | { ok: false; message: string };
+
+export async function runCliAction(input: {
+  repeaterId: string;
+  line: string;
+  confirm?: string;
+}): Promise<CliActionState> {
+  const c = await ctx();
+  const parsed = z
+    .object({ repeaterId: id, line: z.string().max(400), confirm: z.string().max(100).optional() })
+    .safeParse(input);
+  if (!parsed.success) return { ok: false, message: "That command could not be sent." };
+  try {
+    const result = await cli.runCli(c, parsed.data.repeaterId, parsed.data.line, {
+      ...(parsed.data.confirm ? { confirm: parsed.data.confirm } : {}),
+    });
+    return { ok: true, result };
   } catch (error) {
     return failure(error);
   }

@@ -100,6 +100,8 @@ const TELEMETRY_KEYS: Record<string, keyof Omit<NormalizedTelemetry, "extra">> =
 // CLI commands by risk. Anything not listed as read or dangerous is a write.
 const READ_COMMANDS =
   /^(ver|board|clock|neighbors|neighbours|stats-core|stats-radio|stats-packets|get\s+\S+)$/i;
+/** Commands whose replies can carry a secret: the new password is echoed, or read back. */
+const SECRET_REPLY = /^(password\b|(get|set)\s+guest\.password\b)/i;
 const DANGEROUS_COMMANDS =
   /^(reboot|erase|start\s+ota|password\b|setperm\b|set\s+(radio|freq|bw|sf|cr|repeat|tx|flood\.max)\b|clear\s+stats)/i;
 
@@ -302,6 +304,25 @@ export const meshcore: TechnologyDefinition = {
       .replace(/^(\s*password\s+).+$/i, `$1${REDACTED}`)
       .replace(/^(\s*set\s+guest\.password\s+).+$/i, `$1${REDACTED}`);
     return redacted === op.command ? op : ({ ...op, command: redacted } satisfies CliOp);
+  },
+
+  redactResult(op, result) {
+    if (op?.kind !== "cli" || !SECRET_REPLY.test(op.command.trim())) return result;
+    const hide = (v: unknown) => (typeof v === "string" ? REDACTED : v);
+    return {
+      ...result,
+      ...(result.data !== undefined ? { data: hide(result.data) } : {}),
+      ...(result.error !== undefined ? { error: REDACTED } : {}),
+    };
+  },
+
+  cliTouches(command, ctx = {}) {
+    const m = command.trim().match(/^set\s+(\S+)/i);
+    if (!m) return [];
+    const name = m[1]!.toLowerCase();
+    return [...byCommand(FIELDS, ctx.firmware).entries()]
+      .filter(([n]) => n.toLowerCase() === name)
+      .flatMap(([, fs]) => fs.map((f) => f.key));
   },
 
   classifyCli(command) {

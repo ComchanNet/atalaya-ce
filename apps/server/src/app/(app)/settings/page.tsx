@@ -18,7 +18,7 @@ function Row({
   body,
   meta,
 }: {
-  href: "/edges" | "/properties" | "/change-password" | "/admin/users";
+  href: "/edges" | "/properties" | "/change-password" | "/admin/users" | "/admin/audit";
   title: string;
   body: string;
   meta?: React.ReactNode;
@@ -86,6 +86,14 @@ export default async function SettingsPage() {
             href="/admin/users"
             title="Users"
             body="Create accounts and manage who can sign in. Site admins only."
+            meta={<Badge variant="primary">Site admin</Badge>}
+          />
+        ) : null}
+        {isSiteAdmin(user) ? (
+          <Row
+            href="/admin/audit"
+            title="Audit log"
+            body="Check the audit chain for tampering, and see account events. Site admins only."
             meta={<Badge variant="primary">Site admin</Badge>}
           />
         ) : null}

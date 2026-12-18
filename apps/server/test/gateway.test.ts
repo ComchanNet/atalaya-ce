@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import {
+  auditEvents,
   commands,
   configChangeSets,
   configSnapshots,
@@ -23,6 +24,7 @@ import {
   radios,
   repeaters,
   users,
+  verifyAuditChain,
   type Database,
 } from "@atalaya/db";
 import { SIM_ADMIN_PASSWORD } from "@atalaya/driver-meshcore/edge";
@@ -40,6 +42,8 @@ import { keys } from "@/server/gateway/bus";
 import { createGateway, type Gateway } from "@/server/gateway/gateway";
 import { sealKeyFrom } from "@/server/secrets";
 import * as svc from "@/server/services/edges";
+import * as auditSvc from "@/server/services/audit";
+import * as cli from "@/server/services/cli";
 import * as cfg from "@/server/services/config";
 import { collectTelemetry } from "@/server/services/telemetry";
 import * as reps from "@/server/services/repeaters";
@@ -593,5 +597,152 @@ describe("changing settings", () => {
     expect(tele).toMatchObject({ origin: "scheduler", requestedBy: null, priority: "telemetry" });
     const detail = await reps.repeaterDetail(db, ctx.userId, repeater.id);
     expect(detail!.history.some((h) => h.kind === "telemetry")).toBe(false);
+  }, 180_000);
+});
+
+// Milestone 6: every CLI line is audited with passwords redacted; editors are refused server-side.
+describe("remote CLI", () => {
+  it("runs lines for owners and admins only, confirms dangerous ones, and never keeps a password", async () => {
+    const { edge, key } = await svc.createEdge(ctx, "cli edge");
+    await startEdge(replicas[1]!.url, key);
+    await waitFor(() => owner(edge.id));
+    const { radio, nodes } = await addActiveRadio(edge.id, `sim-cli-${process.pid}`, 1);
+    const { repeater } = await reps.addRepeater(ctx, {
+      radioId: radio.id,
+      publicKey: nodes[0]!.publicKey,
+      password: SIM_ADMIN_PASSWORD,
+    });
+    const ready = await waitFor(async () => {
+      const r = await repeaterRow(repeater.id);
+      return r.status === "ready" ? r : null;
+    }, 45_000);
+
+    const adminId = randomUUID();
+    const editorId = randomUUID();
+    await db.insert(users).values([
+      { id: adminId, name: "Ada", email: "ada@example.com", username: "ada" },
+      { id: editorId, name: "Eddie", email: "eddie@example.com", username: "eddie" },
+    ]);
+    await db.insert(grants).values([
+      { userId: adminId, resourceType: "repeater", resourceId: repeater.id, role: "admin" },
+      { userId: editorId, resourceType: "repeater", resourceId: repeater.id, role: "editor" },
+    ]);
+    const asAdmin: svc.Ctx = { db, redis, userId: adminId, sealKey };
+    const asEditor: svc.Ctx = { db, redis, userId: editorId, sealKey };
+    const cliCommands = async () =>
+      (await db.select().from(commands).where(eq(commands.repeaterId, repeater.id))).filter(
+        (c) => c.kind === "cli",
+      );
+    const settle = (commandId: string) =>
+      waitFor(async () => {
+        const c = await commandRow(commandId);
+        return ["queued", "sent", "acked"].includes(c.status) ? null : c;
+      }, 30_000);
+
+    // Editors are refused before anything is sent, and the console is not theirs to read.
+    const before = (await cliCommands()).length;
+    await expect(cli.runCli(asEditor, repeater.id, "get tx")).rejects.toThrow(/role does not allow/);
+    await expect(cli.cliLog(asEditor, repeater.id)).rejects.toThrow(/role does not allow/);
+    expect((await cliCommands()).length).toBe(before);
+    await expect(cli.runCli(asAdmin, repeater.id, "get tx\nreboot")).rejects.toThrow(/single line/);
+
+    // A read: sent as login + the line, the reply comes back, both ends audited.
+    const read = await cli.runCli(asAdmin, repeater.id, "get tx");
+    if (read.status !== "sent") throw new Error("not sent");
+    expect(read.classification).toBe("read");
+    const readCmd = await settle(read.commandId);
+    expect(readCmd).toMatchObject({ status: "succeeded", requestedBy: adminId, priority: "interactive" });
+    expect(await cli.cliEntry(asAdmin, repeater.id, read.commandId)).toMatchObject({
+      command: "get tx",
+      reply: "> 22",
+      by: "Ada",
+    });
+
+    // Dangerous: nothing is sent until the repeater's name is typed.
+    const ask = await cli.runCli(asAdmin, repeater.id, "password hunter2");
+    expect(ask).toEqual({
+      status: "confirm",
+      classification: "dangerous",
+      command: "password ••••••",
+      repeaterName: ready.name,
+    });
+    await expect(
+      cli.runCli(asAdmin, repeater.id, "password hunter2", { confirm: "nope" }),
+    ).resolves.toMatchObject({
+      status: "confirm",
+    });
+    const pw = await cli.runCli(asAdmin, repeater.id, "password hunter2", { confirm: ready.name });
+    if (pw.status !== "sent") throw new Error("not sent");
+    const pwCmd = await settle(pw.commandId);
+    expect(pwCmd.status).toBe("succeeded");
+    // The simulator echoes the new password, as the firmware does; only the redacted form is kept.
+    expect(await cli.cliEntry(asAdmin, repeater.id, pw.commandId)).toMatchObject({
+      command: "password ••••••",
+      reply: "••••••",
+    });
+    const guest = await cli.runCli(asAdmin, repeater.id, "get guest.password");
+    if (guest.status !== "sent") throw new Error("not sent");
+    await settle(guest.commandId);
+    expect((await cli.cliEntry(asAdmin, repeater.id, guest.commandId))!.reply).toBe("••••••");
+
+    // A set of a modeled setting is read back, so the saved settings stay true.
+    const set = await cli.runCli(asAdmin, repeater.id, "set name Hilltop CLI");
+    if (set.status !== "sent") throw new Error("not sent");
+    await settle(set.commandId);
+    const reread = await waitFor(async () => {
+      const r = await repeaterRow(repeater.id);
+      if (r.status !== "ready" || r.currentSnapshotId === ready.currentSnapshotId) return null;
+      const [snap] = await db
+        .select()
+        .from(configSnapshots)
+        .where(eq(configSnapshots.id, r.currentSnapshotId!));
+      return (snap!.config as unknown as reps.SnapshotConfig).values.name === "Hilltop CLI" ? snap : null;
+    }, 30_000);
+    expect(reread.source).toBe("read");
+    const rereadCmd = await commandRow(reread.commandId!);
+    expect((rereadCmd.operations as { command?: string }[]).map((o) => o.command).filter(Boolean)).toEqual([
+      "ver",
+      "get name",
+    ]);
+
+    // Every line is in the audit log, sent and finished, and the password is nowhere.
+    const events = await db.select().from(auditEvents).where(eq(auditEvents.resourceId, repeater.id));
+    const cliEvents = events.filter((e) => e.action.startsWith("cli."));
+    expect(cliEvents.filter((e) => e.action === "cli.command").map((e) => e.details.command)).toEqual([
+      "get tx",
+      "password ••••••",
+      "get guest.password",
+      "set name Hilltop CLI",
+    ]);
+    expect(cliEvents.filter((e) => e.action === "cli.command").every((e) => e.actorUserId === adminId)).toBe(
+      true,
+    );
+    expect(cliEvents.filter((e) => e.action === "cli.finished")).toHaveLength(4);
+    const everything = JSON.stringify([
+      await db.select().from(commands),
+      await db.select().from(auditEvents),
+    ]);
+    expect(everything).not.toContain("hunter2");
+    expect(everything).not.toMatch(/password now/);
+    expect((await verifyAuditChain(db)).ok).toBe(true);
+
+    // Activity: the admin sees the CLI; the editor sees only their own actions and settings history.
+    const full = await auditSvc.repeaterActivity(db, {
+      repeaterId: repeater.id,
+      userId: adminId,
+      full: true,
+      kind: "cli",
+    });
+    expect(full.events).toHaveLength(8);
+    const limited = await auditSvc.repeaterActivity(db, {
+      repeaterId: repeater.id,
+      userId: editorId,
+      full: false,
+    });
+    expect(limited.events.some((e) => e.action.startsWith("cli."))).toBe(false);
+
+    // A burst of lines is cut off.
+    await redis.set(`atalaya:rate:cli:${adminId}`, String(cli.CLI_RATE_LIMIT), "EX", 60);
+    await expect(cli.runCli(asAdmin, repeater.id, "ver")).rejects.toThrow(/Too many/);
   }, 180_000);
 });

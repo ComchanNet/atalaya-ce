@@ -11,6 +11,7 @@ import { bootstrapAdmin } from "./src/server/auth/bootstrap";
 import { db } from "./src/server/db";
 import { createGateway, type Gateway } from "./src/server/gateway/gateway";
 import { startMailWorker } from "./src/server/jobs/mail";
+import { startAuditWorker } from "./src/server/jobs/audit";
 import { startTelemetryWorker } from "./src/server/jobs/telemetry";
 import { deliver } from "./src/server/mail";
 import { sealKeyFrom } from "./src/server/secrets";
@@ -71,6 +72,7 @@ async function main() {
   }
   let mailWorker: ReturnType<typeof startMailWorker> | undefined;
   let telemetryWorker: ReturnType<typeof startTelemetryWorker> | undefined;
+  let auditWorker: ReturnType<typeof startAuditWorker> | undefined;
   if (e.ATALAYA_ROLE !== "web") {
     mailWorker = startMailWorker({
       connection: redis().duplicate({ maxRetriesPerRequest: null }),
@@ -83,7 +85,13 @@ async function main() {
       redis: redis(),
       logger: log,
     });
-    log.info("worker role enabled: mail queue, telemetry schedule");
+    auditWorker = startAuditWorker({
+      connection: redis().duplicate({ maxRetriesPerRequest: null }),
+      db: db(),
+      redis: redis(),
+      logger: log,
+    });
+    log.info("worker role enabled: mail queue, telemetry schedule, audit chain check");
   }
 
   const server = createServer((req, res) => {
@@ -127,6 +135,7 @@ async function main() {
       await gateway?.close().catch(() => undefined);
       await mailWorker?.close().catch(() => undefined);
       await telemetryWorker?.close().catch(() => undefined);
+      await auditWorker?.close().catch(() => undefined);
       await Promise.allSettled([db().$client.end(), redis().quit()]);
       process.exit(0);
     })();

@@ -252,6 +252,31 @@ describe("MeshCore safety", () => {
     expect(meshcore.redact(plain)).toBe(plain);
   });
 
+  it("redacts replies that carry a password", () => {
+    const echoed = { index: 1, ok: true, data: "password now: hunter2", durationMs: 40 };
+    expect(meshcore.redactResult({ kind: "cli", command: "password ••••••" }, echoed)).toMatchObject({
+      data: "••••••",
+    });
+    const read = { index: 1, ok: true, data: "> guestpass", durationMs: 40 };
+    expect(meshcore.redactResult({ kind: "cli", command: "get guest.password" }, read).data).toBe("••••••");
+    const refused = { index: 1, ok: false, error: "Err - bad password hunter2", durationMs: 40 };
+    expect(meshcore.redactResult({ kind: "cli", command: "password hunter2" }, refused).error).toBe("••••••");
+    const plain = { index: 1, ok: true, data: "> Ridge", durationMs: 40 };
+    expect(meshcore.redactResult({ kind: "cli", command: "get name" }, plain)).toBe(plain);
+  });
+
+  it("knows which settings a CLI set changes", () => {
+    expect(meshcore.cliTouches("set tx 20", { firmware: "1.19.0" })).toEqual(["tx"]);
+    expect(meshcore.cliTouches("SET radio 869.5,250,11,5", { firmware: "1.19.0" }).sort()).toEqual([
+      "radio.bw",
+      "radio.cr",
+      "radio.freq",
+      "radio.sf",
+    ]);
+    expect(meshcore.cliTouches("get tx")).toEqual([]);
+    expect(meshcore.cliTouches("set nonsense 1")).toEqual([]);
+  });
+
   it("classifies CLI commands", () => {
     expect(meshcore.classifyCli("get radio")).toBe("read");
     expect(meshcore.classifyCli("ver")).toBe("read");
