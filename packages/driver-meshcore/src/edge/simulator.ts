@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { Connection } from "@liamcottle/meshcore.js";
 import type { TransportConfig } from "@atalaya/protocol";
 import { Cmd, Code, hex, TXT_CLI } from "./frames";
-import { TRANSPORT_ERROR, TRANSPORT_OPEN } from "./transports";
+import { OWN_FRAMES, TRANSPORT_ERROR, TRANSPORT_OPEN } from "./transports";
 
 type Sim = Extract<TransportConfig, { kind: "simulated" }>;
 
@@ -49,6 +49,8 @@ interface World {
   radioKey: Buffer;
   name: string;
   repeaters: SimRepeater[];
+  /** The companion's own settings, kept like its flash. Fresh radios add every advert. */
+  prefs: { manualAdd: number; autoAdd: number; maxHops: number };
 }
 
 const worlds = new Map<string, World>();
@@ -111,7 +113,12 @@ function world(t: Sim): World {
       bootedAt: Date.now() - (i + 2) * 86_400_000,
     };
   });
-  const w: World = { radioKey: digest(`radio:${t.seed}`), name: `Sim ${t.seed}`, repeaters };
+  const w: World = {
+    radioKey: digest(`radio:${t.seed}`),
+    name: `Sim ${t.seed}`,
+    repeaters,
+    prefs: { manualAdd: 0, autoAdd: 0, maxHops: 0 },
+  };
   worlds.set(id, w);
   return w;
 }
@@ -212,6 +219,11 @@ function wobble(seed: Buffer, period: number, amplitude: number): number {
 // ---- the companion radio -----------------------------------------------------------------
 
 export class SimulatedCompanion extends Connection {
+  override onFrameReceived(frame: Uint8Array | number[]): void {
+    if (OWN_FRAMES.has(frame[0] ?? -1)) return void this.emit("rx", frame);
+    super.onFrameReceived(frame);
+  }
+
   readonly #world: World;
   readonly #inbox: Uint8Array[] = [];
   readonly #timers = new Set<NodeJS.Timeout>();
@@ -222,9 +234,10 @@ export class SimulatedCompanion extends Connection {
     private readonly t: Sim,
     /**
      * Tests: how long the radio takes to confirm a send, as a slow real companion does; and replies
-     * lost on the air, once each: a CLI command's first word, "admin-login", or "login" (blank password).
+     * lost on the air, once each: a CLI command's first word, "admin-login", or "login" (blank password);
+     * and firmware without the auto-add config (legacyContacts).
      */
-    private readonly timing: { sentDelayMs?: number; lose?: string[] } = {},
+    private readonly timing: { sentDelayMs?: number; lose?: string[]; legacyContacts?: boolean } = {},
   ) {
     super();
     this.#world = world(t);
@@ -240,7 +253,8 @@ export class SimulatedCompanion extends Connection {
       // A repeater adverts now and then.
       this.#advertTimer = setInterval(() => {
         const r = this.#world.repeaters[Math.floor(Math.random() * this.#world.repeaters.length)];
-        if (r) this.#push(contactFrame(Code.PushNewAdvert, r, Date.now()).subarray(0));
+        // Already a contact: the radio pushes only its key (PushNewAdvert is for one not added).
+        if (r) this.#push(new Out().u8(Code.PushAdvert).bytes(r.key).done());
       }, 45_000);
       this.#advertTimer.unref();
     });
@@ -322,7 +336,7 @@ export class SimulatedCompanion extends Connection {
             .i32(0)
             .i32(0)
             .bytes(new Uint8Array(3))
-            .u8(0)
+            .u8(w.prefs.manualAdd)
             .u32(910_525)
             .u32(62_500)
             .u8(7)
@@ -330,6 +344,17 @@ export class SimulatedCompanion extends Connection {
             .str(w.name)
             .done(),
         );
+      case Cmd.SetOtherParams:
+        w.prefs.manualAdd = f[1] ?? 0;
+        return this.#push(new Out().u8(Code.Ok).done());
+      case Cmd.SetAutoAddConfig:
+        if (this.timing.legacyContacts) return this.#push(new Out().u8(Code.Err).u8(1).done());
+        w.prefs.autoAdd = f[1] ?? 0;
+        if (f.length >= 3) w.prefs.maxHops = Math.min(f[2]!, 64);
+        return this.#push(new Out().u8(Code.Ok).done());
+      case Cmd.GetAutoAddConfig:
+        if (this.timing.legacyContacts) return this.#push(new Out().u8(Code.Err).u8(1).done());
+        return this.#push(new Out().u8(Code.AutoAddConfig).u8(w.prefs.autoAdd).u8(w.prefs.maxHops).done());
       case Cmd.SetDeviceTime:
         return this.#push(new Out().u8(Code.Ok).done());
       case Cmd.GetBatteryVoltage:

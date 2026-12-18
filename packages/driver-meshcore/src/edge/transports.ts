@@ -4,6 +4,13 @@
 // link themselves so open errors reach the caller instead of the console.
 import { SerialConnection, TCPConnection } from "@liamcottle/meshcore.js";
 import type { SerialPort } from "serialport";
+import { Code } from "./frames";
+
+/**
+ * Replies meshcore.js does not know, which it would log as "unhandled frame". The runtime reads
+ * them from the raw "rx" event, so they skip the library's parser.
+ */
+export const OWN_FRAMES: ReadonlySet<number> = new Set([Code.AutoAddConfig]);
 
 /** Emitted once the byte stream is open, before the companion handshake. */
 export const TRANSPORT_OPEN = "atalaya:transport-open";
@@ -11,6 +18,11 @@ export const TRANSPORT_OPEN = "atalaya:transport-open";
 export const TRANSPORT_ERROR = "atalaya:transport-error";
 
 export class UsbCompanion extends SerialConnection {
+  override onFrameReceived(frame: Uint8Array | number[]): void {
+    if (OWN_FRAMES.has(frame[0] ?? -1)) return void this.emit("rx", frame);
+    super.onFrameReceived(frame);
+  }
+
   #port: SerialPort | undefined;
 
   constructor(readonly path: string) {
@@ -47,6 +59,11 @@ export class UsbCompanion extends SerialConnection {
 }
 
 export class TcpCompanion extends TCPConnection {
+  override onFrameReceived(frame: Uint8Array | number[]): void {
+    if (OWN_FRAMES.has(frame[0] ?? -1)) return void this.emit("rx", frame);
+    super.onFrameReceived(frame);
+  }
+
   override async connect(): Promise<void> {
     const { Socket } = await import("node:net");
     const socket = new Socket();

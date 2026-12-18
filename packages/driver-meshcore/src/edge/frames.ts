@@ -22,6 +22,7 @@ export const Code = {
   PushStatusResponse: 0x87,
   PushNewAdvert: 0x8a,
   PushTelemetryResponse: 0x8b,
+  AutoAddConfig: 25,
 } as const;
 
 export const Cmd = {
@@ -36,7 +37,24 @@ export const Cmd = {
   SendLogin: 26,
   SendStatusReq: 27,
   SendTelemetryReq: 39,
+  /** [38, manual_add_contacts]: 1 = add only the types in the auto-add config, 0 = add every advert. */
+  SetOtherParams: 38,
+  /** [58, auto-add bits] (a third byte would set max hops; leaving it out keeps them). */
+  SetAutoAddConfig: 58,
+  /** [59] → [25, auto-add bits, max hops]. Firmware without it answers ERR. */
+  GetAutoAddConfig: 59,
 } as const;
+
+/** The companion's auto-add bits: which node types it adds to its contacts by itself, and when full. */
+export const AutoAdd = {
+  /** When the contact list is full, replace the contact changed longest ago (never a favourite). */
+  OverwriteOldest: 1 << 0,
+  Chat: 1 << 1,
+  Repeater: 1 << 2,
+  Room: 1 << 3,
+  Sensor: 1 << 4,
+} as const;
+export const AUTO_ADD_BITS = 0x1f;
 
 export const TXT_CLI = 1;
 
@@ -51,6 +69,8 @@ export interface DeviceInfo {
   manufacturer?: string;
   /** Semantic firmware version, e.g. "v1.11.0" (newer firmware only). */
   version?: string;
+  /** How many contacts the radio can hold. */
+  maxContacts?: number;
 }
 
 /**
@@ -60,6 +80,7 @@ export interface DeviceInfo {
  */
 export function parseDeviceInfo(frame: Uint8Array): DeviceInfo {
   const info: DeviceInfo = { protocolVersion: frame[1] ?? 0 };
+  if (frame.length > 2 && frame[2]) info.maxContacts = frame[2] * 2;
   if (frame.length > 8) info.buildDate = cstring(frame.subarray(8, 20)) || undefined;
   if (frame.length > 20) info.manufacturer = cstring(frame.subarray(20, 60)) || undefined;
   if (frame.length > 60) info.version = cstring(frame.subarray(60, 80)) || undefined;

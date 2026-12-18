@@ -1,5 +1,5 @@
 import { commands, discoveredNodes, edges, radios, repeaters } from "@atalaya/db";
-import type { RadioInfo, SerialPortInfo, TransportConfig } from "@atalaya/protocol";
+import type { RadioContacts, RadioInfo, SerialPortInfo, TransportConfig } from "@atalaya/protocol";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import type { Metadata } from "next";
 import Link from "next/link";
@@ -14,6 +14,7 @@ import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
 import { env } from "@/env";
 import { shortKey, timeAgo } from "@/lib/format";
+import { describeContacts } from "@/lib/radio-contacts";
 import { requireUser } from "@/server/auth/session";
 import { db } from "@/server/db";
 import { edgesOnline } from "@/server/gateway/bus";
@@ -253,6 +254,7 @@ export default async function EdgePage({ params }: { params: Promise<{ id: strin
                   ) : null}
                   {transport(r)}
                 </div>
+                {r.status === "active" && info?.contacts ? <ContactsLine contacts={info.contacts} /> : null}
               </div>
               <div className="flex flex-wrap gap-2">
                 {r.status === "tested" ? (
@@ -493,4 +495,9 @@ export default async function EdgePage({ params }: { params: Promise<{ id: strin
       </Card>
     </div>
   );
+}
+
+function ContactsLine({ contacts }: { contacts: RadioContacts }) {
+  const { ok, text } = describeContacts(contacts);
+  return <div className={cn("text-[13px]", ok ? "text-muted-foreground" : "text-warning-fg")}>{text}</div>;
 }

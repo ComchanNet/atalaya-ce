@@ -26,6 +26,25 @@ export const transportSchema = z.discriminatedUnion("kind", [
 ]);
 export type TransportConfig = z.infer<typeof transportSchema>;
 
+export const nodeTypeSchema = z.enum(["repeater", "companion", "room", "sensor", "unknown"]);
+
+/**
+ * The radio's own contact list, which can fill up. Atalaya's policy, set on the radio when the edge
+ * connects: add repeaters only, and when full replace the oldest contact.
+ */
+export const radioContactsSchema = z.object({
+  /** How many contacts the radio can hold. */
+  max: z.number().int().positive().optional(),
+  /** Node types the radio adds to its contacts by itself when it hears them. */
+  autoAdd: z.array(nodeTypeSchema).max(5),
+  /** When full, the radio replaces its oldest contact (favourites excepted). Absent: unknown. */
+  overwriteOldest: z.boolean().optional(),
+  /** Whether the radio now follows the policy, cannot (older firmware), or could not be set. */
+  policy: z.enum(["applied", "unsupported", "failed"]),
+  error: z.string().max(200).optional(),
+});
+export type RadioContacts = z.infer<typeof radioContactsSchema>;
+
 export const radioInfoSchema = z.object({
   publicKey: z.string().regex(/^[0-9a-f]{64}$/),
   name: z.string().max(64),
@@ -41,10 +60,10 @@ export const radioInfoSchema = z.object({
     })
     .optional(),
   batteryMv: z.number().int().optional(),
+  /** Set once the edge has connected (a test probe leaves the radio as it is). */
+  contacts: radioContactsSchema.optional(),
 });
 export type RadioInfo = z.infer<typeof radioInfoSchema>;
-
-export const nodeTypeSchema = z.enum(["repeater", "companion", "room", "sensor", "unknown"]);
 
 export const discoveredNodeSchema = z.object({
   publicKey: z.string().regex(/^[0-9a-f]{64}$/),

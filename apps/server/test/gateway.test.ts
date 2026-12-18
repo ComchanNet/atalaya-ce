@@ -29,7 +29,7 @@ import {
 } from "@atalaya/db";
 import { SIM_ADMIN_PASSWORD } from "@atalaya/driver-meshcore/edge";
 import { runMigrations } from "@atalaya/db/migrate";
-import { EDGE_WS_PATH, encode, PROTOCOL_VERSION, type Payload } from "@atalaya/protocol";
+import { EDGE_WS_PATH, encode, PROTOCOL_VERSION, type Payload, type RadioInfo } from "@atalaya/protocol";
 import { eq } from "drizzle-orm";
 import { Redis } from "ioredis";
 import pino from "pino";
@@ -328,6 +328,25 @@ describe("edge connectivity across replicas", () => {
 const repeaterRow = async (id: string) => (await db.select().from(repeaters).where(eq(repeaters.id, id)))[0]!;
 
 describe("adding repeaters", () => {
+  it("keeps the contact settings the edge set on the radio when it connected", async () => {
+    const { edge, key } = await svc.createEdge(ctx, "contacts edge");
+    await startEdge(replicas[0]!.url, key);
+    await waitFor(() => owner(edge.id));
+    const { radio } = await addActiveRadio(edge.id, `sim-contacts-${process.pid}`, 1);
+    // The test probe left the radio alone; connecting set the policy and reported it.
+    const info = await waitFor(async () => {
+      const i = (await radioRow(radio.id)).selfInfo as RadioInfo | null;
+      return i?.contacts ? i : null;
+    });
+    expect(info.contacts).toEqual({
+      max: 350,
+      autoAdd: ["repeater"],
+      overwriteOldest: true,
+      policy: "applied",
+    });
+    expect(info.publicKey).toBe((await radioRow(radio.id)).selfPublicKey);
+  });
+
   it("enrols the radio with the password once, then reads every setting into a snapshot", async () => {
     const { edge, key } = await svc.createEdge(ctx, "repeater edge");
     // Through replica B: the web request (this test) seals the password for whichever replica holds the edge.

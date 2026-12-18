@@ -227,3 +227,75 @@ describe("MeshCore runtime", () => {
     ).rejects.toMatchObject({ code: "timeout" });
   });
 });
+
+describe("contact policy", () => {
+  /** A simulated radio that records the command codes it is sent. */
+  const recording = (sent: number[], legacyContacts = false) =>
+    createMeshcoreFactory({
+      createConnection: (t) => {
+        if (t.kind !== "simulated") throw new Error("simulated only");
+        const c = new SimulatedCompanion(t, { legacyContacts });
+        const send = c.sendToRadioFrame.bind(c);
+        c.sendToRadioFrame = (f: Uint8Array) => {
+          sent.push(f[0]!);
+          return send(f);
+        };
+        return c;
+      },
+      selfInfoTimeoutMs: 1000,
+    });
+  const SET_OTHER_PARAMS = 38;
+  const SET_AUTOADD = 58;
+
+  it("sets the radio to add repeaters only and overwrite the oldest, once", async () => {
+    const sent: number[] = [];
+    const transport = { kind: "simulated" as const, seed: `policy-${process.pid}-${++n}`, repeaters: 2 };
+    const first = recording(sent).create(transport);
+    open.push(first);
+    const info = await first.connect(AbortSignal.timeout(5000));
+    expect(info.contacts).toEqual({
+      max: 350,
+      autoAdd: ["repeater"],
+      overwriteOldest: true,
+      policy: "applied",
+    });
+    // The auto-add bits go first, so manual-add mode never starts with nothing to add.
+    expect(sent.indexOf(SET_AUTOADD)).toBeGreaterThan(-1);
+    expect(sent.indexOf(SET_AUTOADD)).toBeLessThan(sent.indexOf(SET_OTHER_PARAMS));
+    await first.disconnect();
+
+    // The radio kept the settings: the next connect only reads them.
+    sent.length = 0;
+    const again = recording(sent).create(transport);
+    open.push(again);
+    expect((await again.connect(AbortSignal.timeout(5000))).contacts?.policy).toBe("applied");
+    expect(sent).not.toContain(SET_AUTOADD);
+    expect(sent).not.toContain(SET_OTHER_PARAMS);
+  });
+
+  it("leaves the radio alone when it is only being tested", async () => {
+    const sent: number[] = [];
+    const transport = { kind: "simulated" as const, seed: `probe-${process.pid}-${++n}`, repeaters: 1 };
+    const info = await recording(sent).probe(transport, AbortSignal.timeout(5000));
+    expect(info.contacts).toBeUndefined();
+    expect(sent).not.toContain(SET_AUTOADD);
+    expect(sent).not.toContain(SET_OTHER_PARAMS);
+  });
+
+  it("reports firmware without the auto-add config, and changes nothing", async () => {
+    const sent: number[] = [];
+    const rt = recording(sent, true).create({
+      kind: "simulated",
+      seed: `legacy-${process.pid}-${++n}`,
+      repeaters: 1,
+    });
+    open.push(rt);
+    const info = await rt.connect(AbortSignal.timeout(5000));
+    expect(info.contacts).toEqual({
+      max: 350,
+      autoAdd: ["companion", "repeater", "room", "sensor"],
+      policy: "unsupported",
+    });
+    expect(sent).not.toContain(SET_OTHER_PARAMS);
+  });
+});

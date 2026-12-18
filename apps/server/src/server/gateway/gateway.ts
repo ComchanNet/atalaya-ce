@@ -409,6 +409,19 @@ export function createGateway(deps: GatewayDeps): Gateway {
 
   async function onRadioStatus(c: Connection, s: Payload<"radio.status">) {
     await setLink(c, s.radioId, s.state, s.error);
+    // On connect the edge reports the radio afresh, with its contact settings. Keep it if it is
+    // the radio that was tested.
+    if (s.state === "connected" && s.info)
+      await db
+        .update(radios)
+        .set({ selfInfo: s.info })
+        .where(
+          and(
+            eq(radios.id, s.radioId),
+            eq(radios.edgeId, c.edgeId),
+            eq(radios.selfPublicKey, s.info.publicKey),
+          ),
+        );
     void notify(c, { kind: "radio", id: s.radioId, edgeId: c.edgeId });
   }
 

@@ -97,6 +97,12 @@ class RadioLink {
           { durable: true },
         ),
       );
+      const contacts = info.contacts;
+      if (contacts && contacts.policy !== "applied")
+        this.mgr.log.warn(
+          { radioId: this.spec.radioId, policy: contacts.policy, err: contacts.error },
+          "radio does not follow the contact policy (repeaters only, overwrite oldest)",
+        );
       this.runtime = runtime;
       this.info = info;
       this.#attempt = 0;

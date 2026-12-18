@@ -5,6 +5,14 @@ Versions are `YY.MM.CC`: the year, the month, and the commit's number that month
 (the newest that month) and `latest`. A GitHub release is a `vYY.MM.CC` tag on one of those
 commits; its notes start with the section here headed with that version.
 
+## Unreleased
+
+### Edge
+
+- Each companion radio is set, whenever the edge connects to it, to add only repeaters to its
+  contact list and to replace its oldest contact when the list is full. Both settings live on the
+  radio. Firmware without per-type auto-add is left as it is, and the edge page says so.
+
 ## 26.12.18 — the first release
 
 The first release: configuration management and telemetry history for MeshCore repeaters.

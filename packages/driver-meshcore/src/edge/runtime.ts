@@ -10,12 +10,15 @@ import {
   type RuntimeEvents,
   type RuntimeFactory,
 } from "@atalaya/driver-core";
-import type { DiscoveredNode, Operation, RadioInfo, TransportConfig } from "@atalaya/protocol";
+import type { DiscoveredNode, Operation, RadioContacts, RadioInfo, TransportConfig } from "@atalaya/protocol";
 import { CayenneLpp, type Connection, type Contact, type ContactMessage } from "@liamcottle/meshcore.js";
 import { EventEmitter } from "node:events";
 import { ACL_ADMIN, classifyReply } from "../cli-table";
 import { firmwareFromVer, meshcore } from "../definition";
 import {
+  AUTO_ADD_BITS,
+  AutoAdd,
+  Cmd,
   Code,
   fromHex,
   hex,
@@ -179,13 +182,15 @@ class MeshcoreRadio implements RadioRuntime {
 
   // ---- link ------------------------------------------------------------------------------
 
-  async connect(signal?: AbortSignal): Promise<RadioInfo> {
+  /** Opens the link. A probe (radio test) only reads: it does not set the contact policy. */
+  async connect(signal?: AbortSignal, { probe = false } = {}): Promise<RadioInfo> {
     const conn = this.opts.createConnection(this.transport);
     this.#conn = conn;
     try {
       const deviceInfo = await open(conn, signal);
-      const info = await this.#identify(conn, deviceInfo, signal);
+      const { info, manualAdd } = await this.#identify(conn, deviceInfo, signal);
       this.#selfKey = info.publicKey;
+      if (!probe) info.contacts = await this.#contactPolicy(conn, manualAdd, deviceInfo, signal);
       this.#listen(conn);
       await abortable(conn.setDeviceTime(Math.floor(Date.now() / 1000)), signal).catch(() => undefined);
       void this.#drain();
@@ -201,7 +206,7 @@ class MeshcoreRadio implements RadioRuntime {
     conn: Connection,
     device: DeviceInfo | undefined,
     signal?: AbortSignal,
-  ): Promise<RadioInfo> {
+  ): Promise<{ info: RadioInfo; manualAdd: number }> {
     const self = await within(
       conn.getSelfInfo(),
       this.opts.selfInfoTimeoutMs,
@@ -220,7 +225,7 @@ class MeshcoreRadio implements RadioRuntime {
       () => new Error("no battery reading"),
       signal,
     ).catch(() => null);
-    return {
+    const info: RadioInfo = {
       publicKey: hex(self.publicKey),
       name: self.name.slice(0, 64),
       ...(device?.version
@@ -236,6 +241,93 @@ class MeshcoreRadio implements RadioRuntime {
       },
       ...(battery?.batteryMilliVolts ? { batteryMv: battery.batteryMilliVolts } : {}),
     };
+    return { info, manualAdd: self.manualAddContacts };
+  }
+
+  // ---- contact policy --------------------------------------------------------------------
+
+  /** Sends one raw command frame and waits for the first frame `match` accepts. */
+  async #request<T>(
+    conn: Connection,
+    frame: number[],
+    match: (f: Frame) => T | null | undefined,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    const reply = nextFrame(conn, match, 5000, signal, () => new Error("The radio did not answer."));
+    try {
+      await conn.sendToRadioFrame(Uint8Array.from(frame));
+      return await reply.promise;
+    } finally {
+      reply.cancel();
+    }
+  }
+
+  /** The radio's auto-add bits, or null when its firmware has no auto-add config. */
+  async #autoAddConfig(conn: Connection, signal?: AbortSignal): Promise<number | null> {
+    const r = await this.#request(
+      conn,
+      [Cmd.GetAutoAddConfig],
+      (f) => (f[0] === Code.AutoAddConfig ? { bits: f[1] ?? 0 } : f[0] === Code.Err ? { bits: null } : null),
+      signal,
+    );
+    return r.bits;
+  }
+
+  async #set(conn: Connection, frame: number[], what: string, signal?: AbortSignal) {
+    const ok = await this.#request(
+      conn,
+      frame,
+      (f) => (f[0] === Code.Ok ? true : f[0] === Code.Err ? false : null),
+      signal,
+    );
+    if (!ok) throw new Error(`The radio refused to ${what}.`);
+  }
+
+  /**
+   * Makes the radio's contact list hold what Atalaya needs, set on the radio itself: it adds
+   * repeaters only (manual-add mode with the repeater bit), and when the list is full it replaces
+   * the oldest contact. Writes only what differs, then reads both back. Firmware without the
+   * auto-add config is left alone: its only switch is all types or none. Never fails the connect.
+   */
+  async #contactPolicy(
+    conn: Connection,
+    manualAdd: number,
+    device: DeviceInfo | undefined,
+    signal?: AbortSignal,
+  ): Promise<RadioContacts> {
+    const max = device?.maxContacts ? { max: device.maxContacts } : {};
+    let bits: number | null = null;
+    try {
+      bits = await this.#autoAddConfig(conn, signal);
+      if (bits === null) return { ...max, autoAdd: manualAdd & 1 ? [] : ALL_TYPES, policy: "unsupported" };
+      const wanted = (bits & ~AUTO_ADD_BITS) | CONTACT_POLICY;
+      // The bits first: manual-add mode with no repeater bit would briefly add nothing.
+      if (bits !== wanted)
+        await this.#set(conn, [Cmd.SetAutoAddConfig, wanted], "set its auto-add config", signal);
+      if (!(manualAdd & 1))
+        await this.#set(conn, [Cmd.SetOtherParams, 1], "stop adding every contact", signal);
+      if (bits !== wanted || !(manualAdd & 1)) {
+        bits = await this.#autoAddConfig(conn, signal);
+        manualAdd = (
+          await within(conn.getSelfInfo(), 5000, () => new Error("The radio did not answer."), signal)
+        ).manualAddContacts;
+      }
+      const applied = bits !== null && (bits & AUTO_ADD_BITS) === CONTACT_POLICY && (manualAdd & 1) === 1;
+      return {
+        ...max,
+        ...contactsOf(manualAdd, bits ?? 0),
+        policy: applied ? "applied" : "failed",
+        ...(applied ? {} : { error: "The radio kept other contact settings." }),
+      };
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      return {
+        ...max,
+        ...(bits === null ? { autoAdd: manualAdd & 1 ? [] : ALL_TYPES } : contactsOf(manualAdd, bits)),
+        policy: "failed",
+        error: (err as Error).message.slice(0, 200),
+      };
+    }
   }
 
   #listen(conn: Connection) {
@@ -249,10 +341,9 @@ class MeshcoreRadio implements RadioRuntime {
       this.#events.emit("disconnected", err);
     });
     conn.on(Code.PushMsgWaiting, () => void this.#drain());
-    conn.on(Code.PushNewAdvert, (c: Contact) => {
-      this.#contacts.set(hex(c.publicKey), c);
-      this.#events.emit("advert", toNode(c));
-    });
+    // Heard but not added to the radio's contacts (its auto-add settings skip the type, or the
+    // list is full): report it, but it is no contact. One added by the radio comes as PushAdvert.
+    conn.on(Code.PushNewAdvert, (c: Contact) => this.#events.emit("advert", toNode(c)));
     conn.on(Code.PushAdvert, ({ publicKey }: { publicKey: Uint8Array }) => {
       const known = this.#contacts.get(hex(publicKey));
       if (known) this.#events.emit("advert", { ...toNode(known), lastAdvertAt: Date.now() });
@@ -638,6 +729,24 @@ class MeshcoreRadio implements RadioRuntime {
   }
 }
 
+/** Atalaya's contact policy for companions: add repeaters only; when full, replace the oldest. */
+const CONTACT_POLICY = AutoAdd.Repeater | AutoAdd.OverwriteOldest;
+const TYPE_BITS: [number, DiscoveredNode["type"]][] = [
+  [AutoAdd.Chat, "companion"],
+  [AutoAdd.Repeater, "repeater"],
+  [AutoAdd.Room, "room"],
+  [AutoAdd.Sensor, "sensor"],
+];
+const ALL_TYPES = TYPE_BITS.map(([, t]) => t);
+
+/** What a radio adds by itself: every type unless in manual-add mode, then those with their bit. */
+function contactsOf(manualAdd: number, bits: number): Pick<RadioContacts, "autoAdd" | "overwriteOldest"> {
+  return {
+    autoAdd: manualAdd & 1 ? TYPE_BITS.filter(([b]) => bits & b).map(([, t]) => t) : ALL_TYPES,
+    overwriteOldest: (bits & AutoAdd.OverwriteOldest) !== 0,
+  };
+}
+
 export function createMeshcoreFactory(options: MeshcoreOptions): RuntimeFactory {
   const opts: Required<MeshcoreOptions> = {
     selfInfoTimeoutMs: 8000,
@@ -651,7 +760,7 @@ export function createMeshcoreFactory(options: MeshcoreOptions): RuntimeFactory 
     async probe(transport, signal) {
       const radio = new MeshcoreRadio(transport, opts);
       try {
-        return await radio.connect(signal);
+        return await radio.connect(signal, { probe: true });
       } finally {
         await radio.disconnect();
       }
