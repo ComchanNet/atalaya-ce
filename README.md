@@ -62,6 +62,17 @@ repeater's name typed to confirm. If someone else changed the same field since y
 nothing is sent and the clash is shown. One change runs at a time per repeater, and **Settings
 history** shows who changed what and compares any two snapshots.
 
+### Telemetry
+
+Every trusted repeater is collected hourly (its `telemetry_interval_min`) through its owner's radio:
+status counters plus the node's sensors. Each repeater gets a fixed offset within the hour so one
+radio's repeaters are not all asked at once. When the edge or radio is down, a sample saying so is
+written instead, so the charts show gaps for what they are. The **Telemetry** tab charts 24 hours, 7
+or 30 days from raw samples, and a year from the daily continuous aggregate; the repeater list and
+property pages show online, stale or offline and the estimated battery charge. The schedule lives in
+Redis (BullMQ job schedulers): every worker-role replica reconciles it with the database at start
+and every five minutes, and each run happens once whichever replica picks it up.
+
 ### Properties and sharing
 
 Under **Settings → Properties**, group repeaters into properties (a site, a customer). Share a whole

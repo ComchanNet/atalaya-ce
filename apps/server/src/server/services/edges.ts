@@ -267,7 +267,7 @@ export async function issueCommand(
       operations: redacted,
       priority: input.priority ?? "read",
       timeoutMs: input.timeoutMs ?? 60_000,
-      requestedBy: ctx.userId,
+      requestedBy: input.origin === "scheduler" ? null : ctx.userId,
       origin: input.origin ?? "user",
     })
     .returning();

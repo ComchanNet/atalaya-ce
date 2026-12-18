@@ -210,6 +210,35 @@ describe("MeshCore config changes", () => {
   });
 });
 
+describe("MeshCore telemetry", () => {
+  it("plans status and sensor reads, and normalizes them into common metrics", () => {
+    const ops = meshcore.planTelemetryCollect();
+    expect(ops.map((o) => o.kind)).toEqual(["login", "status", "telemetry"]);
+    const t = meshcore.normalizeTelemetry(ops, [
+      { index: 0, ok: true, data: { role: "admin" }, durationMs: 1 },
+      {
+        index: 1,
+        ok: true,
+        data: { batteryMv: 3950, noiseFloor: -112, lastSnr: 7.5, floodDups: 3 },
+        durationMs: 1,
+      },
+      {
+        index: 2,
+        ok: true,
+        data: {
+          lpp: [
+            { channel: 1, type: "voltage", value: 3.95 },
+            { channel: 1, type: "temperature", value: 11.5 },
+          ],
+        },
+        durationMs: 1,
+      },
+    ]);
+    expect(t).toMatchObject({ batteryMv: 3950, noiseFloor: -112, lastSnr: 7.5, temperatureC: 11.5 });
+    expect(t.extra).toMatchObject({ floodDups: 3 });
+  });
+});
+
 describe("MeshCore safety", () => {
   it("redacts passwords before anything is stored", () => {
     expect(meshcore.redact({ kind: "cli", command: "password hunter2" })).toEqual({

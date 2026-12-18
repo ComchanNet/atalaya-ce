@@ -70,3 +70,11 @@ export function RepeaterStatusBadge({ status }: { status: string }) {
     </Badge>
   );
 }
+
+/** How recently a repeater answered its telemetry collection. */
+export function HealthBadge({ health }: { health: "online" | "stale" | "offline" | "unknown" }) {
+  if (health === "online") return <Badge variant="success">Online</Badge>;
+  if (health === "stale") return <Badge variant="warning">Stale</Badge>;
+  if (health === "offline") return <Badge variant="destructive">Offline</Badge>;
+  return <Badge>No data yet</Badge>;
+}

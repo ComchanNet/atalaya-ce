@@ -319,6 +319,8 @@ export const telemetrySamples = pgTable(
     packetsSent: integer(),
     txQueueLen: integer(),
     errEvents: integer(),
+    /** Board temperature, from the node's sensor telemetry when it reports one. */
+    temperatureC: real(),
     extra: jsonb().$type<Record<string, unknown>>(),
   },
   (t) => [primaryKey({ columns: [t.repeaterId, t.collectedAt] })],

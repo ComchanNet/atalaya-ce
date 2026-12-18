@@ -6,6 +6,7 @@ import { db } from "@/server/db";
 import { redis } from "@/server/redis";
 import { ownProperties } from "@/server/services/properties";
 import { addOptions } from "@/server/services/repeaters";
+import { batteryPercent, healthOf, latestTelemetry, LOW_BATTERY_PERCENT } from "@/server/services/telemetry";
 import { AddRepeaterDialog } from "./add-repeater-dialog";
 import { RepeaterList } from "./repeater-list";
 
@@ -26,11 +27,36 @@ export async function RepeaterWorkspace({
     addOptions(db(), user.id),
     ownProperties({ db: db(), redis: redis(), userId: user.id }),
   ]);
+  const latest = await latestTelemetry(
+    db(),
+    list.map((r) => r.id),
+  );
+  const items = list.map((r) => {
+    const t = latest.get(r.id);
+    const batteryPct = batteryPercent(t?.lastOk?.batteryMv);
+    return {
+      ...r,
+      shared: r.ownerId !== user.id,
+      lastSeenAt: r.lastSeenAt?.toISOString() ?? null,
+      health: healthOf(t?.lastOk?.collectedAt, r.telemetryIntervalMin),
+      batteryPct,
+      lowBattery: batteryPct !== null && batteryPct < LOW_BATTERY_PERCENT,
+    };
+  });
   const pending = list.filter((r) => r.status === "pending").length;
+  const offline = items.filter((r) => r.health === "offline").length;
+  const low = items.filter((r) => r.lowBattery).length;
   const summary =
     list.length === 0
       ? "None added yet"
-      : `${list.length} added${pending ? ` · ${pending} waiting for a reply` : ""}`;
+      : [
+          `${list.length} added`,
+          pending ? `${pending} waiting for a reply` : "",
+          offline ? `${offline} offline` : "",
+          low ? `${low} low battery` : "",
+        ]
+          .filter(Boolean)
+          .join(" · ");
   const radios = options.map((r) => ({
     ...r,
     contacts: r.contacts.map((c) => ({ ...c, lastAdvertAt: c.lastAdvertAt?.toISOString() ?? null })),
@@ -49,14 +75,7 @@ export async function RepeaterWorkspace({
           </h2>
           <p className="text-[13px] text-muted-foreground">{summary}</p>
         </div>
-        <RepeaterList
-          selectedId={selectedId}
-          items={list.map((r) => ({
-            ...r,
-            shared: r.ownerId !== user.id,
-            lastSeenAt: r.lastSeenAt?.toISOString() ?? null,
-          }))}
-        />
+        <RepeaterList selectedId={selectedId} items={items} />
         <div className="mt-auto flex justify-end px-1 pt-1">
           <AddRepeaterDialog radios={radios} properties={props} />
         </div>

@@ -33,6 +33,39 @@ describe("schema v1", () => {
     expect(caggs.rows.map((r) => r.view_name)).toContain("telemetry_daily");
   });
 
+  it("compresses after 30 days, keeps raw rows 13 months, and refreshes the daily aggregate", async () => {
+    const jobs = await db.execute(
+      sql`SELECT proc_name, hypertable_name, config FROM timescaledb_information.jobs WHERE proc_name LIKE 'policy_%'`,
+    );
+    const procs = jobs.rows.map((r) => `${String(r.proc_name)}:${String(r.hypertable_name)}`).sort();
+    expect(procs).toEqual(
+      expect.arrayContaining([
+        "policy_compression:telemetry_samples",
+        "policy_retention:telemetry_samples",
+        expect.stringMatching(/^policy_refresh_continuous_aggregate:/),
+      ]),
+    );
+    const retention = jobs.rows.find((r) => r.proc_name === "policy_retention");
+    expect(JSON.stringify(retention?.config)).toContain("1 year 1 mon");
+  });
+
+  it("answers today's samples from the daily aggregate in real time", async () => {
+    const id = "00000000-0000-4000-8000-000000000001";
+    await db.execute(sql`
+      INSERT INTO telemetry_samples (repeater_id, collected_at, outcome, battery_mv, temperature_c)
+      VALUES (${id}, now() - interval '2 hours', 'ok', 4000, 10),
+             (${id}, now() - interval '1 hour', 'ok', 3900, 14),
+             (${id}, now(), 'edge_offline', NULL, NULL)`);
+    const day = await db.execute(
+      sql`SELECT samples, ok_samples, battery_mv_avg, temperature_c_max FROM telemetry_daily WHERE repeater_id = ${id}`,
+    );
+    const total = day.rows.reduce((n, r) => n + Number(r.samples), 0);
+    expect(total).toBe(3);
+    expect(
+      day.rows.some((r) => Number(r.temperature_c_max) === 14 || Number(r.temperature_c_max) === 10),
+    ).toBe(true);
+  });
+
   it("chains audit events and refuses to change them", async () => {
     await appendAuditEvent(db, { actorKind: "system", action: "test.one", details: { b: 2, a: 1 } });
     await appendAuditEvent(db, { actorKind: "system", action: "test.two" });

@@ -5,13 +5,21 @@ import { notFound } from "next/navigation";
 import { ActionButton } from "@/components/action-button";
 import { PageHeader } from "@/components/page-header";
 import { SharingPanel } from "@/components/sharing/sharing-panel";
-import { RepeaterStatusBadge } from "@/components/status-badges";
+import { HealthBadge, RepeaterStatusBadge } from "@/components/status-badges";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { timeAgo } from "@/lib/format";
+import { cn } from "@/lib/utils";
 import { actionCtx } from "@/server/action-context";
 import { NotFoundError } from "@/server/dal";
 import { propertyDetail } from "@/server/services/properties";
+import {
+  batteryPercent,
+  healthOf,
+  latestTelemetry,
+  LOW_BATTERY_PERCENT,
+  type Health,
+} from "@/server/services/telemetry";
 import { deletePropertyAction } from "../actions";
 import { PropertyForm } from "../property-form";
 
@@ -27,6 +35,23 @@ export default async function PropertyPage({ params }: { params: Promise<{ id: s
   if (!detail) notFound();
   const { property, role, ownerName, repeaters } = detail;
   const caps = capabilitiesOf(role);
+  const latest = await latestTelemetry(
+    ctx.db,
+    repeaters.map((r) => r.id),
+  );
+  const rows = repeaters.map((r) => {
+    const t = latest.get(r.id);
+    const pct = batteryPercent(t?.lastOk?.batteryMv);
+    return {
+      ...r,
+      health: healthOf(t?.lastOk?.collectedAt, r.telemetryIntervalMin),
+      batteryPct: pct,
+      low: pct !== null && pct < LOW_BATTERY_PERCENT,
+      noise: t?.lastOk?.noiseFloor ?? null,
+    };
+  });
+  const count = (h: Health) => rows.filter((r) => r.health === h).length;
+  const lowBattery = rows.filter((r) => r.low);
 
   return (
     <div className="grid max-w-4xl grid-cols-[minmax(0,1fr)] gap-5">
@@ -48,6 +73,36 @@ export default async function PropertyPage({ params }: { params: Promise<{ id: s
         description={[property.location, property.description].filter(Boolean).join(" · ") || undefined}
       />
 
+      {rows.length ? (
+        <section aria-label="Health" className="grid grid-cols-[repeat(auto-fit,minmax(150px,1fr))] gap-3">
+          {(
+            [
+              ["Online", count("online"), "heard within two collections", "text-success-fg"],
+              ["Stale", count("stale"), "missed collections today", "text-warning-fg"],
+              ["Offline", count("offline"), "unheard for a day or more", "text-destructive-fg"],
+              [
+                "Low battery",
+                lowBattery.length,
+                lowBattery.length
+                  ? lowBattery.map((r) => r.name).join(", ")
+                  : `none under ${LOW_BATTERY_PERCENT}%`,
+                "text-destructive-fg",
+              ],
+            ] as const
+          ).map(([label, n, sub, tone]) => (
+            <div key={label} className="rounded-[18px] border border-border bg-card px-4 py-3.5">
+              <div className="text-xs text-muted-foreground">{label}</div>
+              <div className={cn("mt-1 font-display text-[26px] font-semibold leading-none", n ? tone : "")}>
+                {n}
+              </div>
+              <div className="mt-1.5 truncate text-xs text-muted-foreground" title={sub}>
+                {sub}
+              </div>
+            </div>
+          ))}
+        </section>
+      ) : null}
+
       <Card>
         <CardHeader>
           <CardTitle className="text-[17px]">Repeaters</CardTitle>
@@ -62,7 +117,7 @@ export default async function PropertyPage({ params }: { params: Promise<{ id: s
             <p className="text-[13px] text-muted-foreground">No repeaters in this property yet.</p>
           ) : (
             <ul className="divide-y divide-border-soft rounded-xl border border-border">
-              {repeaters.map((r) => (
+              {rows.map((r) => (
                 <li key={r.id}>
                   <Link
                     href={`/repeaters/${r.id}`}
@@ -72,9 +127,20 @@ export default async function PropertyPage({ params }: { params: Promise<{ id: s
                       <span className="block font-semibold">{r.name}</span>
                       <span className="block text-xs text-muted-foreground">
                         {r.firmwareVersion ? `v${r.firmwareVersion} · ` : ""}heard {timeAgo(r.lastSeenAt)}
+                        {r.batteryPct !== null ? (
+                          <span className={cn(r.low && "font-semibold text-destructive-fg")}>
+                            {" "}
+                            · battery {r.batteryPct}%
+                          </span>
+                        ) : null}
+                        {r.noise !== null ? ` · noise ${r.noise} dBm` : ""}
                       </span>
                     </span>
-                    <RepeaterStatusBadge status={r.status} />
+                    {(r.status === "ready" || r.status === "partial") && r.health !== "unknown" ? (
+                      <HealthBadge health={r.health} />
+                    ) : (
+                      <RepeaterStatusBadge status={r.status} />
+                    )}
                   </Link>
                 </li>
               ))}

@@ -21,6 +21,40 @@ export interface ListItem {
   role: string;
   shared: boolean;
   ownerName: string;
+  /** From the latest telemetry: online, stale, offline or unknown. */
+  health: "online" | "stale" | "offline" | "unknown";
+  batteryPct: number | null;
+  lowBattery: boolean;
+}
+
+const healthLabel = {
+  online: { label: "Online", variant: "success", dot: "bg-success" },
+  stale: { label: "Stale", variant: "warning", dot: "bg-warning" },
+  offline: { label: "Offline", variant: "destructive", dot: "bg-destructive" },
+} as const;
+
+/** Problems with access win; a working repeater shows how recently it was heard. */
+function badgeOf(r: ListItem) {
+  if ((r.status === "ready" || r.status === "partial") && r.health !== "unknown")
+    return healthLabel[r.health];
+  const s = statusOf(r.status);
+  return { label: s.label, variant: s.variant, dot: dot[r.status] ?? "bg-neutral" };
+}
+
+function BatteryIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      aria-hidden
+      className="size-3.5"
+    >
+      <rect x="2.5" y="7" width="17" height="10" rx="2" />
+      <path d="M21.5 10.5v3" strokeLinecap="round" />
+    </svg>
+  );
 }
 
 const dot: Record<string, string> = {
@@ -109,7 +143,7 @@ export function RepeaterList({ items, selectedId }: { items: ListItem[]; selecte
       <div className="flex flex-col gap-2">
         {shown.map((r) => {
           const on = r.id === selectedId;
-          const s = statusOf(r.status);
+          const s = badgeOf(r);
           const pending = r.status === "pending";
           return (
             <Link
@@ -132,7 +166,7 @@ export function RepeaterList({ items, selectedId }: { items: ListItem[]; selecte
                     aria-hidden
                     className={cn(
                       "absolute -bottom-0.5 -right-0.5 size-3 rounded-full border-2 border-card",
-                      dot[r.status] ?? "bg-neutral",
+                      s.dot,
                     )}
                   />
                 )}
@@ -150,6 +184,18 @@ export function RepeaterList({ items, selectedId }: { items: ListItem[]; selecte
                     : `${r.firmwareVersion ? `v${r.firmwareVersion}` : "Firmware unknown"} · heard ${timeAgo(r.lastSeenAt ? new Date(r.lastSeenAt) : null)}`}
                 </span>
                 <span className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-foreground-2">
+                  {r.batteryPct !== null ? (
+                    <span
+                      className={cn(
+                        "inline-flex items-center gap-1",
+                        r.lowBattery && "font-semibold text-destructive-fg",
+                      )}
+                      title={r.lowBattery ? "Low battery" : "Battery (estimated)"}
+                    >
+                      <BatteryIcon />
+                      {r.batteryPct}%
+                    </span>
+                  ) : null}
                   <span>
                     {r.shared
                       ? `${roleLabel[r.role as Role]} · shared by ${r.ownerName}`

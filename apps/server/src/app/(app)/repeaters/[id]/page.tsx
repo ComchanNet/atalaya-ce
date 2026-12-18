@@ -30,12 +30,13 @@ import { RepeaterWorkspace } from "../workspace";
 import { EnrolForm } from "./enrol-form";
 import { PropertySelect } from "./property-select";
 import { SettingsForm, type FieldView } from "./settings-form";
+import { isRange, TelemetryPanel } from "./telemetry-panel";
 
 export const metadata: Metadata = { title: "Repeater" };
 
 const TABS = [
-  ["settings", "Device Settings"],
   ["telemetry", "Telemetry"],
+  ["settings", "Device Settings"],
   ["cli", "CLI"],
   ["sharing", "Sharing"],
 ] as const;
@@ -105,7 +106,7 @@ export default async function RepeaterPage({
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ tab?: string; from?: string; to?: string }>;
+  searchParams: Promise<{ tab?: string; from?: string; to?: string; range?: string }>;
 }) {
   const [{ id }, sp, ctx] = await Promise.all([params, searchParams, actionCtx()]);
   if (!/^[0-9a-f-]{36}$/.test(id)) notFound();
@@ -540,10 +541,13 @@ export default async function RepeaterPage({
               />
             </div>
           ) : tab === "telemetry" ? (
-            <p className="text-[13px] text-muted-foreground">
-              Battery, noise floor, airtime and packet counts, collected on a schedule, arrive in a later
-              release.
-            </p>
+            <TelemetryPanel
+              db={ctx.db}
+              repeaterId={rep.id}
+              range={isRange(sp.range) ? sp.range : "24h"}
+              enabled={rep.telemetryEnabled}
+              intervalMin={rep.telemetryIntervalMin}
+            />
           ) : (
             <p className="text-[13px] text-muted-foreground">
               A remote CLI for this repeater, with dangerous commands confirmed, arrives in a later release.

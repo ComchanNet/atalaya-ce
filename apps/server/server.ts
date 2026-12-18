@@ -11,6 +11,7 @@ import { bootstrapAdmin } from "./src/server/auth/bootstrap";
 import { db } from "./src/server/db";
 import { createGateway, type Gateway } from "./src/server/gateway/gateway";
 import { startMailWorker } from "./src/server/jobs/mail";
+import { startTelemetryWorker } from "./src/server/jobs/telemetry";
 import { deliver } from "./src/server/mail";
 import { sealKeyFrom } from "./src/server/secrets";
 import { checkHealth } from "./src/server/health";
@@ -69,13 +70,20 @@ async function main() {
     upgradeNext = app.getUpgradeHandler();
   }
   let mailWorker: ReturnType<typeof startMailWorker> | undefined;
+  let telemetryWorker: ReturnType<typeof startTelemetryWorker> | undefined;
   if (e.ATALAYA_ROLE !== "web") {
     mailWorker = startMailWorker({
       connection: redis().duplicate({ maxRetriesPerRequest: null }),
       logger: log,
       deliver,
     });
-    log.info("worker role enabled: mail queue");
+    telemetryWorker = startTelemetryWorker({
+      connection: redis().duplicate({ maxRetriesPerRequest: null }),
+      db: db(),
+      redis: redis(),
+      logger: log,
+    });
+    log.info("worker role enabled: mail queue, telemetry schedule");
   }
 
   const server = createServer((req, res) => {
@@ -118,6 +126,7 @@ async function main() {
       // Close edge sockets first (code 1012) so edges move to another replica.
       await gateway?.close().catch(() => undefined);
       await mailWorker?.close().catch(() => undefined);
+      await telemetryWorker?.close().catch(() => undefined);
       await Promise.allSettled([db().$client.end(), redis().quit()]);
       process.exit(0);
     })();

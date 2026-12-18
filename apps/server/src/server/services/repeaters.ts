@@ -15,12 +15,14 @@ import {
   type Database,
 } from "@atalaya/db";
 import { ENROL_PROTOCOL_VERSION } from "@atalaya/protocol";
-import { and, asc, desc, eq, inArray, or, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, ne, or, type SQL } from "drizzle-orm";
 import { ConflictError, NotFoundError, repeaterAudience, repeaterRole, requireRepeater } from "../dal";
 import { definitions } from "../drivers";
 import { edgesOnline, publishUserEvent } from "../gateway/bus";
 import { audit } from "./audit";
+import { scheduleTelemetry, unscheduleTelemetry } from "../jobs/telemetry";
 import { assertNotApplying, onApplyFinished } from "./config";
+import { recordTelemetry } from "./telemetry";
 import { requestCommand, type Ctx } from "./edges";
 import {
   commandRepeater,
@@ -247,6 +249,7 @@ export async function removeRepeater(ctx: Ctx, repeaterId: string) {
     resourceId: rep.id,
     details: { name: rep.name, publicKey: rep.publicKey },
   });
+  await unscheduleTelemetry(ctx.redis, rep.id);
   await Promise.all(audience.map((u) => publishUserEvent(ctx.redis, u, { kind: "repeater", id: rep.id })));
 }
 
@@ -276,6 +279,7 @@ export async function onRepeaterCommandFinished(db: Database, redis: Ctx["redis"
     await notifyAudience(db, redis, rep.id);
     return;
   }
+  if (cmd.kind === "telemetry") await recordTelemetry(db, cmd.id);
   const ctx: Ctx = { db, redis, userId: rep.ownerId };
   const driver = definitions.get(rep.technology);
   const results = ((cmd.result as { results?: Results } | null)?.results ?? []) as Results;
@@ -334,6 +338,8 @@ export async function onRepeaterCommandFinished(db: Database, redis: Ctx["redis"
         .returning({ id: configSnapshots.id });
       const name =
         typeof merged.values.name === "string" && merged.values.name ? merged.values.name : rep.name;
+      // Collected from now on; reconcile catches anything this misses.
+      if (rep.telemetryEnabled) await scheduleTelemetry(redis, rep).catch(() => undefined);
       await set({
         currentSnapshotId: snap!.id,
         firmwareVersion: merged.firmware ?? rep.firmwareVersion,
@@ -441,7 +447,11 @@ export async function repeaterDetail(db: Database, userId: string, repeaterId: s
           .select()
           .from(commands)
           .where(
-            filter ? and(eq(commands.repeaterId, repeaterId), filter) : eq(commands.repeaterId, repeaterId),
+            and(
+              eq(commands.repeaterId, repeaterId),
+              ne(commands.kind, "telemetry"),
+              ...(filter ? [filter] : []),
+            ),
           )
           .orderBy(desc(commands.queuedAt))
           .limit(25);

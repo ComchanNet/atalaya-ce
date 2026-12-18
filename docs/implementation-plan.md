@@ -378,6 +378,7 @@ Rules:
 - Each job: check whether the repeater's radio is connected. If it is, enqueue a `telemetry` command (login(guest), status, telemetry). If it isn't, write a sample with `outcome='edge_offline'` (or `radio_offline` when only the radio is down) so gaps are explicit.
 - Results are normalized by the driver into `telemetry_samples`. The latest values are cached in Redis and published for live dashboards.
 - Alerting on top of this can come later: low battery, high noise floor, missed N samples.
+- Implementation notes (milestone 5): schedulers are BullMQ `every` + `offset` (offset = first four bytes of SHA-256 of the repeater id, modulo the interval). Each worker-role replica reconciles them at start and every five minutes, and leaves an unchanged scheduler untouched, so a restart adds no run; iteration job ids are deterministic, so replicas never run one twice. A collection is skipped while the previous one is still in flight. Scheduled commands have `origin='scheduler'` and no requester, and are left out of the repeater's command history. Temperature from the node's LPP sensors has its own column. `telemetry_daily` is real-time (`materialized_only = false`) so the year view reaches today. Health: online within two intervals, stale within a day, offline after that; battery charge is estimated from a single-cell lithium curve, low below 20 %. Latest values come from a `DISTINCT ON` query over the last week rather than a Redis cache for now.
 
 ---
 

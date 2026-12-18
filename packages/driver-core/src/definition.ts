@@ -83,6 +83,8 @@ export interface NormalizedTelemetry {
   packetsSent?: number;
   txQueueLen?: number;
   errEvents?: number;
+  /** From the node's own sensors, when it reports a temperature. */
+  temperatureC?: number;
   extra: Record<string, unknown>;
 }
 

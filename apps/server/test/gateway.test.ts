@@ -18,6 +18,7 @@ import {
   configSnapshots,
   createDatabase,
   grants,
+  telemetrySamples,
   discoveredNodes,
   radios,
   repeaters,
@@ -40,6 +41,7 @@ import { createGateway, type Gateway } from "@/server/gateway/gateway";
 import { sealKeyFrom } from "@/server/secrets";
 import * as svc from "@/server/services/edges";
 import * as cfg from "@/server/services/config";
+import { collectTelemetry } from "@/server/services/telemetry";
 import * as reps from "@/server/services/repeaters";
 
 const sealKey = sealKeyFrom("integration-test-secret-integration-test-secret");
@@ -570,5 +572,26 @@ describe("changing settings", () => {
     ]);
     const snaps = await cfg.snapshotHistory(db, repeater.id);
     expect(snaps.map((s) => s.source)).toEqual(["apply", "apply", "apply", "apply", "read"]);
+
+    // Telemetry through the edge: status and sensors become one sample, kept out of the history.
+    expect(await collectTelemetry(db, redis, repeater.id)).toBe("sent");
+    expect(await collectTelemetry(db, redis, repeater.id)).toBe("busy");
+    const sample = await waitFor(async () => {
+      const [row] = await db
+        .select()
+        .from(telemetrySamples)
+        .where(eq(telemetrySamples.repeaterId, repeater.id));
+      return row;
+    }, 30_000);
+    expect(sample.outcome).toBe("ok");
+    expect(sample.batteryMv).toBeGreaterThan(3000);
+    expect(sample.temperatureC).toEqual(expect.any(Number));
+    expect(sample.uptimeS).toEqual(expect.any(Number));
+    const tele = (await db.select().from(commands).where(eq(commands.repeaterId, repeater.id))).find(
+      (c) => c.kind === "telemetry",
+    );
+    expect(tele).toMatchObject({ origin: "scheduler", requestedBy: null, priority: "telemetry" });
+    const detail = await reps.repeaterDetail(db, ctx.userId, repeater.id);
+    expect(detail!.history.some((h) => h.kind === "telemetry")).toBe(false);
   }, 180_000);
 });

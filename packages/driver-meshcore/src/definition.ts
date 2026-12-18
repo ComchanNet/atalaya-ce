@@ -285,7 +285,12 @@ export const meshcore: TechnologyDefinition = {
           else out.extra[k] = v;
         }
       } else if (op.kind === "telemetry") {
-        out.extra.lpp = (r.data as { lpp?: unknown }).lpp ?? r.data;
+        const lpp = (r.data as { lpp?: unknown }).lpp ?? r.data;
+        out.extra.lpp = lpp;
+        const temp = Array.isArray(lpp)
+          ? (lpp as { type?: string; value?: unknown }[]).find((s) => s.type === "temperature")?.value
+          : undefined;
+        if (typeof temp === "number" && Number.isFinite(temp)) out.temperatureC = temp;
       }
     }
     return out;
