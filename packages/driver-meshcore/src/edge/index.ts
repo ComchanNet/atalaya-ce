@@ -50,6 +50,7 @@ export {
   SimulatedCompanion,
   simulateAdvert,
   simulatedSigningKey,
+  simulateRadio,
   simulateSigning,
   simulatedRepeaterKeys,
 } from "./simulator";

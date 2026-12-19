@@ -68,6 +68,8 @@ ATALAYA_URL=https://atalaya.example.org
 # ATALAYA_ALLOWED_TCP_HOSTS=192.168.1.0/24
 # Optional: the only MQTT brokers observers on this edge may publish to.
 # ATALAYA_ALLOWED_MQTT_HOSTS=mqtt.example.org
+# Optional: seconds a radio may stay down before the health check fails (0: never).
+# ATALAYA_HEALTH_RADIO_GRACE=600
 ```
 
 Keeping the key in a file means you can upgrade the edge later without a new key.
@@ -128,6 +130,19 @@ On the edge's page in Atalaya, under **Add a radio**, choose USB and paste the
 `/dev/serial/by-id/…` path, or enter the host and port for TCP. The edge tests the radio and shows
 its name and public key. Check them and press **Confirm radio**. Then add repeaters from
 **Equipment**.
+
+Every 30 seconds the edge checks its radios. A radio that has sent nothing for 30 seconds is asked
+for its battery level; if it does not answer within 10 seconds, the edge drops the link and
+reconnects. A socket can stay open with nothing serving it, for example when a Wi-Fi companion
+takes another client. To see each radio's state and when it last sent anything:
+
+```bash
+docker exec atalaya-edge node -e "fetch('http://127.0.0.1:9721/healthz').then(r=>r.text()).then(console.log)"
+```
+
+If a radio stays down for 10 minutes, the health status becomes `unhealthy`. Docker Swarm then
+restarts the edge, which plain Docker does not. Set `ATALAYA_HEALTH_RADIO_GRACE` to change the 10
+minutes (in seconds), or to `0` to keep radios out of the health status.
 
 ## Upgrading
 

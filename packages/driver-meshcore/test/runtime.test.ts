@@ -12,6 +12,7 @@ import {
   simulateAdvert,
   simulatedRepeaterKeys,
   simulatedSigningKey,
+  simulateRadio,
 } from "../src/edge";
 import { encodeRoute, routeOf } from "../src/edge/frames";
 
@@ -455,5 +456,31 @@ describe("routes", () => {
     expect(routeOf(0x40, new Uint8Array(64))).toEqual({ kind: "direct", path: "", hashSize: 1 });
     expect(routeOf(0xc1, new Uint8Array(64))).toBeUndefined();
     expect(routeOf(-1, new Uint8Array(64))).toEqual({ kind: "flood" });
+  });
+});
+
+describe("a radio that stops answering", () => {
+  it("answers a ping while it listens, and fails it once it goes quiet", async () => {
+    const { rt, transport } = await radio(1);
+    const before = rt.lastHeardAt!()!;
+    expect(before).toBeGreaterThan(0);
+    await new Promise((r) => setTimeout(r, 20));
+    await rt.ping!(AbortSignal.timeout(2000));
+    expect(rt.lastHeardAt!()!).toBeGreaterThan(before);
+    simulateRadio(transport, { mute: true });
+    await expect(rt.ping!(AbortSignal.timeout(300))).rejects.toThrow();
+  });
+
+  it("says when the radio refuses a new contact, not only that it could not add it", async () => {
+    const { rt, transport } = await radio(1);
+    simulateRadio(transport, { contactsFull: true });
+    await expect(
+      rt.execute("ab".repeat(32), { kind: "enrol" }, AbortSignal.timeout(15_000), {
+        secret: SIM_ADMIN_PASSWORD,
+      }),
+    ).rejects.toMatchObject({
+      code: "unreachable",
+      message: "The radio refused to add this node to its contacts. Its contact list may be full.",
+    });
   });
 });

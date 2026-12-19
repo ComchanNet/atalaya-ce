@@ -24,9 +24,10 @@ import {
 } from "@atalaya/driver-core";
 import { meshcoreFactory } from "@atalaya/driver-meshcore/edge";
 import type { Logger } from "pino";
-import { backoffDelay } from "../backoff";
+import { LinkBackoff } from "../backoff";
 import { Observer, SigningUnavailable } from "../observer";
 import { checkTransport, sameEndpoint } from "../rules";
+import { nodeBatches } from "./batches";
 import { RadioQueue } from "./queue";
 
 export type Send = <T extends MessageType>(
@@ -66,6 +67,25 @@ type RouteBefore = { used?: Route; error?: string } | undefined;
 
 type AbortReason = { type: "timeout" } | { type: "cancelled" } | { type: "removed" };
 
+/** How the edge checks its radios: how often, how long a radio may be quiet, how long it may take to answer. */
+export interface RadioCheck {
+  everyMs: number;
+  quietMs: number;
+  answerMs: number;
+}
+const RADIO_CHECK: RadioCheck = { everyMs: 30_000, quietMs: 30_000, answerMs: 10_000 };
+
+/** One radio in the edge's health report. */
+export interface RadioHealth {
+  radioId: string;
+  state: RadioLinkState;
+  /** When the radio entered this state (ms since the epoch). */
+  since: number;
+  /** When the radio last sent anything, while connected. */
+  lastHeardAt?: number;
+  error?: string;
+}
+
 class RadioLink {
   state: RadioLinkState = "connecting";
   error: string | undefined;
@@ -73,9 +93,14 @@ class RadioLink {
   runtime: RadioRuntime | undefined;
   readonly queue = new RadioQueue();
   readonly observer: Observer;
-  #attempt = 0;
+  readonly #backoff = new LinkBackoff();
+  /** The next try, while one is scheduled. */
   #timer: NodeJS.Timeout | undefined;
+  /** The link being opened or in use: events from any older one are ignored. */
+  #current: RadioRuntime | undefined;
   #stopped = false;
+  #since = Date.now();
+  #checking = false;
   /** Set when the radio, on this firmware, would not sign: it is not asked again. */
   #cannotSign: { firmware: string | undefined; message: string } | undefined;
 
@@ -138,24 +163,28 @@ class RadioLink {
   async #connect(): Promise<void> {
     if (this.#stopped) return;
     this.#setState("connecting");
+    let runtime: RadioRuntime | undefined;
     try {
       await checkTransport(this.spec.transport, this.mgr.allowedHosts);
-      const runtime = factoryFor(this.spec.technology).create(this.spec.transport);
-      const info = await runtime.connect(AbortSignal.timeout(RADIO_TEST_TIMEOUT_MS), {
+      const rt = factoryFor(this.spec.technology).create(this.spec.transport);
+      runtime = rt;
+      this.#current = rt;
+      const info = await rt.connect(AbortSignal.timeout(RADIO_TEST_TIMEOUT_MS), {
         ...(this.spec.settings ? { settings: this.spec.settings } : {}),
       });
-      if (info.publicKey !== this.spec.publicKey) {
-        await runtime.disconnect().catch(() => undefined);
+      if (info.publicKey !== this.spec.publicKey)
         throw new Error(
           `A different radio answered (public key ${info.publicKey.slice(0, 8)}…). Check the port, or test the radio again.`,
         );
-      }
-      if (this.#stopped) return void (await runtime.disconnect());
-      runtime.on("disconnected", (err) => this.#lost(err));
-      runtime.on("advert", (node) => this.mgr.send("node.advert", { radioId: this.spec.radioId, node }));
-      runtime.on("nodes", (nodes) => this.#reportNodes(nodes));
-      runtime.on("heard", (packet) => this.observer.heard(packet));
-      runtime.on("trust", (t) =>
+      if (this.#stopped) return void (await rt.disconnect());
+      if (this.#current !== rt) throw new Error("The radio link closed");
+      rt.on("disconnected", (err) => {
+        if (this.#current === rt) this.#lost(rt, err);
+      });
+      rt.on("advert", (node) => this.mgr.send("node.advert", { radioId: this.spec.radioId, node }));
+      rt.on("nodes", (nodes) => this.#reportNodes(nodes));
+      rt.on("heard", (packet) => this.observer.heard(packet));
+      rt.on("trust", (t) =>
         this.mgr.send(
           "credential.status",
           {
@@ -179,46 +208,100 @@ class RadioLink {
           { radioId: this.spec.radioId, err: info.settingsError },
           "could not set the radio's settings",
         );
-      this.runtime = runtime;
+      this.runtime = rt;
       this.info = info;
-      this.#attempt = 0;
+      this.#backoff.up();
       this.#setState("connected");
       this.queue.resume();
       void this.observer.update(this.spec.observer, info);
-      const nodes = await runtime
-        .discoverNodes(AbortSignal.timeout(30_000))
-        .catch(() => [] as DiscoveredNode[]);
-      this.#reportNodes(nodes);
+      const nodes = await rt.discoverNodes(AbortSignal.timeout(30_000)).catch(() => [] as DiscoveredNode[]);
+      if (this.#current === rt) this.#reportNodes(nodes);
     } catch (err) {
+      // Close what this try opened: a link left open would hold the radio (some companions serve
+      // one client and drop the older one) while the next try opens another.
+      if (runtime) {
+        await runtime.disconnect().catch(() => undefined);
+        if (this.#current !== runtime) return;
+        this.#current = undefined;
+        if (this.runtime === runtime) {
+          this.runtime = undefined;
+          this.queue.pause();
+          void this.observer.update(undefined, undefined);
+        }
+      }
       this.#retry(err as Error);
     }
   }
 
-  #lost(err?: Error) {
+  #lost(runtime: RadioRuntime, err?: Error) {
     if (this.#stopped) return;
+    this.#current = undefined;
     this.runtime = undefined;
     this.queue.pause();
+    void runtime.disconnect().catch(() => undefined);
     // Nothing to publish without the radio: the brokers hear it go offline.
     void this.observer.update(undefined, undefined);
     this.#retry(err ?? new Error("radio disconnected"), "disconnected");
   }
 
-  /** Nodes in messages of at most 500 (the protocol's limit), not one message each. */
+  /** Nodes in messages that fit a frame, not one message each. Never fails the link. */
   #reportNodes(nodes: DiscoveredNode[]) {
-    for (let i = 0; i < nodes.length; i += 500)
-      this.mgr.send("node.discovered", { radioId: this.spec.radioId, nodes: nodes.slice(i, i + 500) });
+    try {
+      for (const batch of nodeBatches(nodes))
+        this.mgr.send("node.discovered", { radioId: this.spec.radioId, nodes: batch });
+    } catch (err) {
+      this.mgr.log.warn(
+        { radioId: this.spec.radioId, err: (err as Error).message },
+        "could not report the radio's contacts",
+      );
+    }
   }
 
   #retry(err: Error, state: RadioLinkState = "error") {
-    if (this.#stopped) return;
+    if (this.#stopped || this.#timer) return;
     this.#setState(state, err.message);
-    const wait = backoffDelay(this.#attempt++);
+    const wait = this.#backoff.next();
     this.mgr.log.warn({ radioId: this.spec.radioId, err: err.message, retryInMs: wait }, "radio link down");
-    this.#timer = setTimeout(() => void this.#connect(), wait);
+    this.#timer = setTimeout(() => {
+      this.#timer = undefined;
+      void this.#connect();
+    }, wait);
+  }
+
+  /**
+   * Asks a connected radio that has been quiet whether it still answers. One that does not is
+   * dropped and reconnected: its socket may be open with no radio serving it.
+   */
+  async check(o: RadioCheck): Promise<void> {
+    const rt = this.runtime;
+    if (this.#checking || this.state !== "connected" || !rt?.ping) return;
+    if (Date.now() - (rt.lastHeardAt?.() ?? 0) < o.quietMs) return;
+    this.#checking = true;
+    try {
+      await rt.ping(AbortSignal.timeout(o.answerMs));
+    } catch {
+      if (this.runtime !== rt || this.#stopped) return;
+      this.mgr.log.warn({ radioId: this.spec.radioId }, "radio stopped answering; reconnecting");
+      this.#lost(rt, new Error("The radio stopped answering."));
+    } finally {
+      this.#checking = false;
+    }
+  }
+
+  health(): RadioHealth {
+    const heard = this.state === "connected" ? this.runtime?.lastHeardAt?.() : undefined;
+    return {
+      radioId: this.spec.radioId,
+      state: this.state,
+      since: this.#since,
+      ...(heard ? { lastHeardAt: heard } : {}),
+      ...(this.error ? { error: this.error } : {}),
+    };
   }
 
   #setState(state: RadioLinkState, error?: string) {
     if (state === this.state && error === this.error) return;
+    if (state !== this.state) this.#since = Date.now();
     this.state = state;
     this.error = error;
     this.mgr.send("radio.status", {
@@ -232,6 +315,8 @@ class RadioLink {
   async stop(): Promise<void> {
     this.#stopped = true;
     clearTimeout(this.#timer);
+    this.#timer = undefined;
+    this.#current = undefined;
     this.queue.clear({ type: "removed" } satisfies AbortReason);
     await this.observer.stop();
     await this.runtime?.disconnect().catch(() => undefined);
@@ -247,6 +332,8 @@ export interface RadioManagerOptions {
   agentVersion?: string;
   logger: Logger;
   send: Send;
+  /** How the radios are checked; the defaults suit real radios. */
+  radioCheck?: Partial<RadioCheck>;
 }
 
 export class RadioManager {
@@ -261,6 +348,8 @@ export class RadioManager {
   readonly #testing = new Set<string>();
   /** commandId → admin password, for enrol commands only. Memory only; dropped after use. */
   readonly #credentials = new Map<string, { secret: string; timer: NodeJS.Timeout }>();
+  readonly #check: RadioCheck;
+  readonly #checkTimer: NodeJS.Timeout;
 
   constructor(opts: RadioManagerOptions) {
     this.allowedHosts = opts.allowedHosts;
@@ -268,6 +357,18 @@ export class RadioManager {
     this.agentVersion = opts.agentVersion ?? "0.0.0-dev";
     this.log = opts.logger.child({ component: "radios" });
     this.send = opts.send;
+    this.#check = { ...RADIO_CHECK, ...opts.radioCheck };
+    this.#checkTimer = setInterval(() => void this.checkRadios(), this.#check.everyMs);
+    this.#checkTimer.unref();
+  }
+
+  /** Checks every connected radio; ones that no longer answer reconnect. */
+  async checkRadios(): Promise<void> {
+    await Promise.all([...this.links.values()].map((l) => l.check(this.#check)));
+  }
+
+  health(): RadioHealth[] {
+    return [...this.links.values()].map((l) => l.health());
   }
 
   async applySync(sync: Payload<"radio.sync">): Promise<Payload<"radio.sync.ack">> {
@@ -540,6 +641,7 @@ export class RadioManager {
   }
 
   async stop(): Promise<void> {
+    clearInterval(this.#checkTimer);
     for (const id of [...this.#credentials.keys()]) this.#dropCredential(id);
     await Promise.all([...this.links.values()].map((l) => l.stop()));
     this.links.clear();

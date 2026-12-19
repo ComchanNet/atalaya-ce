@@ -4,7 +4,7 @@ import { configureSimulator } from "@atalaya/driver-meshcore/edge";
 import { encode, PROTOCOL_VERSION, type Message, type ServerToEdgeType } from "@atalaya/protocol";
 import { loadConfig } from "./config";
 import { ServerConnection } from "./connection";
-import { startHealthServer } from "./health";
+import { edgeHealth, startHealthServer } from "./health";
 import { logger } from "./logger";
 import { Outbox } from "./outbox";
 import { RadioManager, type Send } from "./radio/manager";
@@ -138,11 +138,13 @@ async function main() {
   }, INVENTORY_INTERVAL_MS);
   inventory.unref();
 
-  startHealthServer(config.ATALAYA_HEALTH_PORT, () => ({
-    ok: connection.state !== "revoked" && connection.state !== "unsupported",
-    server: connection.state,
-    radios: [...radios.links.values()].map((l) => ({ radioId: l.spec.radioId, state: l.state })),
-  }));
+  startHealthServer(config.ATALAYA_HEALTH_PORT, () =>
+    edgeHealth({
+      server: connection.state,
+      radios: radios.health(),
+      graceMs: config.ATALAYA_HEALTH_RADIO_GRACE * 1000,
+    }),
+  );
 
   // Keep the process alive even when only timers that are unref'd remain (e.g. after revocation).
   const keepAlive = setInterval(() => undefined, 60 * 60_000);

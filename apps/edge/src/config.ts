@@ -18,6 +18,11 @@ const schema = z.object({
     .transform((v) => v === "true"),
   /** Local health endpoint on 127.0.0.1, for the image's HEALTHCHECK. 0 disables it. */
   ATALAYA_HEALTH_PORT: z.coerce.number().int().min(0).max(65535).default(9721),
+  /**
+   * Seconds a radio may stay unable to connect before the health check fails, so Docker (or
+   * Swarm) can restart the edge. 0 keeps radios out of the health check.
+   */
+  ATALAYA_HEALTH_RADIO_GRACE: z.coerce.number().int().min(0).default(600),
   LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).default("info"),
 });
 

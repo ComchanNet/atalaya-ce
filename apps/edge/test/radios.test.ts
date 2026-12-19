@@ -8,16 +8,17 @@ import { describe, expect, it } from "vitest";
 import { Outbox } from "../src/outbox";
 import { RadioManager } from "../src/radio/manager";
 import { RadioQueue } from "../src/radio/queue";
-import { meshcoreFactory, SIM_ADMIN_PASSWORD } from "@atalaya/driver-meshcore/edge";
+import { meshcoreFactory, SIM_ADMIN_PASSWORD, simulateRadio } from "@atalaya/driver-meshcore/edge";
 
 const log = pino({ level: "silent" });
 type Sent = { type: MessageType; payload: unknown; durable?: boolean };
 
-async function manager() {
+async function manager(radioCheck?: ConstructorParameters<typeof RadioManager>[0]["radioCheck"]) {
   const sent: Sent[] = [];
   const mgr = new RadioManager({
     allowedHosts: null,
     logger: log,
+    ...(radioCheck ? { radioCheck } : {}),
     send: (type, payload, opts) => void sent.push({ type, payload, durable: opts?.durable }),
   });
   return { mgr, sent };
@@ -284,4 +285,42 @@ describe("radio manager with a simulated radio", () => {
     expect(r.results[2]!.data).toBe("> Hilltop");
     await mgr.stop();
   }, 60_000);
+});
+
+describe("radio check", () => {
+  it("reconnects a radio that stops answering, and reports it in the health check", async () => {
+    // Checked on demand here; a radio counts as quiet at once.
+    const { mgr, sent } = await manager({ everyMs: 3_600_000, quietMs: 0, answerMs: 300 });
+    const transport = { kind: "simulated" as const, seed: `check-${process.pid}`, repeaters: 1 };
+    const radioId = randomUUID();
+    const test = await mgr.test({ testId: randomUUID(), radioId, technology: "meshcore", transport });
+    const info = (test as Extract<Payload<"radio.test.result">, { ok: true }>).info;
+    await mgr.applySync({
+      version: 1,
+      radios: [{ radioId, technology: "meshcore", transport, publicKey: info.publicKey }],
+    });
+    await waitFor(() => (mgr.links.get(radioId)?.state === "connected" ? true : undefined));
+
+    // A radio that answers stays connected.
+    await mgr.checkRadios();
+    expect(mgr.health()).toEqual([
+      expect.objectContaining({ radioId, state: "connected", lastHeardAt: expect.any(Number) }),
+    ]);
+
+    simulateRadio(transport, { mute: true });
+    await mgr.checkRadios();
+    expect(mgr.health()[0]).toMatchObject({ state: "disconnected", error: "The radio stopped answering." });
+    expect(
+      sent.some(
+        (m) =>
+          m.type === "radio.status" &&
+          (m.payload as Payload<"radio.status">).error === "The radio stopped answering.",
+      ),
+    ).toBe(true);
+
+    // Once it answers again, the edge reconnects it by itself.
+    simulateRadio(transport, { mute: false });
+    await waitFor(() => (mgr.links.get(radioId)?.state === "connected" ? true : undefined), 8000);
+    await mgr.stop();
+  }, 15_000);
 });

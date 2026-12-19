@@ -187,6 +187,8 @@ class MeshcoreRadio implements RadioRuntime {
   #draining: Promise<void> | undefined;
   #drainAgain = false;
   #refreshTimer: NodeJS.Timeout | undefined;
+  /** When the radio last sent any frame. */
+  #heardAt: number | undefined;
 
   constructor(
     private readonly transport: TransportConfig,
@@ -420,15 +422,10 @@ class MeshcoreRadio implements RadioRuntime {
   }
 
   #listen(conn: Connection) {
-    conn.on("disconnected", () => {
-      if (this.#closing) return;
-      this.#conn = undefined;
-      this.#events.emit("disconnected", new Error("The radio link closed"));
-    });
-    conn.on(TRANSPORT_ERROR, (err: Error) => {
-      if (this.#closing) return;
-      this.#events.emit("disconnected", err);
-    });
+    this.#heardAt = Date.now();
+    conn.on("rx", () => (this.#heardAt = Date.now()));
+    conn.on("disconnected", () => this.#dropped(conn, new Error("The radio link closed")));
+    conn.on(TRANSPORT_ERROR, (err: Error) => this.#dropped(conn, err));
     conn.on(Code.PushMsgWaiting, () => void this.#drain());
     // meshcore.js reads the RX log push: SNR already divided by 4.
     conn.on(
@@ -449,6 +446,41 @@ class MeshcoreRadio implements RadioRuntime {
       if (known) this.#events.emit("advert", { ...toNode(known), lastAdvertAt: Date.now() });
       else this.#scheduleRefresh();
     });
+  }
+
+  /** The link is gone: said once, and the connection closed if it is still open. */
+  #dropped(conn: Connection, err: Error) {
+    if (this.#closing || this.#conn !== conn) return;
+    this.#conn = undefined;
+    this.#events.emit("disconnected", err);
+    void Promise.resolve(conn.close()).catch(() => undefined);
+  }
+
+  lastHeardAt(): number | undefined {
+    return this.#heardAt;
+  }
+
+  /**
+   * Asks for the battery, which the radio answers by itself, even while it waits on the air for
+   * a repeater. Only that answer counts: a socket can stay open with no radio serving it (a
+   * companion that took another client, say, without closing this one), and frames sent before
+   * may still arrive.
+   */
+  async ping(signal: AbortSignal): Promise<void> {
+    const conn = this.#link();
+    const reply = nextFrame(
+      conn,
+      (f) => f[0] === Code.BatteryVoltage || f[0] === Code.Err || null,
+      60_000,
+      signal,
+      () => new Error("The radio did not answer."),
+    );
+    try {
+      await conn.sendToRadioFrame(Uint8Array.from([Cmd.GetBatteryVoltage]));
+      await reply.promise;
+    } finally {
+      reply.cancel();
+    }
   }
 
   /** An advert from a node we do not know yet: refresh contacts soon, once. */
@@ -536,8 +568,15 @@ class MeshcoreRadio implements RadioRuntime {
         5000,
         () => new Error("no answer"),
         signal,
-      ).catch(() => {
-        throw new OperationError("unreachable", "The radio could not add this node to its contacts.");
+      ).catch((err: unknown) => {
+        if (signal.aborted) throw err;
+        // meshcore.js rejects with nothing when the radio answers with an error.
+        throw new OperationError(
+          "unreachable",
+          err instanceof Error
+            ? "The radio did not answer when asked to add this node to its contacts."
+            : "The radio refused to add this node to its contacts. Its contact list may be full.",
+        );
       });
       await this.discoverNodes(signal).catch(() => undefined);
     }

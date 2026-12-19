@@ -78,6 +78,10 @@ interface World {
   signing: "ok" | "quiet";
   /** Signing sessions started, for tests. */
   signStarts: number;
+  /** Tests: the radio keeps its links open but answers nothing, as a wedged companion does. */
+  mute: boolean;
+  /** Tests: the radio refuses new contacts, as one with a full contact list does. */
+  contactsFull: boolean;
 }
 
 const worlds = new Map<string, World>();
@@ -155,6 +159,8 @@ function world(t: Sim): World {
     open: new Set(),
     signing: "ok",
     signStarts: 0,
+    mute: false,
+    contactsFull: false,
   };
   worlds.set(id, w);
   return w;
@@ -424,6 +430,7 @@ export class SimulatedCompanion extends Connection {
     this.emit("tx", data);
     const f = Buffer.from(data);
     const w = this.#world;
+    if (w.mute) return;
     switch (f[0]) {
       case Cmd.DeviceQuery:
         return this.#push(
@@ -496,6 +503,7 @@ export class SimulatedCompanion extends Connection {
       }
       case Cmd.AddUpdateContact: {
         const r = this.#repeater(f.subarray(CONTACT.key, CONTACT.key + 32));
+        if (w.contactsFull) return this.#push(new Out().u8(Code.Err).u8(3).done());
         const route = routeOf(f[CONTACT.pathLen] ?? 0xff, f.subarray(CONTACT.path, CONTACT.path + 64));
         if (r && route) w.paths.set(r.key.toString("hex"), route);
         return this.#push(new Out().u8(Code.Ok).done());
@@ -789,6 +797,11 @@ export function simulateSigning(t: Sim, mode?: "ok" | "quiet"): number {
   const w = world(t);
   if (mode) w.signing = mode;
   return w.signStarts;
+}
+
+/** Makes a simulated radio go quiet or refuse new contacts, for tests. */
+export function simulateRadio(t: Sim, state: { mute?: boolean; contactsFull?: boolean }) {
+  Object.assign(world(t), state);
 }
 
 export function simulateAdvert(t: Sim, publicKey: string) {

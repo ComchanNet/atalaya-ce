@@ -75,6 +75,22 @@ commits; its notes start with the section here headed with that version.
 
 ### Edge
 
+- A radio with a large contact list (a few hundred contacts with long names) no longer drops its
+  link right after connecting. The edge sent its contacts to the server in one message, which was
+  over the size limit; it now splits them by size.
+- The edge closes a radio link that failed before opening the next one. It used to leave it open,
+  and a companion that serves one client then dropped the newer link: the edge reconnected about
+  once a second, which can leave a companion answering no one until it is restarted.
+- The delay between reconnects keeps growing while each link drops right after it opens, and
+  starts over only after a link that stayed up for 30 seconds.
+- The edge checks its radios every 30 seconds. A radio that has sent nothing for 30 seconds is
+  asked for its battery; if it does not answer within 10 seconds, the edge drops the link and
+  reconnects, rather than failing every command on a link whose radio no longer listens.
+- The edge's health endpoint shows each radio's state, since when, and when it last sent
+  anything. A radio down for longer than `ATALAYA_HEALTH_RADIO_GRACE` seconds (600 by default; 0
+  turns this off) makes the health check fail, so Docker Swarm restarts the edge.
+- Adding a repeater the radio has not heard says whether the radio refused the contact (its
+  list may be full) or did not answer.
 - The edge no longer keeps its list of radios on disk. The server sends it each time the edge
   connects, so radios connect once the server is reached. A `radios.json` left by an older version
   is deleted.

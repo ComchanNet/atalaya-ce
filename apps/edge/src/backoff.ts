@@ -8,3 +8,30 @@ export function backoffDelay(
   const ceiling = Math.min(capMs, baseMs * 2 ** Math.max(0, attempt));
   return Math.round(ceiling / 2 + random() * (ceiling / 2));
 }
+
+/**
+ * Retry delays for a link that may drop as soon as it opens (a radio that takes another client,
+ * or a step after connecting that fails): the delay grows until a link has stayed up a while.
+ */
+export class LinkBackoff {
+  #attempt = 0;
+  #upSince: number | undefined;
+
+  constructor(
+    private readonly stableMs = 30_000,
+    private readonly now: () => number = Date.now,
+    private readonly random: () => number = Math.random,
+  ) {}
+
+  /** The link is up. */
+  up(): void {
+    this.#upSince = this.now();
+  }
+
+  /** The delay before the next try; starts over only after a link that lasted `stableMs`. */
+  next(): number {
+    if (this.#upSince !== undefined && this.now() - this.#upSince >= this.stableMs) this.#attempt = 0;
+    this.#upSince = undefined;
+    return backoffDelay(this.#attempt++, this.random);
+  }
+}

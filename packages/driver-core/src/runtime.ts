@@ -83,6 +83,10 @@ export interface RadioRuntime {
   setRoute?(target: string, route: Route, signal: AbortSignal): Promise<void>;
   /** Signs `data` with the radio's own identity key, which never leaves the radio. */
   sign?(data: Uint8Array, signal: AbortSignal): Promise<Uint8Array>;
+  /** When the radio last sent anything over the link (ms since the epoch). */
+  lastHeardAt?(): number | undefined;
+  /** Asks the radio something it answers by itself; rejects when no answer comes. */
+  ping?(signal: AbortSignal): Promise<void>;
 }
 
 export interface RuntimeFactory {
