@@ -32,6 +32,7 @@ export function BrokerForm({ broker }: { broker?: BrokerView }) {
   const p = broker ? `b-${broker.id}` : "new-broker";
   return (
     <form
+      method="post"
       ref={form}
       // Submitted by hand: a form action would clear the fields, also when the broker refuses them.
       onSubmit={(e) => {

@@ -34,7 +34,7 @@ export default function ForgotPasswordPage() {
             If an account uses that address, a reset link is on its way. It expires in one hour.
           </Alert>
         ) : (
-          <form onSubmit={onSubmit} className="grid gap-4">
+          <form method="post" onSubmit={onSubmit} className="grid gap-4">
             <Field label="Email" htmlFor="email">
               <Input id="email" name="email" type="email" autoComplete="email" required autoFocus />
             </Field>

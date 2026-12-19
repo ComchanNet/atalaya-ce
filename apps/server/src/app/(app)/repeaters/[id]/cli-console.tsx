@@ -139,6 +139,7 @@ export function CliConsole({
 
       {confirming ? (
         <form
+          method="post"
           onSubmit={(e) => {
             e.preventDefault();
             send(confirming.line, typed);
@@ -177,6 +178,7 @@ export function CliConsole({
       ) : null}
 
       <form
+        method="post"
         onSubmit={(e) => {
           e.preventDefault();
           send(line);

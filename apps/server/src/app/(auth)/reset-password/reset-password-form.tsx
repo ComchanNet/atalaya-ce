@@ -26,7 +26,7 @@ export function ResetPasswordForm({ token }: { token: string }) {
   }
 
   return (
-    <form onSubmit={onSubmit} className="grid gap-4">
+    <form method="post" onSubmit={onSubmit} className="grid gap-4">
       {error ? <Alert variant="destructive">{error}</Alert> : null}
       <Field label="New password" htmlFor="newPassword">
         <Input

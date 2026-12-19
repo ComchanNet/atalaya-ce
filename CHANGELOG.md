@@ -66,6 +66,10 @@ commits; its notes start with the section here headed with that version.
 
 ### Server
 
+- Forms submitted before the page's scripts load (a slow proxy, a failed download) no longer put
+  their fields in the address. Sign-in, password reset, broker passwords and CLI lines could end
+  up in the URL, and so in browser history and proxy logs. Every form now posts, and a test keeps
+  it that way.
 - Each edge's messages are handled in the order the edge sent them. Out of order, a radio could
   be shown as connecting after its edge reconnected, though it was connected.
 

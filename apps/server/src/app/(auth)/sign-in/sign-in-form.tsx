@@ -44,7 +44,7 @@ export function SignInForm({ next, strategies }: { next: string; strategies: Str
   return (
     <div className="grid gap-4">
       {hasPassword ? (
-        <form onSubmit={onSubmit} className="grid gap-4" noValidate>
+        <form method="post" onSubmit={onSubmit} className="grid gap-4" noValidate>
           {error ? <Alert variant="destructive">{error}</Alert> : null}
           <Field label="Username or email" htmlFor="identifier">
             <Input id="identifier" name="identifier" autoComplete="username" required autoFocus />

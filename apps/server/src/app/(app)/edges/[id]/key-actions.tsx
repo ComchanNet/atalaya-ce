@@ -44,6 +44,7 @@ export function KeyActions({
     <div className="grid max-w-3xl gap-3">
       <div className="flex flex-wrap gap-2">
         <form
+          method="post"
           action={rotate}
           onSubmit={(e) => {
             if (!window.confirm(`Create a new key for ${name}? The current key stops working at once.`))

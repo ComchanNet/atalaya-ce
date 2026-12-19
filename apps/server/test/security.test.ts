@@ -42,3 +42,26 @@ describe("client address", () => {
     expect(clientIpOf("203.0.113.9", "10.0.0.2", 3)).toBe("203.0.113.9");
   });
 });
+
+describe("forms", () => {
+  // A form submitted before its scripts load (a slow or failed chunk) falls back to the browser's
+  // default, GET, which puts every field, passwords included, in the URL and in proxy logs.
+  it("never submit their fields in the URL", async () => {
+    const { readdir, readFile } = await import("node:fs/promises");
+    const { join } = await import("node:path");
+    const root = join(import.meta.dirname, "../src");
+    const files = (await readdir(root, { recursive: true })).filter((f) => f.endsWith(".tsx"));
+    const unsafe: string[] = [];
+    for (const f of files) {
+      const src = await readFile(join(root, f), "utf8");
+      for (const m of src.matchAll(/<form\b([^>]|=>)*?>/gs)) {
+        // A server action posts by itself; anything else must choose its method (GET only for
+        // navigation, such as a tab switch).
+        if (!/method="(post|get)"/.test(m[0]) && !/\baction=\{/.test(m[0]))
+          unsafe.push(`${f}: ${m[0].slice(0, 60)}`);
+      }
+    }
+    expect(files.length).toBeGreaterThan(20);
+    expect(unsafe).toEqual([]);
+  });
+});

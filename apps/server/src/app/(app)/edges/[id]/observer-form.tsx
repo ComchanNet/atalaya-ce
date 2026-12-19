@@ -56,6 +56,7 @@ export function ObserverForm({
     );
   return (
     <form
+      method="post"
       // Submitted by hand, so a refused region does not clear the form.
       onSubmit={(e) => {
         e.preventDefault();
