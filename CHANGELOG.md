@@ -91,6 +91,9 @@ commits; its notes start with the section here headed with that version.
   turns this off) makes the health check fail, so Docker Swarm restarts the edge.
 - Adding a repeater the radio has not heard says whether the radio refused the contact (its
   list may be full) or did not answer.
+- A login or CLI command the radio does not confirm sending within 15 seconds is sent once more,
+  if the radio still answers. A companion busy on the air can miss the confirmation; one that has
+  stopped answering still fails at once.
 - The edge no longer keeps its list of radios on disk. The server sends it each time the edge
   connects, so radios connect once the server is reached. A `radios.json` left by an older version
   is deleted.

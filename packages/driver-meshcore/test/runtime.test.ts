@@ -14,7 +14,7 @@ import {
   simulatedSigningKey,
   simulateRadio,
 } from "../src/edge";
-import { encodeRoute, routeOf } from "../src/edge/frames";
+import { Cmd, encodeRoute, routeOf } from "../src/edge/frames";
 
 const factory = createMeshcoreFactory({
   createConnection: (t) => {
@@ -117,7 +117,8 @@ describe("MeshCore runtime", () => {
       return { rt, node: node! };
     };
 
-    const tooShort = await connect(300);
+    // Too short even for the one resend: both waits end long before the radio confirms.
+    const tooShort = await connect(100);
     await expect(run(tooShort.rt, tooShort.node, { kind: "cli", command: "ver" })).rejects.toMatchObject({
       code: "unreachable",
       message: "The radio did not confirm it sent the request.",
@@ -483,4 +484,56 @@ describe("a radio that stops answering", () => {
       message: "The radio refused to add this node to its contacts. Its contact list may be full.",
     });
   });
+});
+
+describe("a send the radio does not confirm", () => {
+  /** A radio that loses the listed confirmations, and the logins sent to it. */
+  function counted(lose: string[]) {
+    const logins: number[] = [];
+    const f = createMeshcoreFactory({
+      createConnection: (t) => {
+        if (t.kind !== "simulated") throw new Error("simulated only");
+        const c = new SimulatedCompanion(t, { lose });
+        c.on("tx", (d: Uint8Array) => d[0] === Cmd.SendLogin && logins.push(Date.now()));
+        return c;
+      },
+      selfInfoTimeoutMs: 1000,
+      minReplyMs: 1500,
+      maxReplyMs: 3000,
+      sendConfirmMs: 500,
+    });
+    const transport = { kind: "simulated" as const, seed: `unconfirmed-${process.pid}-${++n}`, repeaters: 1 };
+    const rt = f.create(transport);
+    open.push(rt);
+    return { rt, logins, transport };
+  }
+
+  it("is sent once more while the radio still answers", async () => {
+    const { rt, logins } = counted(["sent"]);
+    await rt.connect(AbortSignal.timeout(5000));
+    const [node] = await rt.discoverNodes(AbortSignal.timeout(5000));
+    await expect(
+      rt.execute(node!.publicKey, { kind: "enrol" }, AbortSignal.timeout(20_000), {
+        secret: SIM_ADMIN_PASSWORD,
+      }),
+    ).resolves.toMatchObject({ role: "admin" });
+    // The admin login twice (its first send never confirmed), then the check login.
+    expect(logins).toHaveLength(3);
+  }, 25_000);
+
+  it("fails at once, without sending again, when the radio has stopped answering", async () => {
+    const { rt, logins, transport } = counted([]);
+    await rt.connect(AbortSignal.timeout(5000));
+    const [node] = await rt.discoverNodes(AbortSignal.timeout(5000));
+    simulateRadio(transport, { mute: true });
+    await expect(
+      rt.execute(node!.publicKey, { kind: "enrol" }, AbortSignal.timeout(20_000), {
+        secret: SIM_ADMIN_PASSWORD,
+      }),
+    ).rejects.toMatchObject({
+      code: "unreachable",
+      message: "The radio did not confirm it sent the request.",
+    });
+    expect(logins).toHaveLength(1);
+  }, 25_000);
 });

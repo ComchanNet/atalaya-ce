@@ -303,7 +303,8 @@ export class SimulatedCompanion extends Connection {
     /**
      * Tests: how long the radio takes to confirm a send, as a slow real companion does; and replies
      * lost on the air, once each: a CLI command's first word, "admin-login", or "login" (blank password);
-     * and firmware without the auto-add config (legacyContacts).
+     * "sent", a send the radio makes but never confirms; and firmware without the auto-add config
+     * (legacyContacts).
      */
     private readonly timing: { sentDelayMs?: number; lose?: string[]; legacyContacts?: boolean } = {},
   ) {
@@ -377,6 +378,7 @@ export class SimulatedCompanion extends Connection {
   }
 
   #sent(flood = true, estTimeoutMs = 2500) {
+    if (this.#lost("sent")) return;
     this.#push(
       new Out()
         .u8(Code.Sent)

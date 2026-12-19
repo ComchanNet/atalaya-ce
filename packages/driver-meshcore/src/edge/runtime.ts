@@ -638,7 +638,31 @@ class MeshcoreRadio implements RadioRuntime {
 
   // ---- requests --------------------------------------------------------------------------
 
-  /** Waits for RESP_CODE_SENT after a request; returns the radio's estimate for the reply. */
+  /**
+   * Sends a request and waits for the radio to confirm it went out (RESP_CODE_SENT); returns the
+   * radio's estimate for the reply. A companion busy on the air may not confirm in time (one that
+   * also repeats traffic missed 15 s once, then sent the same login at once): when the radio still
+   * answers, the request goes once more. One that does not answer fails at once. Logins and CLI
+   * commands are safe to repeat: a reply lost on the air already sends them again.
+   */
+  async #sendConfirmed(conn: Connection, send: () => Promise<void>, signal: AbortSignal) {
+    for (let attempt = 0; ; attempt++) {
+      const sent = this.#sent(conn, signal);
+      try {
+        await send();
+        return await sent.promise;
+      } catch (err) {
+        if (attempt > 0 || signal.aborted || !(err instanceof Unconfirmed)) throw err;
+        await this.ping(AbortSignal.any([signal, AbortSignal.timeout(10_000)])).catch(() => {
+          throw err;
+        });
+      } finally {
+        sent.cancel();
+      }
+    }
+  }
+
+  /** Waits for RESP_CODE_SENT after a request. */
   #sent(conn: Connection, signal: AbortSignal) {
     return nextFrame(
       conn,
@@ -649,8 +673,8 @@ class MeshcoreRadio implements RadioRuntime {
       },
       this.opts.sendConfirmMs,
       signal,
-      // The radio itself, not the repeater, went quiet: not a reply timeout, so it is not retried.
-      () => new OperationError("unreachable", "The radio did not confirm it sent the request."),
+      // The radio itself, not the repeater, went quiet: not a reply timeout.
+      () => new Unconfirmed(),
     );
   }
 
@@ -664,7 +688,6 @@ class MeshcoreRadio implements RadioRuntime {
   async #login(key: Uint8Array, password: string, signal: AbortSignal): Promise<LoginReply> {
     const conn = this.#link();
     const prefix = hex(key.subarray(0, 6));
-    const sent = this.#sent(conn, signal);
     const reply = nextFrame(
       conn,
       (f) => {
@@ -675,8 +698,7 @@ class MeshcoreRadio implements RadioRuntime {
       signal,
     );
     try {
-      await conn.sendCommandSendLogin(key, password);
-      const s = await sent.promise;
+      const s = await this.#sendConfirmed(conn, () => conn.sendCommandSendLogin(key, password), signal);
       if (s.err) throw new OperationError("unreachable", "The radio refused to send the login.");
       return await within(
         reply.promise,
@@ -685,7 +707,6 @@ class MeshcoreRadio implements RadioRuntime {
         signal,
       );
     } finally {
-      sent.cancel();
       reply.cancel();
     }
   }
@@ -739,10 +760,13 @@ class MeshcoreRadio implements RadioRuntime {
     let resolveReply!: (text: string) => void;
     const replied = new Promise<string>((r) => (resolveReply = r));
     if (awaitReply) this.#replies.set(prefix, resolveReply);
-    const sent = this.#sent(conn, signal);
     try {
-      await conn.sendCommandSendTxtMsg(TXT_CLI, attempt, this.#nextTimestamp(id), key, command);
-      const s = await sent.promise;
+      // A message sent again needs a fresh timestamp, or the repeater drops it as a replay.
+      const s = await this.#sendConfirmed(
+        conn,
+        () => conn.sendCommandSendTxtMsg(TXT_CLI, attempt, this.#nextTimestamp(id), key, command),
+        signal,
+      );
       if (s.err) throw new OperationError("unreachable", "The radio refused to send the command.");
       if (!awaitReply) return "sent";
       return await within(
@@ -752,7 +776,6 @@ class MeshcoreRadio implements RadioRuntime {
         signal,
       );
     } finally {
-      sent.cancel();
       if (this.#replies.get(prefix) === resolveReply) this.#replies.delete(prefix);
     }
   }
@@ -927,6 +950,13 @@ class MeshcoreRadio implements RadioRuntime {
  * at once: a real one took 8 s to confirm a send.
  */
 const ROUTE_READ_MS = 8000;
+
+/** The radio did not confirm it sent a request. */
+class Unconfirmed extends OperationError {
+  constructor() {
+    super("unreachable", "The radio did not confirm it sent the request.");
+  }
+}
 
 /** ERR_CODE_UNSUPPORTED_CMD: the firmware does not know the command. */
 const ERR_UNSUPPORTED = 1;
