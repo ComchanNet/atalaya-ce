@@ -25,7 +25,7 @@ import {
 import { meshcoreFactory } from "@atalaya/driver-meshcore/edge";
 import type { Logger } from "pino";
 import { backoffDelay } from "../backoff";
-import { Observer } from "../observer";
+import { Observer, SigningUnavailable } from "../observer";
 import { checkTransport, sameEndpoint } from "../rules";
 import { RadioQueue } from "./queue";
 
@@ -76,6 +76,8 @@ class RadioLink {
   #attempt = 0;
   #timer: NodeJS.Timeout | undefined;
   #stopped = false;
+  /** Set when the radio, on this firmware, would not sign: it is not asked again. */
+  #cannotSign: { firmware: string | undefined; message: string } | undefined;
 
   constructor(
     public spec: SyncedRadio,
@@ -93,6 +95,8 @@ class RadioLink {
 
   /** Signs with the radio's key as a job of its own, so it never interleaves with a command. */
   #sign(data: Uint8Array): Promise<Uint8Array> {
+    if (this.#cannotSign && this.#cannotSign.firmware === this.info?.firmware)
+      return Promise.reject(new SigningUnavailable(this.#cannotSign.message));
     return new Promise((resolve, reject) => {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), SIGN_TIMEOUT_MS);
@@ -107,6 +111,11 @@ class RadioLink {
             if (!rt.sign) throw new Error("This radio cannot sign auth tokens.");
             resolve(await rt.sign(data, AbortSignal.any([signal, AbortSignal.timeout(15_000)])));
           } catch (err) {
+            if (err instanceof OperationError && err.code === "unsupported") {
+              const message = `${err.message} Token logins need MeshCore companion firmware that signs (CMD_SIGN_*); use a broker with a username and password instead.`;
+              this.#cannotSign = { firmware: this.info?.firmware, message };
+              return reject(new SigningUnavailable(message));
+            }
             reject(err instanceof Error ? err : new Error(String(err)));
           } finally {
             clearTimeout(timer);

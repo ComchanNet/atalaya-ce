@@ -57,6 +57,9 @@ commits; its notes start with the section here headed with that version.
 - Brokers take no login, a username and password, or a MeshCore auth token. A token is signed on
   the radio by its own key for every connection, so nothing is stored. A password is stored
   encrypted, never shown again, and sent only to the edges of radios that use it.
+- A radio whose firmware will not finish signing (some forks answer the first signing command
+  and then stop answering for a while) is asked once; its token brokers then say why, and it is
+  not asked again until its firmware changes.
 - `ATALAYA_ALLOWED_MQTT_HOSTS` limits the brokers an edge may reach.
 - The edge protocol is now version 3. The server still accepts edges of the first release, which
   publish nothing until they are updated; edges older than that are refused.

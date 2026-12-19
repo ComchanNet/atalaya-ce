@@ -294,7 +294,7 @@ class MeshcoreRadio implements RadioRuntime {
    */
   async sign(data: Uint8Array, signal: AbortSignal): Promise<Uint8Array> {
     const conn = this.#link();
-    const failed = (what: string) => new OperationError("error", `The radio could not sign: ${what}.`);
+    const failed = (what: string) => new OperationError("unsupported", `The radio could not sign: ${what}.`);
     const max = await this.#request(
       conn,
       [Cmd.SignStart],
@@ -307,14 +307,21 @@ class MeshcoreRadio implements RadioRuntime {
       signal,
     );
     if (max < 0) throw failed("its firmware has no signing");
-    if (data.length > max) throw failed(`the data is longer than ${max} bytes`);
+    if (data.length > max)
+      throw new OperationError("error", `The radio could not sign: the data is longer than ${max} bytes.`);
+    // It took the session. Firmware that then goes quiet (some forks do, and can stop answering
+    // for a while) will not sign: say so, so the caller does not ask it again.
+    const quiet = (err: unknown) => {
+      if (signal.aborted || err instanceof OperationError) throw err;
+      throw failed("it stopped answering once signing started, so its firmware does not finish signing");
+    };
     for (let i = 0; i < data.length; i += SIGN_CHUNK) {
       const ok = await this.#request(
         conn,
         [Cmd.SignData, ...data.subarray(i, i + SIGN_CHUNK)],
         (f) => (f[0] === Code.Ok ? true : f[0] === Code.Err ? false : null),
         signal,
-      );
+      ).catch(quiet);
       if (!ok) throw failed("it refused the data");
     }
     const sig = await this.#request(
@@ -322,7 +329,7 @@ class MeshcoreRadio implements RadioRuntime {
       [Cmd.SignFinish],
       (f) => (f[0] === Code.Signature ? f.slice(1, 65) : f[0] === Code.Err ? new Uint8Array() : null),
       signal,
-    );
+    ).catch(quiet);
     if (sig.length !== 64) throw failed(sig.length ? "the signature was cut short" : "it refused to finish");
     return sig;
   }

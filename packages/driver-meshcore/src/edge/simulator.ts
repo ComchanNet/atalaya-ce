@@ -74,6 +74,10 @@ interface World {
   paths: Map<string, Route>;
   /** Open connections to this radio, for `simulateAdvert`. */
   open: Set<SimulatedCompanion>;
+  /** "quiet": like some firmware forks, answers SIGN_START and then nothing. */
+  signing: "ok" | "quiet";
+  /** Signing sessions started, for tests. */
+  signStarts: number;
 }
 
 const worlds = new Map<string, World>();
@@ -149,6 +153,8 @@ function world(t: Sim): World {
     prefs: { manualAdd: 0, autoAdd: 0, maxHops: 0, pathHashMode: 0 },
     paths: new Map(),
     open: new Set(),
+    signing: "ok",
+    signStarts: 0,
   };
   worlds.set(id, w);
   return w;
@@ -518,9 +524,11 @@ export class SimulatedCompanion extends Connection {
       case Cmd.SendTelemetryReq:
         return this.#telemetry(f.subarray(4, 36));
       case Cmd.SignStart:
+        w.signStarts++;
         this.#signing = [];
         return this.#push(new Out().u8(Code.SignStart).u8(0).u32(SIGN_MAX).done());
       case Cmd.SignData: {
+        if (w.signing === "quiet") return;
         if (!this.#signing) return this.#push(new Out().u8(Code.Err).u8(4).done());
         const size = this.#signing.reduce((n, b) => n + b.length, 0) + f.length - 1;
         if (size > SIGN_MAX) return this.#push(new Out().u8(Code.Err).u8(3).done());
@@ -528,6 +536,7 @@ export class SimulatedCompanion extends Connection {
         return this.#push(new Out().u8(Code.Ok).done());
       }
       case Cmd.SignFinish: {
+        if (w.signing === "quiet") return;
         if (!this.#signing) return this.#push(new Out().u8(Code.Err).u8(4).done());
         const sig = sign(null, Buffer.concat(this.#signing), signingKey(this.t));
         this.#signing = undefined;
@@ -775,6 +784,13 @@ function advertPacket(key: Buffer, name = "Simulated"): Buffer {
  * An advert reaches a simulated radio from `publicKey` (hex), for tests. A key the radio has no
  * contact for makes the edge read its contacts again.
  */
+/** Makes a simulated radio sign, or go quiet once signing starts; returns sessions started so far. */
+export function simulateSigning(t: Sim, mode?: "ok" | "quiet"): number {
+  const w = world(t);
+  if (mode) w.signing = mode;
+  return w.signStarts;
+}
+
 export function simulateAdvert(t: Sim, publicKey: string) {
   for (const c of world(t).open) c.advertFrom(Buffer.from(publicKey, "hex"));
 }

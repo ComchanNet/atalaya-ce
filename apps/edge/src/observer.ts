@@ -23,12 +23,20 @@ const CONNECT_TIMEOUT_MS = 20_000;
 /** Packets waiting while a broker reconnects; older ones are dropped. */
 const MAX_BACKLOG = 200;
 
+/** The radio cannot sign auth tokens: trying again will not help. */
+export class SigningUnavailable extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SigningUnavailable";
+  }
+}
+
 export interface ObserverDeps {
   radioId: string;
   log: Logger;
   /** Reports the brokers' states to the server. */
   report(brokers: ObserverBrokerStatus[]): void;
-  /** Signs with the radio's identity key, between its other commands. */
+  /** Signs with the radio's identity key, between its other commands. Rejects with `SigningUnavailable` when it cannot. */
   sign(data: Uint8Array): Promise<Uint8Array>;
   agentVersion: string;
   allowedHosts: string[] | null;
@@ -101,6 +109,14 @@ class BrokerLink {
         ...(await this.#credentials()),
       };
     } catch (err) {
+      // A radio that cannot sign never will: say so and stop, until the observer is set up again.
+      if (err instanceof SigningUnavailable) {
+        this.deps.log.warn(
+          { radioId: this.deps.radioId, broker: host(this.config.url), err: err.message },
+          "observer cannot log in",
+        );
+        return this.#set("error", err.message.slice(0, 300));
+      }
       return this.#retry((err as Error).message);
     }
     if (this.#stopped) return;

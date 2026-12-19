@@ -2,7 +2,12 @@ import { randomUUID, verify } from "node:crypto";
 import { createServer, type Server } from "node:net";
 import type { AddressInfo } from "node:net";
 import type { MessageType, ObserverBrokerStatus, Payload, RadioObserver } from "@atalaya/protocol";
-import { simulateAdvert, simulatedRepeaterKeys, simulatedSigningKey } from "@atalaya/driver-meshcore/edge";
+import {
+  simulateAdvert,
+  simulatedRepeaterKeys,
+  simulatedSigningKey,
+  simulateSigning,
+} from "@atalaya/driver-meshcore/edge";
 import { Aedes } from "aedes";
 import pino from "pino";
 import { afterEach, describe, expect, it } from "vitest";
@@ -157,6 +162,29 @@ describe("observer", () => {
     expect(last.find((x) => x.brokerId === badId)?.error).toMatch(/refused the login/);
     expect(good.logins.at(-1)).toMatch(/^v1_[0-9A-F]{64}:true$/);
   });
+
+  it("asks a radio that will not sign only once, and says why it cannot log in", async () => {
+    const b = await broker(() => true);
+    const sim = { kind: "simulated" as const, seed: "obs4", repeaters: 2 };
+    simulateSigning(sim, "quiet");
+    const brokerId = randomUUID();
+    const { statuses } = await observerRadio("obs4", () => ({
+      region: "TEST",
+      brokers: [{ brokerId, url: b.url, auth: { kind: "token" } }],
+    }));
+    const failed = await waitFor(
+      () =>
+        statuses()
+          .at(-1)
+          ?.find((s) => s.state === "error"),
+      30_000,
+    );
+    expect(failed.error).toMatch(/does not finish signing/);
+    // No retries: the radio is not asked to sign again.
+    await new Promise((r) => setTimeout(r, 4000));
+    expect(simulateSigning(sim)).toBe(1);
+    expect(b.logins).toEqual([]);
+  }, 45_000);
 
   it("goes offline when the server turns the observer off", async () => {
     const b = await broker(() => true);
