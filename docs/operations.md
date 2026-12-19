@@ -11,7 +11,7 @@ The [security review](security-review.md) explains the controls this guide relie
 | Server                           | `ghcr.io/comchannet/atalaya-server`                          | No. Any replica can be replaced at any time.                    |
 | PostgreSQL 17 with TimescaleDB 2 | `timescale/timescaledb:latest-pg17`, or a managed equivalent | **Yes.** It is the record of everything, so back it up.         |
 | Redis 7                          | `redis:7-alpine`, or a managed equivalent                    | Working state only, rebuilt after a loss (see [Redis](#redis)). |
-| Edges                            | `ghcr.io/comchannet/atalaya-edge`, next to the radios        | Their outbox and list of confirmed radios.                      |
+| Edges                            | `ghcr.io/comchannet/atalaya-edge`, next to the radios        | No. An optional volume keeps only undelivered results.          |
 
 A server replica has one of three roles, set with `ATALAYA_ROLE`:
 
@@ -152,7 +152,8 @@ settings snapshots, commands, telemetry and the audit log.
   open **Settings → Audit log → Check now**. An intact chain shows the restore is complete and
   untampered.
 - **Keep `BETTER_AUTH_SECRET` with the backup**, but stored separately from it. Without the secret
-  the data restores, but every user must sign in again.
+  the data restores, but every user must sign in again, and MQTT broker passwords must be entered
+  again (they are stored encrypted under a key derived from it).
 
 ### Redis
 
@@ -171,9 +172,12 @@ servers after replacing Redis, so every replica resubscribes.
 
 ### Edges
 
-An edge's `/data` holds its outbox (results not yet delivered) and its list of confirmed radios.
-It holds no passwords. A lost volume means radios show as needing confirmation again; nothing
-else is lost.
+An edge needs no volume. The server sends it the list of radios each time it connects, and keeps
+everything else. A volume at `/data` is optional: it holds only the outbox, the results the edge
+could not deliver while the server was out of reach, so they also survive a restart or upgrade of
+the edge. Without one they wait in memory. Either way it holds no passwords and no radio details.
+Losing it loses only those results; the server sends again any command still within its time
+limit.
 
 ## Upgrades
 

@@ -1,9 +1,14 @@
-/** 2: MeshCore driver (enrol, credential.set, credential.status, optional operations). */
-export const PROTOCOL_VERSION = 2;
+/**
+ * 2: MeshCore driver (enrol, credential.set, credential.status, optional operations).
+ * 3: MQTT observers (`observer` in radio.sync, observer.status).
+ */
+export const PROTOCOL_VERSION = 3;
 /** The server accepts this version and the one before it. */
-export const MIN_PROTOCOL_VERSION = 1;
+export const MIN_PROTOCOL_VERSION = 2;
 /** The first version whose edges can enrol repeaters. */
 export const ENROL_PROTOCOL_VERSION = 2;
+/** The first version whose edges can run MQTT observers. */
+export const OBSERVER_PROTOCOL_VERSION = 3;
 export const EDGE_WS_PATH = "/api/edge/v1/ws";
 export const MAX_FRAME_BYTES = 64 * 1024;
 export const HEARTBEAT_INTERVAL_MS = 25_000;

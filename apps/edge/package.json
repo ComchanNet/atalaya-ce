@@ -21,6 +21,7 @@
     "@atalaya/driver-meshcore": "workspace:*",
     "@atalaya/protocol": "workspace:*",
     "@liamcottle/meshcore.js": "^1.15.1",
+    "mqtt": "^5.18.0",
     "pino": "^10.4.0",
     "serialport": "^13.0.0",
     "ws": "^8.23.3",
@@ -29,6 +30,7 @@
   "devDependencies": {
     "@types/node": "^26.6.12",
     "@types/ws": "^8.18.2",
+    "aedes": "^1.3.0",
     "esbuild": "^0.28.2",
     "tsx": "^4.23.16",
     "vitest": "^5.1.2"

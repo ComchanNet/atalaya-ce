@@ -34,10 +34,21 @@ export const meshcoreFactory: RuntimeFactory = (() => {
 
 export { createMeshcoreFactory, type MeshcoreOptions } from "./runtime";
 export {
+  authToken,
+  observerTopic,
+  packetMessage,
+  parsePacket,
+  rawMessage,
+  statusMessage,
+  type ObserverOrigin,
+} from "../observer";
+export {
   configureSimulator,
   setSimulatedNetwork,
   type SimNetwork,
   SIM_ADMIN_PASSWORD,
   SimulatedCompanion,
+  simulateAdvert,
+  simulatedSigningKey,
   simulatedRepeaterKeys,
 } from "./simulator";

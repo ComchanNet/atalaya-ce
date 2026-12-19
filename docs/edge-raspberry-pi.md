@@ -66,6 +66,8 @@ ATALAYA_API_KEY=atl_edge_…
 ATALAYA_URL=https://atalaya.example.org
 # Optional: the only TCP radios this edge may open (hosts, IPs or IPv4 ranges).
 # ATALAYA_ALLOWED_TCP_HOSTS=192.168.1.0/24
+# Optional: the only MQTT brokers observers on this edge may publish to.
+# ATALAYA_ALLOWED_MQTT_HOSTS=mqtt.example.org
 ```
 
 Keeping the key in a file means you can upgrade the edge later without a new key.
@@ -87,7 +89,7 @@ same across reboots and other USB devices.
 ```bash
 docker run -d --name atalaya-edge --restart unless-stopped \
   -v /dev:/dev --device-cgroup-rule='c 166:* rmw' --device-cgroup-rule='c 188:* rmw' \
-  --group-add dialout -v atalaya-edge:/data \
+  --group-add dialout \
   --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
   --env-file /etc/atalaya/edge.env \
   ghcr.io/comchannet/atalaya-edge:latest
@@ -102,10 +104,13 @@ What the options do:
   devices (`ttyACM*` is 166, `ttyUSB*` is 188) and nothing else, including radios plugged in
   later.
 - `--group-add dialout` gives it permission to use those devices.
-- `atalaya-edge:/data` keeps its outbox and its list of confirmed radios across restarts. It holds
-  no passwords.
 - `--read-only`, `--cap-drop ALL` and `no-new-privileges` keep the container minimal. The edge
-  writes only to `/data` and `/tmp`.
+  writes only to `/tmp`.
+
+The edge needs no volume: each time it connects, the server sends it the radios to use. Results it
+cannot deliver while the server is out of reach wait in memory until it is back. To keep them
+through a restart or upgrade of the edge as well, add `-v atalaya-edge:/data`. The volume then
+holds only those results, never passwords or radio details.
 
 Check it connected:
 

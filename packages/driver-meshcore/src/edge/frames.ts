@@ -24,9 +24,16 @@ export const Code = {
   PushLoginSuccess: 0x85,
   PushLoginFail: 0x86,
   PushStatusResponse: 0x87,
+  /** [0x88, snr×4 int8, rssi int8, raw packet…]: every packet the radio hears. */
+  PushLogRxData: 0x88,
   PushNewAdvert: 0x8a,
   PushTelemetryResponse: 0x8b,
   AutoAddConfig: 25,
+  /** [19, 0, max data length u32 LE]: a signing session is open. */
+  SignStart: 19,
+  /** [20, signature 64]: the identity key's Ed25519 signature of the data sent. */
+  Signature: 20,
+  Disabled: 15,
 } as const;
 
 export const Cmd = {
@@ -57,6 +64,10 @@ export const Cmd = {
    * ERR 6 for a mode it does not know. Read back in DEVICE_INFO.
    */
   SetPathHashMode: 61,
+  /** [33] → SignStart; [34, data…] → OK, as often as needed; [35] → Signature. */
+  SignStart: 33,
+  SignData: 34,
+  SignFinish: 35,
 } as const;
 
 /** The companion's auto-add bits: which node types it adds to its contacts by itself, and when full. */

@@ -91,6 +91,23 @@ The **Activity** tab lists the repeater's audit trail (Editors see their own act
 settings history) with filters and CSV export. Site admins get **Settings → Audit log**, which checks
 the whole hash chain every night and on demand, and lists account events.
 
+### MQTT observers
+
+A companion radio can also be an observer: it publishes every packet it hears to MQTT brokers, in
+the format MeshCore's packet-capture observers use, so services such as
+CoreScope can map the mesh, for example through
+[meshcore-mqtt-broker](https://github.com/Dhovin/meshcore-mqtt-broker). Add brokers once under
+**Settings → MQTT brokers**, then on the edge's page give each radio a region (a three-letter
+airport code, or `TEST`) and tick the brokers it publishes to. The edge publishes to
+`meshcore/<REGION>/<RADIO KEY>/packets`, `…/raw` and a retained `…/status` (online, or offline as the
+last will), and the page shows each broker's state.
+
+A broker takes no login, a username and password, or a MeshCore auth token. A token is signed on the
+radio by its own key (the key never leaves it) and minted afresh for each connection, so nothing is
+stored. A broker password is stored encrypted (AES-256-GCM, keyed from `BETTER_AUTH_SECRET` and
+bound to the broker), never shown again, and sent only to the edges of radios that use it, which hold
+it in memory. Set `ATALAYA_ALLOWED_MQTT_HOSTS` on an edge to limit the brokers it may reach.
+
 ### Properties and sharing
 
 Under **Settings → Properties**, group repeaters into properties (a site, a customer). Share a whole
@@ -118,7 +135,8 @@ The same page sets **Units**: Metric or Imperial. Temperatures are stored in °C
 anyone who picks Imperial, in charts, axes and latest readings alike. Radio and electrical values
 (dBm, dB, volts) are the same in both. New and existing accounts start on Metric.
 
-The edge's `/data` volume holds only its outbox and the list of confirmed radios. Repeater admin
+The edge needs no volume: the server sends it its radios each time it connects. An optional `/data`
+volume holds only the outbox of results not yet delivered. Repeater admin
 passwords are never stored on the edge or the server: the server relays one sealed for its command
 (AES-256-GCM, keyed from `BETTER_AUTH_SECRET`), and the edge keeps it in memory for at most two
 minutes. If the edge is offline, adding fails instead of queueing the password.

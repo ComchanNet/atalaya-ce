@@ -14,12 +14,14 @@ import {
   HEARTBEAT_INTERVAL_MS,
   MAX_FRAME_BYTES,
   MIN_PROTOCOL_VERSION,
+  OBSERVER_PROTOCOL_VERSION,
   PROTOCOL_VERSION,
   type DiscoveredNode,
   type Message,
   type MessageType,
   type Operation,
   type Payload,
+  type RadioObserver,
   type RadioSettings,
   type SyncedRadio,
   type TransportConfig,
@@ -41,6 +43,7 @@ import {
 import { definitions } from "../drivers";
 import { forgetTrace, instruments, observe, traceOf, withSpan } from "../observability";
 import { unseal, type SealKey } from "../secrets";
+import { observersForEdge } from "../services/brokers";
 import type { SealedCommand } from "../services/edges";
 import { onRepeaterCommandFinished, onTrustReport } from "../services/repeaters";
 import { pendingRoute, recordCommandRoute } from "../services/routes";
@@ -316,6 +319,15 @@ export function createGateway(deps: GatewayDeps): Gateway {
         return upsertNodes(c, msg.payload.radioId, [msg.payload.node]);
       case "credential.status":
         return onTrustReport(db, redis, c.edgeId, msg.payload);
+      case "observer.status": {
+        const updated = await db
+          .update(radios)
+          .set({ observerStatus: msg.payload.brokers })
+          .where(and(eq(radios.id, msg.payload.radioId), eq(radios.edgeId, c.edgeId)))
+          .returning({ id: radios.id });
+        if (updated.length) void notify(c, { kind: "radio", id: msg.payload.radioId, edgeId: c.edgeId });
+        return;
+      }
     }
   }
 
@@ -583,12 +595,18 @@ export function createGateway(deps: GatewayDeps): Gateway {
       })
       .from(radios)
       .where(and(eq(radios.edgeId, c.edgeId), eq(radios.status, "active"), isNotNull(radios.selfPublicKey)));
+    // Observers only for edges that know them; an older edge would ignore them anyway.
+    const observers =
+      c.protocolVersion >= OBSERVER_PROTOCOL_VERSION
+        ? await observersForEdge(db, deps.sealKey, c.edgeId)
+        : new Map<string, RadioObserver>();
     const set: SyncedRadio[] = active.map((r) => ({
       radioId: r.id,
       technology: r.technology,
       transport: r.transport as TransportConfig,
       publicKey: r.publicKey!,
       ...(Object.keys(r.settings).length ? { settings: r.settings as RadioSettings } : {}),
+      ...(observers.has(r.id) ? { observer: observers.get(r.id)! } : {}),
     }));
     send(c, "radio.sync", { version: edge?.version ?? 0, radios: set });
   }

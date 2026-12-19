@@ -30,6 +30,7 @@ const createdAt = () => timestamp({ withTimezone: true }).notNull().defaultNow()
 const tstz = () => timestamp({ withTimezone: true });
 
 export const technology = pgEnum("technology", ["meshcore"]);
+export const brokerAuth = pgEnum("broker_auth", ["none", "password", "token"]);
 export const edgeStatus = pgEnum("edge_status", ["never_connected", "online", "offline"]);
 export const radioTransport = pgEnum("radio_transport", ["usb", "tcp", "simulated"]);
 export const radioStatus = pgEnum("radio_status", [
@@ -141,9 +142,54 @@ export const radios = pgTable(
     linkStatus: radioLinkStatus().notNull().default("disconnected"),
     linkError: text(),
     linkChangedAt: tstz(),
+    /** The region (IATA code) this radio reports as an MQTT observer; null: it is no observer. */
+    observerRegion: text(),
+    /** How each of its observer brokers is doing, as the edge last reported. */
+    observerStatus: jsonb()
+      .$type<{ brokerId: string; state: string; error?: string; published?: number }[]>()
+      .notNull()
+      .default([]),
     createdAt: createdAt(),
   },
   (t) => [index().on(t.edgeId), unique().on(t.ownerId, t.technology, t.selfPublicKey)],
+);
+
+/**
+ * MQTT brokers a user's radios can publish to as observers. A password is stored sealed (AES-256-GCM,
+ * keyed from the server's auth secret and bound to the broker's id) and only ever sent to edges.
+ */
+export const mqttBrokers = pgTable(
+  "mqtt_brokers",
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    ownerId: text()
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    name: text().notNull(),
+    url: text().notNull(),
+    auth: brokerAuth().notNull().default("none"),
+    username: text(),
+    passwordSealed: text(),
+    /** The token's `aud` claim, for token auth. */
+    tokenAudience: text(),
+    createdAt: createdAt(),
+    updatedAt: tstz().notNull().defaultNow(),
+  },
+  (t) => [index().on(t.ownerId)],
+);
+
+/** The brokers each observer radio publishes to. */
+export const radioObserverBrokers = pgTable(
+  "radio_observer_brokers",
+  {
+    radioId: uuid()
+      .notNull()
+      .references(() => radios.id, { onDelete: "cascade" }),
+    brokerId: uuid()
+      .notNull()
+      .references(() => mqttBrokers.id, { onDelete: "cascade" }),
+  },
+  (t) => [primaryKey({ columns: [t.radioId, t.brokerId] }), index().on(t.brokerId)],
 );
 
 export const properties = pgTable(

@@ -42,12 +42,25 @@ export interface TrustEvent {
 export interface RuntimeEvents {
   disconnected: (error?: Error) => void;
   advert: (node: DiscoveredNode) => void;
+  /** The radio's contacts read again, all at once: report them in one message, not one each. */
+  nodes: (nodes: DiscoveredNode[]) => void;
+  /** Every packet the radio hears, as its RX log reports it. */
+  heard: (packet: HeardPacket) => void;
   trust: (event: TrustEvent) => void;
 }
 
 export interface ExecuteOptions {
   /** The admin password for an `enrol` operation. Used once; never stored. */
   secret?: string;
+}
+
+/** A packet the radio heard, with its signal: what an observer publishes. */
+export interface HeardPacket {
+  /** When it was heard (ms since the epoch). */
+  at: number;
+  snr: number;
+  rssi: number;
+  raw: Uint8Array;
 }
 
 /** One connected radio. */
@@ -68,6 +81,8 @@ export interface RadioRuntime {
   route?(target: string, signal: AbortSignal): Promise<Route | undefined>;
   /** Sets the radio's route to a node, adding the node to its contacts if need be. */
   setRoute?(target: string, route: Route, signal: AbortSignal): Promise<void>;
+  /** Signs `data` with the radio's own identity key, which never leaves the radio. */
+  sign?(data: Uint8Array, signal: AbortSignal): Promise<Uint8Array>;
 }
 
 export interface RuntimeFactory {

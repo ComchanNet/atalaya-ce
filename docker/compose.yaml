@@ -100,6 +100,7 @@ services:
       ATALAYA_ALLOW_INSECURE: "true"
       ATALAYA_API_KEY: ${ATALAYA_EDGE_KEY:-}
       LOG_LEVEL: ${LOG_LEVEL:-info}
+    # Optional: keeps undelivered results, and simulated repeaters' state, across restarts.
     volumes:
       - edge-data:/data
     # A USB companion radio: pass the device through and give the edge the dialout group.

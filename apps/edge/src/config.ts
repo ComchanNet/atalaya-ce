@@ -9,6 +9,8 @@ const schema = z.object({
     .url()
     .refine((u) => /^(https|wss?|http):/.test(u), "ATALAYA_URL must be an http(s) or ws(s) URL"),
   ATALAYA_ALLOWED_TCP_HOSTS: z.string().optional(),
+  /** Limits which MQTT brokers observers may publish to. Unset allows any. */
+  ATALAYA_ALLOWED_MQTT_HOSTS: z.string().optional(),
   ATALAYA_DATA_DIR: z.string().default("/data"),
   ATALAYA_ALLOW_INSECURE: z
     .enum(["true", "false"])

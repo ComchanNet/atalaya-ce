@@ -94,6 +94,9 @@ function toNode(c: Contact): DiscoveredNode {
 }
 
 /** Rejects with `error()` after `ms`, or when `signal` aborts. Always clears its timer. */
+/** Bytes per CMD_SIGN_DATA frame: well inside a companion frame (172 bytes). */
+const SIGN_CHUNK = 128;
+
 function within<T>(p: Promise<T>, ms: number, error: () => Error, signal?: AbortSignal): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   const guard = new Promise<never>((_, reject) => {
@@ -284,6 +287,46 @@ class MeshcoreRadio implements RadioRuntime {
     }
   }
 
+  /**
+   * Signs `data` with the radio's identity key (CMD_SIGN_START, _DATA in chunks, _FINISH). The key
+   * never leaves the radio. The caller keeps other commands off the radio meanwhile: the data
+   * chunks are answered with a plain OK.
+   */
+  async sign(data: Uint8Array, signal: AbortSignal): Promise<Uint8Array> {
+    const conn = this.#link();
+    const failed = (what: string) => new OperationError("error", `The radio could not sign: ${what}.`);
+    const max = await this.#request(
+      conn,
+      [Cmd.SignStart],
+      (f) =>
+        f[0] === Code.SignStart
+          ? new DataView(f.buffer, f.byteOffset, f.byteLength).getUint32(2, true)
+          : f[0] === Code.Err || f[0] === Code.Disabled
+            ? -1
+            : null,
+      signal,
+    );
+    if (max < 0) throw failed("its firmware has no signing");
+    if (data.length > max) throw failed(`the data is longer than ${max} bytes`);
+    for (let i = 0; i < data.length; i += SIGN_CHUNK) {
+      const ok = await this.#request(
+        conn,
+        [Cmd.SignData, ...data.subarray(i, i + SIGN_CHUNK)],
+        (f) => (f[0] === Code.Ok ? true : f[0] === Code.Err ? false : null),
+        signal,
+      );
+      if (!ok) throw failed("it refused the data");
+    }
+    const sig = await this.#request(
+      conn,
+      [Cmd.SignFinish],
+      (f) => (f[0] === Code.Signature ? f.slice(1, 65) : f[0] === Code.Err ? new Uint8Array() : null),
+      signal,
+    );
+    if (sig.length !== 64) throw failed(sig.length ? "the signature was cut short" : "it refused to finish");
+    return sig;
+  }
+
   /** The radio's auto-add bits, or null when its firmware has no auto-add config. */
   async #autoAddConfig(conn: Connection, signal?: AbortSignal): Promise<number | null> {
     const r = await this.#request(
@@ -380,6 +423,17 @@ class MeshcoreRadio implements RadioRuntime {
       this.#events.emit("disconnected", err);
     });
     conn.on(Code.PushMsgWaiting, () => void this.#drain());
+    // meshcore.js reads the RX log push: SNR already divided by 4.
+    conn.on(
+      Code.PushLogRxData,
+      ({ lastSnr, lastRssi, raw }: { lastSnr: number; lastRssi: number; raw: Uint8Array }) =>
+        this.#events.emit("heard", {
+          at: Date.now(),
+          snr: lastSnr,
+          rssi: lastRssi,
+          raw: Uint8Array.from(raw),
+        }),
+    );
     // Heard but not added to the radio's contacts (its auto-add settings skip the type, or the
     // list is full): report it, but it is no contact. One added by the radio comes as PushAdvert.
     conn.on(Code.PushNewAdvert, (c: Contact) => this.#events.emit("advert", toNode(c)));
@@ -395,9 +449,10 @@ class MeshcoreRadio implements RadioRuntime {
     if (this.#refreshTimer) return;
     this.#refreshTimer = setTimeout(() => {
       this.#refreshTimer = undefined;
+      // One event for the whole list: a full contact list is hundreds of nodes.
       void this.discoverNodes().then(
         (nodes) => {
-          for (const n of nodes) this.#events.emit("advert", n);
+          if (nodes.length) this.#events.emit("nodes", nodes);
         },
         () => undefined,
       );

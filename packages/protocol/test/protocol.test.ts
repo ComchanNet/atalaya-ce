@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
+  brokerUrlError,
   decodeFromEdge,
   decodeFromServer,
   EDGE_KEY_PATTERN,
   encode,
   MAX_FRAME_BYTES,
+  observerRegionSchema,
   ProtocolError,
 } from "../src";
 
@@ -67,5 +69,28 @@ describe("protocol codec", () => {
   it("matches the edge key format", () => {
     expect(EDGE_KEY_PATTERN.test(`atl_edge_0123abcd_${"A".repeat(43)}`)).toBe(true);
     expect(EDGE_KEY_PATTERN.test("atl_edge_short")).toBe(false);
+  });
+});
+
+describe("observers", () => {
+  it("takes broker addresses that MQTT clients can reach, and nothing else", () => {
+    for (const ok of [
+      "wss://mqtt.example.org/mqtt",
+      "ws://10.0.0.5:8883",
+      "mqtts://mqtt.example.org:8883",
+      "mqtt://broker.lan",
+    ])
+      expect(brokerUrlError(ok)).toBeNull();
+    expect(brokerUrlError("https://mqtt.example.org")).toMatch(/must start with/);
+    expect(brokerUrlError("wss://user:pw@mqtt.example.org")).toMatch(/own fields/);
+    expect(brokerUrlError("mqtts://mqtt.example.org/topic")).toMatch(/take a path/);
+    expect(brokerUrlError("mqtt.example.org")).toMatch(/must start with|Enter/);
+  });
+
+  it("takes an airport code or TEST as the region, in capitals", () => {
+    expect(observerRegionSchema.parse(" aus ")).toBe("AUS");
+    expect(observerRegionSchema.parse("test")).toBe("TEST");
+    expect(observerRegionSchema.safeParse("XX").success).toBe(false);
+    expect(observerRegionSchema.safeParse("AUST").success).toBe(false);
   });
 });

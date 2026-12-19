@@ -1,6 +1,9 @@
 // Seals a repeater admin password for its one trip from the web request, through Redis, to the
 // replica that holds the edge's socket. Redis never sees it in the clear, and a sealed password
-// opens only for the command it was sealed for. Nothing here is stored.
+// opens only for the command it was sealed for. Nothing sealed that way is stored.
+//
+// Secrets that must be kept (an MQTT broker's password) are sealed with a second key derived
+// from the first, and bound to the row they belong to.
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
 
 export type SealKey = Buffer & { readonly __sealKey: unique symbol };
@@ -25,4 +28,19 @@ export function unseal(key: SealKey, sealed: string, commandId: string): string 
   decipher.setAAD(Buffer.from(commandId));
   decipher.setAuthTag(raw.subarray(12, 28));
   return Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString("utf8");
+}
+
+/** The key for secrets kept in the database: separate from the relay key, derived from it. */
+function storeKeyOf(key: SealKey): SealKey {
+  return Buffer.from(hkdfSync("sha256", key, "atalaya", "stored-secret/v1", 32)) as SealKey;
+}
+
+/** Seals a secret to keep in the database, bound to `binding` (such as `mqtt-broker:<id>`). */
+export function sealStored(key: SealKey, plaintext: string, binding: string): string {
+  return seal(storeKeyOf(key), plaintext, binding);
+}
+
+/** Opens a kept secret. Throws if it was tampered with, or moved to another row. */
+export function unsealStored(key: SealKey, sealed: string, binding: string): string {
+  return unseal(storeKeyOf(key), sealed, binding);
 }

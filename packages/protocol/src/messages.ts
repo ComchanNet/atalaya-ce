@@ -10,6 +10,7 @@ import {
   technologySchema,
   transportSchema,
 } from "./radio";
+import { observerBrokerStatusSchema, radioObserverSchema } from "./observer";
 
 const uuid = z.uuid();
 const pubKey = z.string().regex(/^[0-9a-f]{64}$/);
@@ -28,6 +29,8 @@ export const syncedRadioSchema = z.object({
   publicKey: pubKey,
   /** Set on the radio whenever the edge connects to it. */
   settings: radioSettingsSchema.optional(),
+  /** Publish what the radio hears to MQTT brokers. Absent: it is no observer. */
+  observer: radioObserverSchema.optional(),
 });
 export type SyncedRadio = z.infer<typeof syncedRadioSchema>;
 
@@ -95,6 +98,8 @@ export const payloads = {
     firmware: z.string().max(64).optional(),
     reason: z.string().max(500).optional(),
   }),
+  /** How a radio's observer brokers are doing; sent when one changes, and only to a server that sent brokers. */
+  "observer.status": z.object({ radioId: uuid, brokers: z.array(observerBrokerStatusSchema).max(8) }),
   // server -> edge
   welcome: z.object({
     edgeId: uuid,
@@ -150,6 +155,7 @@ export const EDGE_TO_SERVER = [
   "node.discovered",
   "node.advert",
   "credential.status",
+  "observer.status",
   "ping",
   "pong",
 ] as const satisfies readonly MessageType[];

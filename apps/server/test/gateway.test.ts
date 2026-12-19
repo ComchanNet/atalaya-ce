@@ -5,11 +5,8 @@
 // and reads the repeater's settings into a snapshot, through the real MeshCore runtime and the
 // simulated companion radio.
 import { randomUUID } from "node:crypto";
-import { mkdtemp } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { createServer as createNetServer, type AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import {
@@ -21,6 +18,8 @@ import {
   grants,
   telemetrySamples,
   discoveredNodes,
+  mqttBrokers,
+  radioObserverBrokers,
   radios,
   repeaters,
   users,
@@ -30,6 +29,7 @@ import {
 import { SIM_ADMIN_PASSWORD, setSimulatedNetwork } from "@atalaya/driver-meshcore/edge";
 import { runMigrations } from "@atalaya/db/migrate";
 import { EDGE_WS_PATH, encode, PROTOCOL_VERSION, type Payload, type RadioInfo } from "@atalaya/protocol";
+import { Aedes } from "aedes";
 import { eq } from "drizzle-orm";
 import { Redis } from "ioredis";
 import pino from "pino";
@@ -42,6 +42,7 @@ import { keys } from "@/server/gateway/bus";
 import { createGateway, MESSAGE_BURST, type Gateway } from "@/server/gateway/gateway";
 import { sealKeyFrom } from "@/server/secrets";
 import * as svc from "@/server/services/edges";
+import * as brokers from "@/server/services/brokers";
 import * as auditSvc from "@/server/services/audit";
 import * as cli from "@/server/services/cli";
 import * as cfg from "@/server/services/config";
@@ -73,11 +74,10 @@ async function startReplica() {
 }
 
 /** The edge agent's wiring from apps/edge/src/main.ts, minus serial ports and the outbox. */
-async function startEdge(url: string, apiKey: string, dataDir?: string) {
-  const dir = dataDir ?? (await mkdtemp(join(tmpdir(), "atalaya-edge-it-")));
+async function startEdge(url: string, apiKey: string) {
   const holder: { conn?: ServerConnection } = {};
   const send: Send = (type, payload) => void holder.conn?.sendFrame(encode(type, payload));
-  const mgr = new RadioManager({ dataDir: dir, allowedHosts: null, logger: log, send });
+  const mgr = new RadioManager({ allowedHosts: null, logger: log, send });
   let chain: Promise<unknown> = Promise.resolve();
   const conn = new ServerConnection({
     url,
@@ -108,7 +108,6 @@ async function startEdge(url: string, apiKey: string, dataDir?: string) {
   const edge = {
     conn,
     mgr,
-    dir,
     async stop() {
       await conn.stop();
       await mgr.stop();
@@ -243,9 +242,9 @@ describe("edge connectivity across replicas", () => {
     expect(delivered).toBe(false);
     expect((await commandRow(command.id)).status).toBe("queued");
 
-    // Reconnect through the other replica, reusing the saved radio set.
+    // Restart and reconnect through the other replica: the server sends the radio set again.
     await first.mgr.stop();
-    await startEdge(replicas[1]!.url, key, first.dir);
+    await startEdge(replicas[1]!.url, key);
     await waitFor(async () => (await commandRow(command.id)).status === "succeeded");
   });
 
@@ -1014,5 +1013,106 @@ describe("routes to a repeater", () => {
     expect(ready.route).toMatchObject({ kind: "direct", hashSize: 2, path: /^[0-9a-f]{4}$/ });
     const { rows } = await routes.routesOf(db, { id: repeater.id, radioId: radio.id });
     expect(rows.map((r) => r.routeKey)).toContain(routes.routeKey(ready.route!));
+  }, 120_000);
+});
+
+describe("MQTT observers", () => {
+  it("publishes through the owner's brokers, keeps passwords sealed and follows broker changes", async () => {
+    // A broker that takes one login and records what observers publish.
+    const aedes = await Aedes.createBroker();
+    aedes.authenticate = (_c, u, p, done) =>
+      u === "observer" && p?.toString() === "broker-pass-1"
+        ? done(null, true)
+        : done(Object.assign(new Error("bad login"), { returnCode: 4 }), false);
+    const published: { topic: string; body: Record<string, unknown> }[] = [];
+    aedes.on("publish", (packet, client) => {
+      if (client) published.push({ topic: packet.topic, body: JSON.parse(packet.payload.toString()) });
+    });
+    const mqttServer = createNetServer(aedes.handle);
+    await new Promise<void>((r) => mqttServer.listen(0, "127.0.0.1", r));
+    const brokerUrl = `mqtt://127.0.0.1:${(mqttServer.address() as AddressInfo).port}`;
+    try {
+      const { edge, key } = await svc.createEdge(ctx, "observer edge");
+      await startEdge(replicas[1]!.url, key);
+      await waitFor(() => owner(edge.id));
+      const { radio } = await addActiveRadio(edge.id, `sim-observer-${process.pid}`, 2);
+      const KEY = (await radioRow(radio.id)).selfPublicKey!.toUpperCase();
+
+      await expect(
+        brokers.createBroker(ctx, { name: "Bad", url: "https://x.example.org", auth: "none" }),
+      ).rejects.toThrow(/must start with/);
+      const broker = await brokers.createBroker(ctx, {
+        name: "Local",
+        url: brokerUrl,
+        auth: "password",
+        username: "observer",
+        password: "broker-pass-1",
+      });
+      // Kept sealed, never in the clear, and the UI sees only that one is set.
+      const [stored] = await db.select().from(mqttBrokers).where(eq(mqttBrokers.id, broker.id));
+      expect(stored!.passwordSealed).toBeTruthy();
+      expect(JSON.stringify(stored)).not.toContain("broker-pass-1");
+      expect((await brokers.listBrokers(ctx))[0]).toMatchObject({ name: "Local", hasPassword: true });
+      expect(JSON.stringify(await brokers.listBrokers(ctx))).not.toContain("broker-pass-1");
+
+      // Another user can neither see the broker nor use it.
+      const otherId = randomUUID();
+      await db
+        .insert(users)
+        .values({ id: otherId, name: "Other", email: "other-mqtt@example.com", username: "othermqtt" });
+      const other = { ...ctx, userId: otherId };
+      expect(await brokers.listBrokers(other)).toEqual([]);
+      await expect(
+        brokers.updateBroker(other, broker.id, { name: "x", url: brokerUrl, auth: "none" }),
+      ).rejects.toThrow(/not found/i);
+      await expect(
+        brokers.setRadioObserver(ctx, radio.id, { region: "AUST", brokerIds: [broker.id] }),
+      ).rejects.toThrow(/airport code/);
+
+      await brokers.setRadioObserver(ctx, radio.id, { region: "test", brokerIds: [broker.id] });
+      const statusTopic = `meshcore/TEST/${KEY}/status`;
+      await waitFor(async () => published.some((p) => p.topic === statusTopic && p.body.status === "online"));
+      await waitFor(async () => (await radioRow(radio.id)).observerStatus[0]?.state === "connected");
+      expect((await radioRow(radio.id)).linkStatus).toBe("connected");
+
+      // A changed password reaches the edge, which reconnects with it; a blank one keeps it.
+      await brokers.updateBroker(ctx, broker.id, {
+        name: "Local",
+        url: brokerUrl,
+        auth: "password",
+        username: "observer",
+        password: "wrong",
+      });
+      await waitFor(async () => (await radioRow(radio.id)).observerStatus[0]?.state === "error", 15_000);
+      expect((await radioRow(radio.id)).observerStatus[0]?.error).toMatch(/refused the login/);
+      await brokers.updateBroker(ctx, broker.id, {
+        name: "Local",
+        url: brokerUrl,
+        auth: "password",
+        username: "observer",
+        password: "broker-pass-1",
+      });
+      await brokers.updateBroker(ctx, broker.id, {
+        name: "Local mesh",
+        url: brokerUrl,
+        auth: "password",
+        username: "observer",
+        password: "",
+      });
+      await waitFor(async () => (await radioRow(radio.id)).observerStatus[0]?.state === "connected", 30_000);
+
+      // Removing the broker turns the observer off: the broker hears it go offline.
+      const before = published.length;
+      await brokers.deleteBroker(ctx, broker.id);
+      await waitFor(async () =>
+        published.slice(before).some((p) => p.topic === statusTopic && p.body.status === "offline"),
+      );
+      expect(
+        await db.select().from(radioObserverBrokers).where(eq(radioObserverBrokers.radioId, radio.id)),
+      ).toEqual([]);
+    } finally {
+      await new Promise<void>((r) => aedes.close(() => r()));
+      await new Promise<void>((r) => mqttServer.close(() => r()));
+    }
   }, 120_000);
 });

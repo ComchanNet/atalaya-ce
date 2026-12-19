@@ -9,6 +9,8 @@ anything accepted is marked **accepted**, with the reason.
 - **Control of repeaters.** Anyone who can issue commands through an edge can reconfigure or
   reboot repeaters on a mesh that other people rely on.
 - **Repeater admin passwords.** They live on the radios. The server and the edge never store them.
+- **MQTT broker passwords.** Stored encrypted, shown to no one, and sent only to the edges that
+  publish to the broker.
 - **Accounts, edge keys and the audit trail.** The audit trail is what an operator relies on to
   find out who changed what.
 
@@ -94,6 +96,16 @@ Edge operators who want a tighter boundary set `ATALAYA_ALLOWED_TCP_HOSTS` (host
 addresses and IPv4 CIDR ranges). The edge then refuses any other host before opening a socket.
 The [Raspberry Pi guide](edge-raspberry-pi.md) recommends it. Unset, any host is allowed, which
 keeps the first setup simple.
+
+### 7a. Observers publish to any broker the owner names (accepted, with a control)
+
+A radio's observer connects from the edge to the brokers its owner chose, and sends there what the
+radio hears on the mesh, which is public on the air. As with TCP radios, only the edge's owner
+chooses, so this gives a user no reach beyond their own network. Broker passwords are sealed in
+the database (AES-256-GCM, a key derived from `BETTER_AUTH_SECRET` apart from the relay key, bound
+to the broker's id), never returned to the browser, left out of audit entries, and redacted in
+edge logs. Token logins store nothing: the radio signs each token with its own key, which never
+leaves it. Operators who want a tighter boundary set `ATALAYA_ALLOWED_MQTT_HOSTS`.
 
 ### 8. esbuild advisory GHSA-67mh-4wv8-2f99 (accepted)
 

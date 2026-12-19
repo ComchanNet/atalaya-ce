@@ -1,4 +1,4 @@
-import { access, constants, mkdir } from "node:fs/promises";
+import { access, constants, mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { configureSimulator } from "@atalaya/driver-meshcore/edge";
 import { encode, PROTOCOL_VERSION, type Message, type ServerToEdgeType } from "@atalaya/protocol";
@@ -21,19 +21,38 @@ async function ports(): Promise<SerialDevice[]> {
   });
 }
 
+/** `dir`, created if need be, when the edge can write to it; otherwise null. */
+async function writableDir(dir: string): Promise<string | null> {
+  try {
+    await mkdir(dir, { recursive: true });
+    await access(dir, constants.W_OK);
+    return dir;
+  } catch {
+    return null;
+  }
+}
+
 async function main() {
   const config = loadConfig();
   logger.level = config.LOG_LEVEL;
   logger.info({ version: AGENT_VERSION, server: config.wsUrl }, "atalaya edge starting");
 
-  // The data dir holds the outbox and the last confirmed radio set. Never repeater passwords.
-  await mkdir(config.ATALAYA_DATA_DIR, { recursive: true });
-  await access(config.ATALAYA_DATA_DIR, constants.W_OK);
-  const outbox = new Outbox(config.ATALAYA_DATA_DIR);
+  // The data directory is optional. It holds only the outbox of results not yet delivered (never
+  // repeater passwords or radios), so they also survive a restart; without it they wait in memory.
+  const dataDir = await writableDir(config.ATALAYA_DATA_DIR);
+  if (dataDir) {
+    // Older versions kept the radio set here. The server sends it on every connect.
+    await rm(join(dataDir, "radios.json"), { force: true }).catch(() => undefined);
+  } else
+    logger.info(
+      { dir: config.ATALAYA_DATA_DIR },
+      "no writable data directory: undelivered results are kept in memory only",
+    );
+  const outbox = new Outbox(dataDir);
   // Simulated repeaters keep their access lists here, as real ones keep them in flash.
-  configureSimulator({ stateDir: join(config.ATALAYA_DATA_DIR, "simulator") });
+  configureSimulator(dataDir ? { stateDir: join(dataDir, "simulator") } : {});
 
-  // Set below; radios may report (from the saved set) before the server link exists.
+  // Set below; radios report only once the server has sent the set.
   const link: { connection?: ServerConnection } = {};
   const send: Send = (type, payload, opts) => {
     const frame = encode(type, payload);
@@ -45,12 +64,12 @@ async function main() {
   };
 
   const radios = new RadioManager({
-    dataDir: config.ATALAYA_DATA_DIR,
     allowedHosts: parseAllowedHosts(config.ATALAYA_ALLOWED_TCP_HOSTS),
+    allowedMqttHosts: parseAllowedHosts(config.ATALAYA_ALLOWED_MQTT_HOSTS),
+    agentVersion: AGENT_VERSION,
     logger,
     send,
   });
-  await radios.loadSaved();
 
   let lastInventory = JSON.stringify(await ports());
 

@@ -50,8 +50,9 @@ RUN apt-get update \
 WORKDIR /app
 COPY --from=build --chown=node:node /out ./
 # Serial devices are usually group dialout; run with --group-add dialout (see docs).
+# /data is optional: mount a volume there to keep undelivered results across restarts and
+# upgrades. Without one they wait in memory (and with --read-only, /data is not writable at all).
 RUN mkdir -p /data && chown node:node /data
-VOLUME ["/data"]
 USER node
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
   CMD ["node", "-e", "fetch('http://127.0.0.1:'+(process.env.ATALAYA_HEALTH_PORT||9721)+'/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]

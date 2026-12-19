@@ -1,5 +1,19 @@
-import { commands, discoveredNodes, edges, radios, repeaters } from "@atalaya/db";
-import type { RadioContacts, RadioInfo, SerialPortInfo, TransportConfig } from "@atalaya/protocol";
+import {
+  commands,
+  discoveredNodes,
+  edges,
+  mqttBrokers,
+  radioObserverBrokers,
+  radios,
+  repeaters,
+} from "@atalaya/db";
+import {
+  OBSERVER_PROTOCOL_VERSION,
+  type RadioContacts,
+  type RadioInfo,
+  type SerialPortInfo,
+  type TransportConfig,
+} from "@atalaya/protocol";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import type { Metadata } from "next";
 import Link from "next/link";
@@ -30,6 +44,7 @@ import {
 } from "../actions";
 import { AddRadioForm } from "./add-radio-form";
 import { KeyActions } from "./key-actions";
+import { ObserverForm } from "./observer-form";
 import { PathHashForm } from "./path-hash-form";
 
 export const metadata: Metadata = { title: "Edge" };
@@ -136,7 +151,7 @@ export default async function EdgePage({ params }: { params: Promise<{ id: strin
     .where(eq(radios.edgeId, edge.id))
     .orderBy(asc(radios.createdAt));
   const radioIds = radioRows.map((r) => r.id);
-  const [nodes, recent, online, managedRows] = await Promise.all([
+  const [nodes, recent, online, managedRows, myBrokers, observerLinks] = await Promise.all([
     radioIds.length
       ? db()
           .select()
@@ -156,6 +171,14 @@ export default async function EdgePage({ params }: { params: Promise<{ id: strin
           .select({ id: repeaters.id, radioId: repeaters.radioId, publicKey: repeaters.publicKey })
           .from(repeaters)
           .where(and(eq(repeaters.ownerId, user.id), inArray(repeaters.radioId, radioIds)))
+      : Promise.resolve([]),
+    db()
+      .select({ id: mqttBrokers.id, name: mqttBrokers.name })
+      .from(mqttBrokers)
+      .where(eq(mqttBrokers.ownerId, user.id))
+      .orderBy(asc(mqttBrokers.name)),
+    radioIds.length
+      ? db().select().from(radioObserverBrokers).where(inArray(radioObserverBrokers.radioId, radioIds))
       : Promise.resolve([]),
   ]);
   const managed = new Map(managedRows.map((m) => [`${m.radioId}:${m.publicKey}`, m.id]));
@@ -319,6 +342,16 @@ export default async function EdgePage({ params }: { params: Promise<{ id: strin
                 {...(info.pathHashSize ? { current: info.pathHashSize } : {})}
                 {...(r.settings.pathHashSize ? { wanted: r.settings.pathHashSize } : {})}
                 {...(info.settingsError ? { error: info.settingsError } : {})}
+              />
+            ) : null}
+            {r.status === "active" ? (
+              <ObserverForm
+                radioId={r.id}
+                region={r.observerRegion}
+                chosen={observerLinks.filter((l) => l.radioId === r.id).map((l) => l.brokerId)}
+                brokers={myBrokers}
+                status={r.observerStatus}
+                edgeTooOld={edge.protocolVersion !== null && edge.protocolVersion < OBSERVER_PROTOCOL_VERSION}
               />
             ) : null}
 

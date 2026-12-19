@@ -146,7 +146,8 @@ export async function testRadio(ctx: Ctx, radioId: string) {
   return { delivered };
 }
 
-async function bumpRadioSet(ctx: Ctx, edgeId: string) {
+/** The edge's radio set changed: it gets the new set now if connected, else when it connects. */
+export async function bumpRadioSet(ctx: Ctx, edgeId: string) {
   await ctx.db
     .update(edges)
     .set({ radioSetVersion: sql`${edges.radioSetVersion} + 1` })

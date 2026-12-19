@@ -47,6 +47,20 @@ commits; its notes start with the section here headed with that version.
 - A region list too long for the repeater's 159-character reply is shown as unreadable, to be
   changed with the CLI.
 
+### MQTT observers
+
+- A companion radio can publish every packet it hears to MQTT brokers, in the format MeshCore
+  observers use, for services such as CoreScope. Brokers are added once under **Settings → MQTT
+  brokers**; on the edge's page each radio gets a region (an airport code, or `TEST`) and the
+  brokers it publishes to, with each broker's state. Packets, raw packets and a retained status
+  (offline as the last will) are published.
+- Brokers take no login, a username and password, or a MeshCore auth token. A token is signed on
+  the radio by its own key for every connection, so nothing is stored. A password is stored
+  encrypted, never shown again, and sent only to the edges of radios that use it.
+- `ATALAYA_ALLOWED_MQTT_HOSTS` limits the brokers an edge may reach.
+- The edge protocol is now version 3. The server still accepts edges of the first release, which
+  publish nothing until they are updated; edges older than that are refused.
+
 ### Server
 
 - Each edge's messages are handled in the order the edge sent them. Out of order, a radio could
@@ -54,6 +68,15 @@ commits; its notes start with the section here headed with that version.
 
 ### Edge
 
+- The edge no longer keeps its list of radios on disk. The server sends it each time the edge
+  connects, so radios connect once the server is reached. A `radios.json` left by an older version
+  is deleted.
+- The `/data` volume is optional, and the image no longer declares one. It holds only results not
+  yet delivered, so they survive a restart; without it they wait in memory. The edge starts with a
+  read-only root filesystem and no volume.
+- When a radio hears a node it has no contact for, its whole contact list is now reported in one
+  message. It was one message per contact, and with a few hundred contacts the server closed the
+  connection for sending too many messages, several times an hour.
 - Each companion radio is set, whenever the edge connects to it, to add only repeaters to its
   contact list and to replace its oldest contact when the list is full. Both settings live on the
   radio. Firmware without per-type auto-add is left as it is, and the edge page says so.

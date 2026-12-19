@@ -1,8 +1,8 @@
 // Holds one link and one queue per confirmed radio, applies radio.sync, runs radio tests and
-// executes commands. Radios work in parallel; each radio runs one command at a time.
+// executes commands. Radios work in parallel; each radio runs one command at a time. A radio set
+// up as an observer also publishes what it hears to MQTT brokers while it is connected.
 // Repeater admin passwords (credential.set) stay in memory for one enrol command and are dropped.
-import { readFile, rename, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { randomUUID } from "node:crypto";
 import {
   RADIO_TEST_TIMEOUT_MS,
   type DiscoveredNode,
@@ -25,6 +25,7 @@ import {
 import { meshcoreFactory } from "@atalaya/driver-meshcore/edge";
 import type { Logger } from "pino";
 import { backoffDelay } from "../backoff";
+import { Observer } from "../observer";
 import { checkTransport, sameEndpoint } from "../rules";
 import { RadioQueue } from "./queue";
 
@@ -54,6 +55,12 @@ const MAX_OPTIONAL_TIMEOUTS = 2;
  */
 const ROUTE_READ_MS = 8000;
 
+/** How long signing an observer's token may wait for the radio, queue included. */
+const SIGN_TIMEOUT_MS = 60_000;
+
+/** A radio's settings without its observer: a change to these reconnects the radio. */
+const linkSpec = ({ observer: _, ...rest }: SyncedRadio) => JSON.stringify(rest);
+
 /** The route a command to a node started on, and why the route the server asked for was not set. */
 type RouteBefore = { used?: Route; error?: string } | undefined;
 
@@ -65,14 +72,55 @@ class RadioLink {
   info: RadioInfo | undefined;
   runtime: RadioRuntime | undefined;
   readonly queue = new RadioQueue();
+  readonly observer: Observer;
   #attempt = 0;
   #timer: NodeJS.Timeout | undefined;
   #stopped = false;
 
   constructor(
-    readonly spec: SyncedRadio,
+    public spec: SyncedRadio,
     private readonly mgr: RadioManager,
-  ) {}
+  ) {
+    this.observer = new Observer({
+      radioId: spec.radioId,
+      log: mgr.log,
+      report: (brokers) => mgr.send("observer.status", { radioId: spec.radioId, brokers }),
+      sign: (data) => this.#sign(data),
+      agentVersion: mgr.agentVersion,
+      allowedHosts: mgr.allowedMqttHosts,
+    });
+  }
+
+  /** Signs with the radio's key as a job of its own, so it never interleaves with a command. */
+  #sign(data: Uint8Array): Promise<Uint8Array> {
+    return new Promise((resolve, reject) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), SIGN_TIMEOUT_MS);
+      this.queue.push({
+        id: `sign-${randomUUID()}`,
+        priority: "interactive",
+        controller,
+        run: async (signal) => {
+          try {
+            const rt = this.runtime;
+            if (signal.aborted || !rt) throw new Error("The radio was not free to sign an auth token.");
+            if (!rt.sign) throw new Error("This radio cannot sign auth tokens.");
+            resolve(await rt.sign(data, AbortSignal.any([signal, AbortSignal.timeout(15_000)])));
+          } catch (err) {
+            reject(err instanceof Error ? err : new Error(String(err)));
+          } finally {
+            clearTimeout(timer);
+          }
+        },
+      });
+    });
+  }
+
+  /** The server changed only the observer: no need to reconnect the radio. */
+  setObserver(spec: SyncedRadio) {
+    this.spec = spec;
+    if (this.state === "connected") void this.observer.update(spec.observer, this.info);
+  }
 
   start(): void {
     void this.#connect();
@@ -96,6 +144,8 @@ class RadioLink {
       if (this.#stopped) return void (await runtime.disconnect());
       runtime.on("disconnected", (err) => this.#lost(err));
       runtime.on("advert", (node) => this.mgr.send("node.advert", { radioId: this.spec.radioId, node }));
+      runtime.on("nodes", (nodes) => this.#reportNodes(nodes));
+      runtime.on("heard", (packet) => this.observer.heard(packet));
       runtime.on("trust", (t) =>
         this.mgr.send(
           "credential.status",
@@ -125,10 +175,11 @@ class RadioLink {
       this.#attempt = 0;
       this.#setState("connected");
       this.queue.resume();
+      void this.observer.update(this.spec.observer, info);
       const nodes = await runtime
         .discoverNodes(AbortSignal.timeout(30_000))
         .catch(() => [] as DiscoveredNode[]);
-      if (nodes.length) this.mgr.send("node.discovered", { radioId: this.spec.radioId, nodes });
+      this.#reportNodes(nodes);
     } catch (err) {
       this.#retry(err as Error);
     }
@@ -138,7 +189,15 @@ class RadioLink {
     if (this.#stopped) return;
     this.runtime = undefined;
     this.queue.pause();
+    // Nothing to publish without the radio: the brokers hear it go offline.
+    void this.observer.update(undefined, undefined);
     this.#retry(err ?? new Error("radio disconnected"), "disconnected");
+  }
+
+  /** Nodes in messages of at most 500 (the protocol's limit), not one message each. */
+  #reportNodes(nodes: DiscoveredNode[]) {
+    for (let i = 0; i < nodes.length; i += 500)
+      this.mgr.send("node.discovered", { radioId: this.spec.radioId, nodes: nodes.slice(i, i + 500) });
   }
 
   #retry(err: Error, state: RadioLinkState = "error") {
@@ -165,14 +224,18 @@ class RadioLink {
     this.#stopped = true;
     clearTimeout(this.#timer);
     this.queue.clear({ type: "removed" } satisfies AbortReason);
+    await this.observer.stop();
     await this.runtime?.disconnect().catch(() => undefined);
     this.runtime = undefined;
   }
 }
 
 export interface RadioManagerOptions {
-  dataDir: string;
   allowedHosts: string[] | null;
+  /** Brokers observers may publish to; null allows any. */
+  allowedMqttHosts?: string[] | null;
+  /** Reported to brokers in observer status messages. */
+  agentVersion?: string;
   logger: Logger;
   send: Send;
 }
@@ -180,10 +243,11 @@ export interface RadioManagerOptions {
 export class RadioManager {
   readonly links = new Map<string, RadioLink>();
   readonly allowedHosts: string[] | null;
+  readonly allowedMqttHosts: string[] | null;
+  readonly agentVersion: string;
   readonly log: Logger;
   readonly send: Send;
   version = 0;
-  readonly #file: string;
   readonly #completed = new Map<string, Payload<"cmd.result">>();
   readonly #testing = new Set<string>();
   /** commandId → admin password, for enrol commands only. Memory only; dropped after use. */
@@ -191,30 +255,15 @@ export class RadioManager {
 
   constructor(opts: RadioManagerOptions) {
     this.allowedHosts = opts.allowedHosts;
+    this.allowedMqttHosts = opts.allowedMqttHosts ?? null;
+    this.agentVersion = opts.agentVersion ?? "0.0.0-dev";
     this.log = opts.logger.child({ component: "radios" });
     this.send = opts.send;
-    this.#file = join(opts.dataDir, "radios.json");
-  }
-
-  /** Reconnects the last confirmed set before the server answers. */
-  async loadSaved(): Promise<void> {
-    try {
-      const saved = JSON.parse(await readFile(this.#file, "utf8")) as {
-        version: number;
-        radios: SyncedRadio[];
-      };
-      await this.#apply(saved.version, saved.radios);
-      this.log.info({ version: saved.version, radios: saved.radios.length }, "restored saved radio set");
-    } catch {
-      // first start, or an unreadable file: wait for the server's set
-    }
   }
 
   async applySync(sync: Payload<"radio.sync">): Promise<Payload<"radio.sync.ack">> {
+    // The server sends the whole set each time the edge connects: nothing about radios is kept on disk.
     await this.#apply(sync.version, sync.radios);
-    const tmp = `${this.#file}.tmp`;
-    await writeFile(tmp, JSON.stringify({ version: sync.version, radios: sync.radios }));
-    await rename(tmp, this.#file);
     return {
       version: this.version,
       radios: [...this.links.values()].map((l) => ({
@@ -229,11 +278,13 @@ export class RadioManager {
     const wanted = new Map(radios.map((r) => [r.radioId, r]));
     for (const [id, link] of this.links) {
       const next = wanted.get(id);
-      if (!next || JSON.stringify(next) !== JSON.stringify(link.spec)) {
-        this.links.delete(id);
-        await link.stop();
-        this.log.info({ radioId: id }, next ? "radio changed; reconnecting" : "radio removed");
+      if (next && linkSpec(next) === linkSpec(link.spec)) {
+        if (JSON.stringify(next.observer) !== JSON.stringify(link.spec.observer)) link.setObserver(next);
+        continue;
       }
+      this.links.delete(id);
+      await link.stop();
+      this.log.info({ radioId: id }, next ? "radio changed; reconnecting" : "radio removed");
     }
     for (const spec of radios) {
       if (this.links.has(spec.radioId)) continue;
@@ -253,6 +304,8 @@ export class RadioManager {
         ...(l.error ? { error: l.error.slice(0, 500) } : {}),
         ...(l.state === "connected" && l.info ? { info: l.info } : {}),
       });
+      if (l.spec.observer)
+        this.send("observer.status", { radioId: l.spec.radioId, brokers: l.observer.status() });
     }
   }
 

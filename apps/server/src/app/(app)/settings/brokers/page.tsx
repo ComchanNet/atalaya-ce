@@ -1,0 +1,105 @@
+import type { Metadata } from "next";
+import Link from "next/link";
+import { PageHeader } from "@/components/page-header";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { requireUser } from "@/server/auth/session";
+import { db } from "@/server/db";
+import { redis } from "@/server/redis";
+import { listBrokers } from "@/server/services/brokers";
+import { deleteBrokerAction } from "./actions";
+import { BrokerForm } from "./broker-form";
+
+export const metadata: Metadata = { title: "MQTT brokers" };
+
+const AUTH_LABEL = {
+  none: "No login",
+  password: "Username and password",
+  token: "MeshCore auth token",
+} as const;
+
+export default async function BrokersPage() {
+  const user = await requireUser();
+  const list = await listBrokers({ db: db(), redis: redis(), userId: user.id });
+
+  return (
+    <div className="grid max-w-3xl grid-cols-[minmax(0,1fr)] gap-5">
+      <PageHeader
+        crumb={
+          <Link href="/settings" className="hover:text-foreground">
+            Settings
+          </Link>
+        }
+        title="MQTT brokers"
+      />
+      <p className="text-sm text-muted-foreground">
+        A radio set up as an observer publishes every packet it hears to these brokers, in the format MeshCore
+        observers use, for services such as CoreScope to map the mesh. Choose the brokers for each radio on
+        its edge&apos;s page.
+      </p>
+
+      {list.map((b) => (
+        <Card key={b.id}>
+          <CardHeader>
+            <div className="flex flex-wrap items-center gap-2">
+              <CardTitle>{b.name}</CardTitle>
+              <Badge>{AUTH_LABEL[b.auth]}</Badge>
+            </div>
+            <CardDescription className="break-all font-mono text-xs">{b.url}</CardDescription>
+          </CardHeader>
+          <CardContent className="grid gap-4">
+            <p className="text-[13px] text-muted-foreground">
+              {b.radios.length ? (
+                <>
+                  Used by{" "}
+                  {b.radios.map((r, i) => (
+                    <span key={r.id}>
+                      {i ? ", " : ""}
+                      <Link
+                        href={`/edges/${r.edgeId}`}
+                        className="text-foreground underline-offset-2 hover:underline"
+                      >
+                        {r.name}
+                      </Link>
+                    </span>
+                  ))}
+                  .
+                </>
+              ) : (
+                "No radio publishes to it yet."
+              )}
+            </p>
+            <details className="group rounded-[12px] border border-border-soft px-4 py-3">
+              <summary className="cursor-pointer text-[13px] font-medium">Change</summary>
+              <div className="pt-4">
+                <BrokerForm broker={b} />
+              </div>
+            </details>
+            <form action={deleteBrokerAction}>
+              <input type="hidden" name="brokerId" value={b.id} />
+              <Button type="submit" size="sm" variant="outline">
+                Remove
+              </Button>
+              {b.radios.length ? (
+                <span className="ml-3 text-xs text-muted-foreground">Its radios stop publishing to it.</span>
+              ) : null}
+            </form>
+          </CardContent>
+        </Card>
+      ))}
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Add a broker</CardTitle>
+          <CardDescription>
+            Only you see your brokers and choose which of your radios use them.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <BrokerForm />
+        </CardContent>
+      </Card>
+    </div>
+  );
+}

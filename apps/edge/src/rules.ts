@@ -44,8 +44,7 @@ export function addressAllowed(address: string, allowed: string[]): boolean {
 export async function checkTransport(
   transport: TransportConfig,
   allowedHosts: string[] | null,
-  resolve: (host: string) => Promise<string[]> = async (h) =>
-    (await lookup(h, { all: true })).map((a) => a.address),
+  resolve: (host: string) => Promise<string[]> = resolveAll,
 ): Promise<void> {
   if (transport.kind === "simulated") return;
   if (transport.kind === "usb") {
@@ -64,13 +63,35 @@ export async function checkTransport(
     return;
   }
   if (!allowedHosts) return;
-  const host = transport.host.toLowerCase();
-  if (addressAllowed(host, allowedHosts)) return;
-  if (!isIP(host)) {
-    const addresses = await resolve(host).catch(() => []);
-    if (addresses.length && addresses.every((a) => addressAllowed(a, allowedHosts))) return;
-  }
+  if (await hostAllowed(transport.host, allowedHosts, resolve)) return;
   throw new RuleViolation(`${transport.host} is not in this edge's ATALAYA_ALLOWED_TCP_HOSTS.`);
+}
+
+const resolveAll = async (h: string) => (await lookup(h, { all: true })).map((a) => a.address);
+
+/** A host is allowed when it is listed, or every address it resolves to is. */
+async function hostAllowed(
+  host: string,
+  allowed: string[],
+  resolve: (host: string) => Promise<string[]>,
+): Promise<boolean> {
+  const h = host.toLowerCase().replace(/^\[|\]$/g, "");
+  if (addressAllowed(h, allowed)) return true;
+  if (isIP(h)) return false;
+  const addresses = await resolve(h).catch(() => []);
+  return addresses.length > 0 && addresses.every((a) => addressAllowed(a, allowed));
+}
+
+/** An MQTT broker's address, checked against ATALAYA_ALLOWED_MQTT_HOSTS (unset allows any). */
+export async function checkBroker(
+  url: string,
+  allowedHosts: string[] | null,
+  resolve: (host: string) => Promise<string[]> = resolveAll,
+): Promise<void> {
+  if (!allowedHosts) return;
+  const host = new URL(url).hostname;
+  if (await hostAllowed(host, allowedHosts, resolve)) return;
+  throw new RuleViolation(`${host} is not in this edge's ATALAYA_ALLOWED_MQTT_HOSTS.`);
 }
 
 /** Two transports that would open the same device or socket. */

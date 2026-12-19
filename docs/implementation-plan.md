@@ -187,7 +187,7 @@ Transport: `wss://<host>/api/edge/v1/ws`. The edge sends `Authorization: Bearer 
 | edge → server | `edge.inventory` | serial ports currently visible (path, by-id name, USB vendor/product), sent on connect and on change |
 | server → edge | `radio.test` | `{testId, technology, transport}`; the edge opens a temporary link and does not keep it |
 | edge → server | `radio.test.result` | success with radio self-info (public key, name, firmware, radio params, battery), or the error and the step that failed |
-| server → edge | `radio.sync` | full set of confirmed radios + version, each with the settings to set on it (path hash size); the edge connects new, reconnects changed, closes removed |
+| server → edge | `radio.sync` | full set of confirmed radios + version, each with the settings to set on it (path hash size) and, for an observer, its region and brokers (§9.7); the edge connects new, reconnects changed, closes removed |
 | edge → server | `radio.sync.ack` | version applied + the state of each radio |
 | edge → server | `radio.status` | one radio connected / disconnected / error, with `radioId` |
 | server → edge | `credential.set` | `{publicKey, password}` for a one-time enrolment; held in memory only by the server, discarded by the edge after use |
@@ -198,6 +198,7 @@ Transport: `wss://<host>/api/edge/v1/ws`. The edge sends `Authorization: Bearer 
 | edge → server | `cmd.result` | final status `succeeded / failed / timeout / cancelled` + results; for a command to a node, the route the radio held before and after it |
 | server → edge | `cmd.cancel` | cancel a queued command |
 | edge → server | `node.discovered`, `node.advert` | contacts and adverts seen by a radio, with `radioId` |
+| edge → server | `observer.status` | per observer broker of a radio: connecting, connected (with packets sent) or error; never a password |
 | server → edge | `edge.revoke` | key revoked; edge disconnects and stops retrying |
 
 Rules:
@@ -205,7 +206,7 @@ Rules:
 - **Idempotency:** `commandId` is the idempotency key. The edge remembers recently completed ids and returns the cached result if a command is resent.
 - **Delivery:** commands are persisted in Postgres *before* dispatch. On (re)connect the server replays `queued` and `sent` commands that haven't timed out. The edge persists unsent results to a small outbox file on a volume and flushes it on reconnect.
 - **Back-pressure:** the server caps in-flight commands per radio. The edge runs one serial queue per radio, so radios work in parallel, each with priorities: interactive CLI > config apply > config read > telemetry.
-- **Versioning:** `hello` advertises the protocol version. The server supports N and N-1 and rejects older versions with a clear upgrade message shown in the UI.
+- **Versioning:** `hello` advertises the protocol version. The server supports N and N-1 and rejects older versions with a clear upgrade message shown in the UI. Version 3 added observers; the server sends observer settings only to edges on 3 or later.
 - **Limits:** maximum frame size of 64 KiB, per-key connection limit (one active socket per key, where a newer connection replaces an older one), and rate limiting on handshake failures.
 
 ---
@@ -237,6 +238,7 @@ radios(id, edge_id → edges, owner_id → users, name, technology,
        status ('draft'|'testing'|'test_failed'|'tested'|'active'|'error'|'disabled'),
        self_public_key NULL, self_info jsonb /* name, firmware, radio params, path hash size */,
        settings jsonb /* set on the radio at each connect: { pathHashSize? } */,
+       observer_region NULL /* IATA code; null: no observer */, observer_status jsonb /* per broker, as the edge reports */,
        last_test_id NULL, last_tested_at, last_test_error,
        confirmed_by → users NULL, confirmed_at, last_connected_at, created_at,
        UNIQUE(owner_id, technology, self_public_key))
@@ -292,6 +294,7 @@ Notes:
 - **Users:** accounts are created only by site admins. `role` separates site admins (who manage accounts) from everyone else, and is unrelated to the per-resource Admin/Editor/Viewer roles. Each sign-in strategy a user has is a row in Better Auth's `accounts` table, so strategies can be added later without changing `users`.
 - **Repeaters stay on their radio:** `radio_id` is set when a repeater is added and never changes, because the repeater's trust is tied to that radio's identity. To reach it through another radio, remove it and add it again.
 - **Repeater passwords:** the admin password is stored by neither the server nor the edge. It is used once to enrol the radio with the repeater (§9.2a); from then on the repeater's access list holds the trust. The guest password is an ordinary config setting, hidden from Viewers with the rest of the config and redacted in logs and audit entries. The server keeps only `trust_status`, as the edge reports it.
+- **MQTT brokers:** `mqtt_brokers(id, owner_id → users, name, url, auth ('none'|'password'|'token'), username, password_sealed, token_audience)` and `radio_observer_brokers(radio_id, broker_id)`. A broker belongs to one user. Its password is sealed with AES-256-GCM under a key derived (HKDF) from `BETTER_AUTH_SECRET`, separate from the relay key, and bound to the broker's id; the UI only learns that one is set. Changing `BETTER_AUTH_SECRET` means entering broker passwords again.
 - **Edge API keys:** formatted as `atl_edge_<prefix>_<secret>` with 256 bits of entropy. Only a SHA-256 hash and the display prefix are stored. A key is shown once at creation, and users can rotate or revoke it.
 - **Audit immutability:** the app's DB role gets `INSERT, SELECT` only on `audit_events`. A trigger rejects `UPDATE` and `DELETE`. Each row hashes `prev_hash || canonical(row)`, so tampering is detectable. A verification job checks the chain nightly. Implementation notes (milestone 6): every field is hashed, `null` when absent, with details normalized through JSON and the address as Postgres prints it, so a row verifies from its stored form; rows written before that left absent fields out, and the verifier accepts those forms too. The nightly job (BullMQ scheduler at 03:17 UTC, one run at a time across replicas) walks the whole chain, since a run that resumed from the last good row would miss an older row changed since. The result is kept in Redis and shown to site admins.
 - **Telemetry (TimescaleDB):** `telemetry_samples` is a hypertable on `collected_at` with 30-day chunks. The continuous aggregate `telemetry_daily` holds min, max and average per metric per repeater per day and serves charts longer than 30 days. Chunks older than 30 days are compressed (segmented by `repeater_id`). A retention policy drops raw rows after 13 months; the daily aggregate is kept. Drizzle migrations set these up in raw SQL (`create_hypertable`, `add_continuous_aggregate_policy`, `add_compression_policy`, `add_retention_policy`).
@@ -349,7 +352,7 @@ Rules:
 3. The edge checks the settings against its local rules, opens a temporary link with `probe()`, reads the radio's self-info (for MeshCore `getSelfInfo`, `deviceQuery` and battery), then closes the link. It refuses a port that another active radio is using.
 4. The UI shows the result live: public key, name, firmware, frequency and radio parameters, and battery. On failure it shows the step that failed, such as port not found, permission denied, no response or unsupported firmware. A public key already registered to another radio is flagged.
 5. The owner **confirms**. The radio becomes `active`, `radio_set_version` goes up, and the server sends `radio.sync`. The edge connects the radio for good, starts its queue, reports `radio.status`, and acknowledges the version.
-6. The edge saves the last confirmed set to `/data/radios.json`, so after a restart it reconnects its radios before the server answers. On every sync the server's set wins.
+6. The edge keeps the set in memory only. The server sends the whole set right after every welcome, so after a restart the edge connects its radios once it reaches the server; it stores nothing about them.
 7. Changing a radio's transport goes through the same test and confirm steps, and the running link stays up until the new settings are confirmed. The test must report the same radio public key, because the radio's repeaters trust that identity. A disabled or removed radio drops out of the next `radio.sync`. Its repeaters show as unreachable until it is enabled again; a radio can be removed only after its repeaters are removed, because repeaters cannot move to another radio.
 
 ### 9.2 Adding a repeater (initial config read)
@@ -398,6 +401,13 @@ Rules:
 - The repeater page's Paths tab shows the radio's current path (hops by hash, named when exactly one known node fits), a waiting switch and why, the run of failures, and every known path with its record. Editors can test now (a status check), flood next time, use a path for the next command, keep the current one, add a path by hand, and forget a path. Each is audited.
 - **Hash sizes.** Each hop of a path is a relay's hash of 1, 2 or 3 bytes. A radio's path hash size sets the size in floods it starts, so the size of the paths it learns from their replies; repeaters forward every size, and firmware v1.13 and older drops 2- and 3-byte packets. The owner chooses it on the edge page, and the server keeps it on the radio row; changing it bumps the radio set, so the edge reconnects and sets it. A repeater's own size (`path.hash.mode`, v1.14 on) is one of its Device Settings. Paths of different sizes through the same relays are different routes, each with its own record; the Paths tab shows each path's size.
 
+### 9.7 MQTT observers
+- A radio can publish everything it hears to MQTT brokers, for services such as CoreScope that map the mesh. The format is MeshCore's packet-capture observer format, as `meshcore-mqtt-broker` expects it: topics `meshcore/{IATA}/{PUBLIC KEY}/packets`, `/raw` and `/status`; packet messages carry every value as a string (route `F`/`D`/`T`, packet type, SNR, RSSI, raw hex, the packet hash as 16 hex digits of SHA-256 over the payload type and payload); status is retained, `online` on connect and `offline` as the last will and on stop.
+- Brokers are a shared list per user (**Settings → MQTT brokers**); each radio opts in on its edge page with a region (three-letter IATA code or `TEST`) and up to 8 brokers. Changing a radio's observer bumps the radio set without reconnecting the radio; changing or removing a broker bumps the set of every edge whose radios use it.
+- Logins: none, username and password, or a MeshCore auth token (`v1_{PUBLIC KEY}` as username; an Ed25519 JWT signed on the radio with `CMD_SIGN_START/DATA/FINISH`, valid for an hour, with the broker's `aud` when set). The edge mints a token for every connection, as a job in the radio's queue so it never interleaves with a command; the private key never leaves the radio.
+- The radio pushes every packet it hears (`PUSH_LOG_RX_DATA`, 0x88, with SNR and RSSI). The edge keeps one MQTT client per broker with its own backoff (2 s doubling to 5 min), queues up to 200 messages while one is down, and reports each broker's state in `observer.status`. While the radio is disconnected its observer is stopped, so brokers see it offline.
+- The gateway unseals broker passwords only when it builds `radio.sync`; a password it cannot open (another secret) leaves that broker out. Creating, changing and removing brokers and changing a radio's observer are audited; the audit never holds a password.
+
 ---
 
 ## 10. UI (Next.js App Router)
@@ -417,8 +427,9 @@ Routes (`app/`):
 (app)/repeaters/[id]/history   command and audit log, filterable, CSV export
 (app)/repeaters/[id]/sharing   grants and invitations
 (app)/edges                    edges, status, API key create/rotate/revoke, deploy snippet
-(app)/edges/[id]               radios on the edge: add, test, confirm, disable, path hash size, sync state; serial port inventory
+(app)/edges/[id]               radios on the edge: add, test, confirm, disable, path hash size, observer (region, brokers, state), sync state; serial port inventory
 (app)/settings                 profile, password, sessions
+(app)/settings/brokers         MQTT brokers for observers: add, change (password write-only), remove
 (app)/admin/users              site admin user manager: create, disable, delete, reset password, grant site admin
 api/edge/v1/ws                 (custom server upgrade, not a route handler)
 api/events                     SSE stream (per-user subscriptions)
@@ -458,14 +469,15 @@ Load balancer requirements: WebSocket upgrade support and an idle timeout of at 
 ## 12. Edge client and image (`atalaya/edge`)
 
 Behavior:
-- Validate env, open the WSS connection, then connect each radio in the last confirmed set. The server link and every radio link reconnect independently with exponential backoff plus jitter (max 60 s). A lost radio is reported as `radio.status` for that radio only; the others keep working.
-- **Radio manager:** applies `radio.sync` by comparing it with the running set. It connects new radios, reconnects changed ones, closes removed ones, then acknowledges the version. The last confirmed set is saved to `/data/radios.json` so radios reconnect after a restart before the server answers.
+- Validate env, open the WSS connection, then connect each radio in the set the server sends. The server link and every radio link reconnect independently with exponential backoff plus jitter (max 60 s). A lost radio is reported as `radio.status` for that radio only; the others keep working.
+- **Radio manager:** applies `radio.sync` by comparing it with the running set. It connects new radios, reconnects changed ones, closes removed ones, then acknowledges the version. The set is not saved: the server sends it on every connect.
 - **Radio tests:** `radio.test` runs `probe()` on a temporary link with a 20 s limit, and never touches a port that a running radio uses.
 - **Radio queues:** one serial priority queue per radio, with per-operation timeouts and `AbortSignal` cancellation. Radios run in parallel.
-- **Local rules:** the edge opens only character devices under `/dev`, and, if `ATALAYA_ALLOWED_TCP_HOSTS` is set, only those TCP hosts or ranges. This keeps a compromised account from using the edge to probe the operator's network.
-- Outbox: results that can't be delivered are appended to `/data/outbox.jsonl` (volume, size-capped) and flushed on reconnect.
+- **Local rules:** the edge opens only character devices under `/dev`, and, if `ATALAYA_ALLOWED_TCP_HOSTS` is set, only those TCP hosts or ranges. If `ATALAYA_ALLOWED_MQTT_HOSTS` is set, observers connect only to those brokers. This keeps a compromised account from using the edge to probe the operator's network.
+- **Observers:** a radio with an observer in its set publishes what it hears to its brokers while it is connected (§9.7). Broker passwords arrive in `radio.sync` and are held in memory only; logs redact them.
+- Outbox: results that can't be delivered wait in the outbox (size-capped at 1 MB, the oldest half dropped when full) and are flushed on reconnect. With a writable data directory it is `/data/outbox.jsonl`, which also survives a restart; without one it is in memory. A refreshed contact list is reported as one `node.discovered`, never one message per contact: a full list is hundreds of nodes, past the gateway's burst limit.
 - No inbound ports. Structured JSON logs. A local `/healthz` on `127.0.0.1` for Docker `HEALTHCHECK`.
-- **No stored passwords:** a password from `credential.set` is used for one enrolment and then dropped from memory. The edge's volume holds only the outbox and the last confirmed radio set.
+- **No stored passwords:** a password from `credential.set` is used for one enrolment and then dropped from memory. The edge stores nothing but its optional outbox.
 
 Env:
 
@@ -474,30 +486,30 @@ Env:
 | `ATALAYA_API_KEY` | `atl_edge_…` | required; associates the edge with the user's account |
 | `ATALAYA_URL` | `wss://atalaya.example.com` | required |
 | `ATALAYA_ALLOWED_TCP_HOSTS` | `10.0.0.0/24,radio.lan` | optional; limits which TCP radios the UI can add |
-| `ATALAYA_DATA_DIR` | `/data` | default `/data`; holds the outbox and the last confirmed radio set |
+| `ATALAYA_ALLOWED_MQTT_HOSTS` | `mqtt.example.org,10.0.0.0/24` | optional; limits which brokers observers may publish to |
+| `ATALAYA_DATA_DIR` | `/data` | default `/data`; optional. Holds only the outbox. When it is not writable (no volume under `--read-only`) the outbox is kept in memory |
 | `LOG_LEVEL` | `info` | |
 
 Radios are not set in the environment. They are added, tested and confirmed in the UI (§9.1a) and pushed to the edge.
 
-Image: `node:24-bookworm-slim` (glibc for `serialport` prebuilds), multi-arch `linux/amd64` and `linux/arm64` (plus `arm/v7` if Pi 3 support is wanted), non-root user in the `dialout` group, volume `/data`.
+Image: `node:24-bookworm-slim` (glibc for `serialport` prebuilds), multi-arch `linux/amd64` and `linux/arm64` (plus `arm/v7` if Pi 3 support is wanted), non-root user in the `dialout` group. No declared volume: mounting one at `/data` is optional.
 
 ```bash
 # Fixed radios: pass each serial device
 docker run -d --name atalaya-edge --restart unless-stopped \
   --device /dev/ttyACM0 --device /dev/ttyUSB0 --group-add dialout \
-  -v atalaya-edge:/data \
   -e ATALAYA_API_KEY=atl_edge_xxx -e ATALAYA_URL=wss://atalaya.example.com \
   ghcr.io/comchannet/atalaya-edge:latest
 
 # Radios plugged in later: expose /dev and allow USB serial device classes
 docker run -d --name atalaya-edge --restart unless-stopped \
   -v /dev:/dev --device-cgroup-rule='c 166:* rmw' --device-cgroup-rule='c 188:* rmw' \
-  --group-add dialout -v atalaya-edge:/data \
+  --group-add dialout \
   -e ATALAYA_API_KEY=atl_edge_xxx -e ATALAYA_URL=wss://atalaya.example.com \
   ghcr.io/comchannet/atalaya-edge:latest
 ```
 
-A container sees only the devices passed when it starts. The second form lets the UI add USB radios plugged in later without restarting the container. Device majors 166 (`ttyACM`) and 188 (`ttyUSB`) cover common USB serial radios. TCP radios need neither form.
+Add `-v atalaya-edge:/data` to keep undelivered results through a restart of the edge. A container sees only the devices passed when it starts. The second form lets the UI add USB radios plugged in later without restarting the container. Device majors 166 (`ttyACM`) and 188 (`ttyUSB`) cover common USB serial radios. TCP radios need neither form.
 
 When the server runs with `ATALAYA_DEV_RADIOS=true`, the Add radio form also offers a `simulated` transport: a fake MeshCore radio with scripted repeaters, used for local development, CI and end-to-end tests.
 

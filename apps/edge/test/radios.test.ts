@@ -1,4 +1,4 @@
-import { mkdtemp, readFile } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -15,14 +15,12 @@ type Sent = { type: MessageType; payload: unknown; durable?: boolean };
 
 async function manager() {
   const sent: Sent[] = [];
-  const dir = await mkdtemp(join(tmpdir(), "atalaya-edge-"));
   const mgr = new RadioManager({
-    dataDir: dir,
     allowedHosts: null,
     logger: log,
     send: (type, payload, opts) => void sent.push({ type, payload, durable: opts?.durable }),
   });
-  return { mgr, sent, dir };
+  return { mgr, sent };
 }
 
 const waitFor = async <T>(fn: () => T | undefined, ms = 5000): Promise<T> => {
@@ -71,12 +69,27 @@ describe("outbox", () => {
     expect(await box.flush((f) => (sent.push(f), true))).toBe(1);
     expect(sent).toEqual(["two"]);
     expect(await box.flush(() => true)).toBe(0);
+    expect(box.persistent).toBe(true);
+  });
+
+  it("keeps frames in memory without a data directory, dropping the oldest half when full", async () => {
+    const box = new Outbox(null);
+    expect(box.persistent).toBe(false);
+    await box.append("one");
+    await box.append("two");
+    expect(await box.flush((f) => f === "one")).toBe(1);
+    expect(await box.flush(() => true)).toBe(1);
+    const big = "x".repeat(300_000);
+    for (const c of "abcd") await box.append(`${c}${big}`);
+    const left: string[] = [];
+    await box.flush((f) => (left.push(f[0]!), true));
+    expect(left).toEqual(["b", "c", "d"]);
   });
 });
 
 describe("radio manager with a simulated radio", () => {
   it("tests, syncs, discovers and runs a command; resent commands come from the cache", async () => {
-    const { mgr, sent, dir } = await manager();
+    const { mgr, sent } = await manager();
     const radioId = randomUUID();
     const test = await mgr.test({ testId: randomUUID(), radioId, technology: "meshcore", transport: sim });
     expect(test.ok).toBe(true);
@@ -87,7 +100,6 @@ describe("radio manager with a simulated radio", () => {
       radios: [{ radioId, technology: "meshcore", transport: sim, publicKey: info.publicKey }],
     });
     expect(ack.version).toBe(3);
-    expect(JSON.parse(await readFile(join(dir, "radios.json"), "utf8")).version).toBe(3);
 
     const nodes = await waitFor(
       () => sent.find((m) => m.type === "node.discovered")?.payload as Payload<"node.discovered"> | undefined,

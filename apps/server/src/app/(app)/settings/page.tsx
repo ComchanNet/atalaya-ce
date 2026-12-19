@@ -1,4 +1,4 @@
-import { edges, properties, radios } from "@atalaya/db";
+import { edges, mqttBrokers, properties, radios } from "@atalaya/db";
 import { and, count, eq, isNull } from "drizzle-orm";
 import { ChevronRight } from "lucide-react";
 import type { Metadata } from "next";
@@ -18,7 +18,8 @@ function Row({
   body,
   meta,
 }: {
-  href: "/edges" | "/properties" | "/settings/account" | "/admin/users" | "/admin/audit";
+  href:
+    "/edges" | "/properties" | "/settings/brokers" | "/settings/account" | "/admin/users" | "/admin/audit";
   title: string;
   body: string;
   meta?: React.ReactNode;
@@ -40,7 +41,7 @@ function Row({
 
 export default async function SettingsPage() {
   const user = await requireUser();
-  const [[e], [r], [p]] = await Promise.all([
+  const [[e], [r], [p], [b]] = await Promise.all([
     db()
       .select({ n: count() })
       .from(edges)
@@ -50,6 +51,7 @@ export default async function SettingsPage() {
       .from(radios)
       .where(and(eq(radios.ownerId, user.id), eq(radios.status, "active"))),
     db().select({ n: count() }).from(properties).where(eq(properties.ownerId, user.id)),
+    db().select({ n: count() }).from(mqttBrokers).where(eq(mqttBrokers.ownerId, user.id)),
   ]);
 
   return (
@@ -73,6 +75,16 @@ export default async function SettingsPage() {
           meta={
             <Badge variant={p?.n ? "primary" : "default"}>
               {p?.n ?? 0} {p?.n === 1 ? "property" : "properties"}
+            </Badge>
+          }
+        />
+        <Row
+          href="/settings/brokers"
+          title="MQTT brokers"
+          body="Where observer radios publish the packets they hear, for services such as CoreScope."
+          meta={
+            <Badge variant={b?.n ? "primary" : "default"}>
+              {b?.n ?? 0} {b?.n === 1 ? "broker" : "brokers"}
             </Badge>
           }
         />

@@ -1,20 +1,38 @@
-// Results that could not be delivered are appended here and sent after the next welcome.
+// Results that could not be delivered wait here and are sent after the next welcome. With a
+// writable data directory they are kept in a file, so they also survive a restart of the edge;
+// without one they are kept in memory.
 import { appendFile, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 const MAX_BYTES = 1024 * 1024;
 
+/** Keeps the newest half of `lines`: what is left when the outbox is full. */
+const newerHalf = (lines: string[]) => lines.slice(Math.floor(lines.length / 2));
+
 export class Outbox {
-  readonly #file: string;
+  /** Null: memory only. */
+  readonly #file: string | null;
+  #memory: string[] = [];
   #chain: Promise<unknown> = Promise.resolve();
 
-  constructor(dataDir: string) {
-    this.#file = join(dataDir, "outbox.jsonl");
+  /** `dataDir` null keeps the outbox in memory. */
+  constructor(dataDir: string | null) {
+    this.#file = dataDir === null ? null : join(dataDir, "outbox.jsonl");
   }
 
-  /** Appends one encoded frame. When the file is full the oldest half is dropped. */
+  get persistent(): boolean {
+    return this.#file !== null;
+  }
+
+  /** Appends one encoded frame. When the outbox is full the oldest half is dropped. */
   append(frame: string): Promise<void> {
-    const run = this.#chain.then(async () => {
+    return this.#run(async () => {
+      if (this.#file === null) {
+        const size = this.#memory.reduce((n, l) => n + l.length + 1, 0);
+        if (size + frame.length > MAX_BYTES) this.#memory = newerHalf(this.#memory);
+        this.#memory.push(frame);
+        return;
+      }
       const size = await stat(this.#file)
         .then((s) => s.size)
         .catch(() => 0);
@@ -22,21 +40,23 @@ export class Outbox {
         const lines = (await readFile(this.#file, "utf8")).split("\n").filter(Boolean);
         await writeFile(
           this.#file,
-          lines
-            .slice(Math.floor(lines.length / 2))
+          newerHalf(lines)
             .map((l) => `${l}\n`)
             .join(""),
         );
       }
       await appendFile(this.#file, `${frame}\n`);
     });
-    this.#chain = run.catch(() => undefined);
-    return run;
   }
 
   /** Sends every stored frame with `send`; frames that fail to send stay in the outbox. */
   flush(send: (frame: string) => boolean): Promise<number> {
-    const run = this.#chain.then(async () => {
+    return this.#run(async () => {
+      if (this.#file === null) {
+        const lines = this.#memory;
+        this.#memory = lines.filter((line) => !send(line));
+        return lines.length - this.#memory.length;
+      }
       const text = await readFile(this.#file, "utf8").catch(() => "");
       const lines = text.split("\n").filter(Boolean);
       if (lines.length === 0) return 0;
@@ -46,6 +66,10 @@ export class Outbox {
       await rename(tmp, this.#file);
       return lines.length - failed.length;
     });
+  }
+
+  #run<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.#chain.then(work);
     this.#chain = run.catch(() => undefined);
     return run;
   }

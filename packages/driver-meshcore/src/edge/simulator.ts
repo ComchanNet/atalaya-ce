@@ -5,7 +5,7 @@
 // Simulated repeaters accept the admin password "password" (the MeshCore default), keep an access
 // list, allow read-only logins, and answer the CLI in MeshCore's style. The last of three or more
 // runs firmware v1.8.2, which Atalaya refuses, to show the upgrade path.
-import { createHash } from "node:crypto";
+import { createHash, createPrivateKey, createPublicKey, sign, type KeyObject } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Connection } from "@liamcottle/meshcore.js";
@@ -72,6 +72,8 @@ interface World {
   prefs: { manualAdd: number; autoAdd: number; maxHops: number; pathHashMode: number };
   /** The companion's stored path to each repeater (hex key); none means flood. */
   paths: Map<string, Route>;
+  /** Open connections to this radio, for `simulateAdvert`. */
+  open: Set<SimulatedCompanion>;
 }
 
 const worlds = new Map<string, World>();
@@ -146,6 +148,7 @@ function world(t: Sim): World {
     repeaters,
     prefs: { manualAdd: 0, autoAdd: 0, maxHops: 0, pathHashMode: 0 },
     paths: new Map(),
+    open: new Set(),
   };
   worlds.set(id, w);
   return w;
@@ -280,6 +283,8 @@ export class SimulatedCompanion extends Connection {
   readonly #timers = new Set<NodeJS.Timeout>();
   #open = false;
   #advertTimer: NodeJS.Timeout | undefined;
+  /** The data of an open signing session. */
+  #signing: Buffer[] | undefined;
 
   constructor(
     private readonly t: Sim,
@@ -299,13 +304,14 @@ export class SimulatedCompanion extends Connection {
       if (this.t.failAt === "open")
         return this.emit(TRANSPORT_ERROR, new Error("Simulated radio refused to open"));
       this.#open = true;
+      this.#world.open.add(this);
       this.emit(TRANSPORT_OPEN);
       void this.onConnected();
       // A repeater adverts now and then.
       this.#advertTimer = setInterval(() => {
         const r = this.#world.repeaters[Math.floor(Math.random() * this.#world.repeaters.length)];
         // Already a contact: the radio pushes only its key (PushNewAdvert is for one not added).
-        if (r) this.#push(new Out().u8(Code.PushAdvert).bytes(r.key).done());
+        if (r) this.advertFrom(r.key);
       }, 45_000);
       this.#advertTimer.unref();
     });
@@ -314,6 +320,7 @@ export class SimulatedCompanion extends Connection {
   override async close(): Promise<void> {
     if (!this.#open) return;
     this.#open = false;
+    this.#world.open.delete(this);
     clearInterval(this.#advertTimer);
     for (const t of this.#timers) clearTimeout(t);
     this.#timers.clear();
@@ -327,6 +334,24 @@ export class SimulatedCompanion extends Connection {
     }, ms);
     t.unref();
     this.#timers.add(t);
+  }
+
+  /** An advert heard from `key`, pushed as the radio does for a contact (its key only). */
+  advertFrom(key: Buffer) {
+    this.#heard(advertPacket(key, this.#world.repeaters.find((r) => r.key.equals(key))?.config.name));
+    this.#push(new Out().u8(Code.PushAdvert).bytes(key).done());
+  }
+
+  /** The RX log line the radio pushes for every packet it hears. */
+  #heard(raw: Buffer) {
+    this.#push(
+      new Out()
+        .u8(Code.PushLogRxData)
+        .i8(Math.round(6.5 * 4))
+        .i8(-92)
+        .bytes(raw)
+        .done(),
+    );
   }
 
   #push(frame: Uint8Array, ms = 5) {
@@ -492,6 +517,22 @@ export class SimulatedCompanion extends Connection {
         return this.#status(f.subarray(1, 33));
       case Cmd.SendTelemetryReq:
         return this.#telemetry(f.subarray(4, 36));
+      case Cmd.SignStart:
+        this.#signing = [];
+        return this.#push(new Out().u8(Code.SignStart).u8(0).u32(SIGN_MAX).done());
+      case Cmd.SignData: {
+        if (!this.#signing) return this.#push(new Out().u8(Code.Err).u8(4).done());
+        const size = this.#signing.reduce((n, b) => n + b.length, 0) + f.length - 1;
+        if (size > SIGN_MAX) return this.#push(new Out().u8(Code.Err).u8(3).done());
+        this.#signing.push(Buffer.from(f.subarray(1)));
+        return this.#push(new Out().u8(Code.Ok).done());
+      }
+      case Cmd.SignFinish: {
+        if (!this.#signing) return this.#push(new Out().u8(Code.Err).u8(4).done());
+        const sig = sign(null, Buffer.concat(this.#signing), signingKey(this.t));
+        this.#signing = undefined;
+        return this.#push(new Out().u8(Code.Signature).bytes(sig).done());
+      }
       default:
         return this.#push(new Out().u8(Code.Err).u8(1).done());
     }
@@ -692,6 +733,50 @@ export function setSimulatedNetwork(t: Sim, publicKey: string, net: Partial<SimN
   const r = world(t).repeaters.find((x) => x.key.toString("hex") === publicKey);
   if (!r) throw new Error(`no simulated repeater ${publicKey}`);
   r.net = { ...r.net, ...net };
+}
+
+const SIGN_MAX = 8 * 1024;
+
+/**
+ * The key a simulated radio signs with. Not the radio's public key (that is a plain hash), so
+ * brokers that check the signature refuse it; `simulatedSigningKey` gives tests its public half.
+ */
+function signingKey(t: Sim): KeyObject {
+  const seed = createHash("sha256").update(`signing:${t.seed}`).digest();
+  // PKCS#8 for an Ed25519 seed: a fixed 16-byte prefix, then the 32-byte seed.
+  return createPrivateKey({
+    key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), seed]),
+    format: "der",
+    type: "pkcs8",
+  });
+}
+
+/** The public key a simulated radio's signatures verify with, for tests. */
+export function simulatedSigningKey(t: Sim): KeyObject {
+  return createPublicKey(signingKey(t));
+}
+
+/** A flood advert from `key`, as heard with no hops: header, path length 0, key, time, name. */
+function advertPacket(key: Buffer, name = "Simulated"): Buffer {
+  const ts = Buffer.alloc(4);
+  ts.writeUInt32LE(Math.floor(Date.now() / 1000));
+  // Header: flood (1), payload type advert (4). App data: flags (repeater, named), then the name.
+  return Buffer.concat([
+    Buffer.from([0x11, 0]),
+    key,
+    ts,
+    Buffer.alloc(64),
+    Buffer.from([0x82]),
+    Buffer.from(name),
+  ]);
+}
+
+/**
+ * An advert reaches a simulated radio from `publicKey` (hex), for tests. A key the radio has no
+ * contact for makes the edge read its contacts again.
+ */
+export function simulateAdvert(t: Sim, publicKey: string) {
+  for (const c of world(t).open) c.advertFrom(Buffer.from(publicKey, "hex"));
 }
 
 /** The repeaters a simulated radio hears, for tests. */

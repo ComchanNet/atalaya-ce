@@ -64,6 +64,13 @@
       "when": 1797609030202,
       "tag": "0008_radio_settings",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797691658127,
+      "tag": "0009_mqtt_observers",
+      "breakpoints": true
     }
   ]
 }

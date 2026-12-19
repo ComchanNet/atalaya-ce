@@ -39,7 +39,7 @@ export function KeyReveal({
   const snippet = [
     "docker run -d --name atalaya-edge --restart unless-stopped \\",
     "  -v /dev:/dev --device-cgroup-rule='c 166:* rmw' --device-cgroup-rule='c 188:* rmw' \\",
-    "  --group-add dialout -v atalaya-edge:/data \\",
+    "  --group-add dialout \\",
     "  --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \\",
     `  -e ATALAYA_API_KEY=${apiKey} \\`,
     `  -e ATALAYA_URL=${publicUrl} \\`,

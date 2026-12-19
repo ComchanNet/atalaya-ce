@@ -1,4 +1,5 @@
 // The real MeshCore edge runtime against the simulated companion radio, frame by frame.
+import { verify } from "node:crypto";
 import type { OperationError, RadioRuntime, TrustEvent } from "@atalaya/driver-core";
 import type { DiscoveredNode, Operation, OperationResult } from "@atalaya/protocol";
 import { afterEach, describe, expect, it } from "vitest";
@@ -8,7 +9,9 @@ import {
   setSimulatedNetwork,
   SIM_ADMIN_PASSWORD,
   SimulatedCompanion,
+  simulateAdvert,
   simulatedRepeaterKeys,
+  simulatedSigningKey,
 } from "../src/edge";
 import { encodeRoute, routeOf } from "../src/edge/frames";
 
@@ -247,6 +250,40 @@ describe("MeshCore runtime", () => {
       regions: "* F\n east F\n  harbour^\n west F",
       "region.default": "east",
     });
+  });
+
+  it("reports its contacts in one event when an advert comes from a node it does not know", async () => {
+    const { rt, transport } = await radio(4);
+    const single: DiscoveredNode[] = [];
+    const batches: DiscoveredNode[][] = [];
+    rt.on("advert", (node) => single.push(node));
+    rt.on("nodes", (nodes) => batches.push(nodes));
+    simulateAdvert(transport, simulatedRepeaterKeys(transport)[0]!);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(single).toHaveLength(1); // a contact: just that node
+    simulateAdvert(transport, "ab".repeat(32));
+    await new Promise((r) => setTimeout(r, 3000)); // the edge waits 2 s, then reads them once
+    expect(batches).toHaveLength(1);
+    expect(batches[0]).toHaveLength(4);
+    expect(single).toHaveLength(1);
+  });
+
+  it("signs with the radio's key and reports the packets it hears", async () => {
+    const { rt, transport } = await radio(2);
+    const heard: { snr: number; rssi: number; raw: Uint8Array }[] = [];
+    rt.on("heard", (p) => heard.push(p));
+    // Longer than one CMD_SIGN_DATA chunk, so it goes in several.
+    const data = new TextEncoder().encode("x".repeat(300));
+    const sig = await rt.sign!(data, AbortSignal.timeout(5000));
+    expect(verify(null, data, simulatedSigningKey(transport), sig)).toBe(true);
+
+    simulateAdvert(transport, simulatedRepeaterKeys(transport)[1]!);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(heard).toHaveLength(1);
+    expect(heard[0]).toMatchObject({ snr: 6.5, rssi: -92 });
+    expect(Buffer.from(heard[0]!.raw.subarray(2, 34)).toString("hex")).toBe(
+      simulatedRepeaterKeys(transport)[1],
+    );
   });
 
   it("refuses a wrong password and firmware older than v1.9.1", async () => {

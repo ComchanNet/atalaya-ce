@@ -18,7 +18,6 @@ harden=(--read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges
 
 cleanup() {
   docker rm -f "$run-app" "$run-pg" "$run-redis" >/dev/null 2>&1 || true
-  docker volume rm -f "$run-data" >/dev/null 2>&1 || true
   docker network rm "$run" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -38,17 +37,20 @@ if [[ "$kind" == "edge" ]]; then
       process.exit(1);
     });'
   # A well-formed but unknown key, and a server that is not there: the edge must keep retrying.
+  # No volume and a read-only root: the edge runs without a data directory.
   docker run -d --name "$run-app" "${harden[@]}" \
     -e ATALAYA_URL=http://127.0.0.1:9 -e ATALAYA_ALLOW_INSECURE=true \
     -e ATALAYA_API_KEY=atl_edge_00000000_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA \
-    -v "$run-data:/data" "$image" >/dev/null
+    "$image" >/dev/null
   sleep 8
   if [[ "$(docker inspect -f '{{.State.Running}}' "$run-app")" != "true" ]]; then
     docker logs "$run-app"
     echo "edge exited" >&2
     exit 1
   fi
-  grep -q '"connection' <<<"$(docker logs "$run-app" 2>&1)" || { docker logs "$run-app"; echo "no connection attempt logged" >&2; exit 1; }
+  logs="$(docker logs "$run-app" 2>&1)"
+  grep -q '"connection' <<<"$logs" || { echo "$logs"; echo "no connection attempt logged" >&2; exit 1; }
+  grep -q 'kept in memory only' <<<"$logs" || { echo "$logs"; echo "no note of the in-memory outbox" >&2; exit 1; }
   echo "edge ok"
   exit 0
 fi
