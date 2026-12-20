@@ -6,8 +6,10 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { requireUser } from "@/server/auth/session";
 import { db } from "@/server/db";
 import { themeOf } from "@/server/theme";
+import { timeZoneOf, zoneOptions } from "@/server/time-zone";
 import { unitsOf } from "@/server/unit-system";
 import { ThemePicker } from "./theme-picker";
+import { TimeZonePicker } from "./time-zone-picker";
 import { UnitsPicker } from "./units-picker";
 
 export const metadata: Metadata = { title: "Profile & account" };
@@ -23,7 +25,11 @@ function Field({ label, value }: { label: string; value: React.ReactNode }) {
 
 export default async function AccountPage() {
   const user = await requireUser();
-  const [theme, units] = await Promise.all([themeOf(db(), user.id), unitsOf(db(), user.id)]);
+  const [theme, units, timeZone] = await Promise.all([
+    themeOf(db(), user.id),
+    unitsOf(db(), user.id),
+    timeZoneOf(db(), user.id),
+  ]);
 
   return (
     <div className="grid max-w-3xl grid-cols-[minmax(0,1fr)] gap-5">
@@ -58,6 +64,19 @@ export default async function AccountPage() {
         </CardHeader>
         <CardContent>
           <UnitsPicker current={units} />
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Time zone</CardTitle>
+          <CardDescription>
+            The clock times are shown on, and written in when you export a CSV. Automatic uses the time zone
+            of the browser you are using.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <TimeZonePicker current={timeZone} options={zoneOptions(timeZone)} />
         </CardContent>
       </Card>
 

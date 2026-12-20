@@ -11,12 +11,14 @@ import { db } from "@/server/db";
 import { mailer } from "@/server/mail";
 import { CreateUserForm } from "./create-user-form";
 import { UserActions } from "./user-actions";
+import { viewerTimeFormat } from "@/server/time-zone";
 
 export const metadata: Metadata = { title: "Users" };
 
-const dateFmt = new Intl.DateTimeFormat("en", { dateStyle: "medium" });
+const DATE: Intl.DateTimeFormatOptions = { dateStyle: "medium" };
 
 export default async function UsersPage() {
+  const dateFmt = await viewerTimeFormat(DATE, "en");
   const actor = await requireSiteAdmin();
   const rows = await db()
     .select({

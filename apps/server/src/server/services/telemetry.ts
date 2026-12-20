@@ -1,12 +1,12 @@
 // Telemetry: one collection per repeater per interval (plan §9.5). When the edge or radio is down, a
 // sample with that outcome is written instead, so gaps in the charts are explicit, not guessed.
 import { instruments } from "../observability";
-import { commands, radios, repeaters, telemetrySamples, type Database } from "@atalaya/db";
+import { commands, radios, repeaters, telemetrySamples, users, type Database } from "@atalaya/db";
 import { and, asc, desc, eq, gte, inArray, sql } from "drizzle-orm";
 import { definitions } from "../drivers";
 import { edgesOnline } from "../gateway/bus";
 import { issueCommand, type Ctx } from "./edges";
-import { TRUSTED, type RepeaterStatus } from "./repeater-core";
+import { notifyAudience, TRUSTED, type RepeaterStatus } from "./repeater-core";
 
 /** Room for the steps and their retries after no reply (see STEP_RETRY). */
 export const TELEMETRY_TIMEOUT_MS = 150_000;
@@ -35,18 +35,7 @@ export async function collectTelemetry(
   if (!(await edgesOnline(redis, [radio.edgeId])).size) return gap("edge_offline");
   if (radio.status !== "active" || radio.linkStatus !== "connected") return gap("radio_offline");
   // A collection still on its way (slow mesh, long queue) is not doubled up.
-  const [inFlight] = await db
-    .select({ id: commands.id })
-    .from(commands)
-    .where(
-      and(
-        eq(commands.repeaterId, rep.id),
-        eq(commands.kind, "telemetry"),
-        inArray(commands.status, ["queued", "sent", "acked"]),
-      ),
-    )
-    .limit(1);
-  if (inFlight) return "busy";
+  if (await telemetryInFlight(db, rep.id)) return "busy";
   const driver = definitions.get(rep.technology);
   await issueCommand({ db, redis, userId: rep.ownerId }, radio, {
     kind: "telemetry",
@@ -57,13 +46,48 @@ export async function collectTelemetry(
     timeoutMs: TELEMETRY_TIMEOUT_MS,
     origin: "scheduler",
   });
+  // Everyone with the repeater open sees the collection as on its way.
+  await notifyAudience(db, redis, rep.id);
   return "sent";
+}
+
+export interface InFlightTelemetry {
+  queuedAt: Date;
+  origin: string;
+  requestedBy: string | null;
+  requesterName: string | null;
+}
+
+/** The telemetry request on its way to the repeater, scheduled or asked for by anyone, if any. */
+export async function telemetryInFlight(db: Database, repeaterId: string): Promise<InFlightTelemetry | null> {
+  const [row] = await db
+    .select({
+      queuedAt: commands.queuedAt,
+      origin: commands.origin,
+      requestedBy: commands.requestedBy,
+      requesterName: users.name,
+    })
+    .from(commands)
+    .leftJoin(users, eq(users.id, commands.requestedBy))
+    .where(
+      and(
+        eq(commands.repeaterId, repeaterId),
+        eq(commands.kind, "telemetry"),
+        inArray(commands.status, ["queued", "sent", "acked"]),
+      ),
+    )
+    .orderBy(desc(commands.queuedAt))
+    .limit(1);
+  return row ?? null;
 }
 
 type Results = { index: number; ok: boolean; data?: unknown; error?: string; code?: string }[];
 
-/** Turns a finished telemetry command into a sample. */
-export async function recordTelemetry(db: Database, commandId: string) {
+/** Turns a finished telemetry command into a sample, and returns its outcome. */
+export async function recordTelemetry(
+  db: Database,
+  commandId: string,
+): Promise<TelemetryOutcome | undefined> {
   const [cmd] = await db.select().from(commands).where(eq(commands.id, commandId)).limit(1);
   if (!cmd?.repeaterId || cmd.kind !== "telemetry" || ["queued", "sent", "acked"].includes(cmd.status))
     return;
@@ -112,6 +136,7 @@ export async function recordTelemetry(db: Database, commandId: string) {
     })
     .onConflictDoNothing();
   if (outcome === "ok") await db.update(repeaters).set({ lastSeenAt: at }).where(eq(repeaters.id, rep.id));
+  return outcome;
 }
 
 // ---- Health

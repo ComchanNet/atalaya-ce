@@ -20,7 +20,9 @@ import { GenericContainer, type StartedTestContainer } from "testcontainers";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { keys } from "@/server/gateway/bus";
 import {
+  FOLLOW_UPS,
   offsetFor,
+  queueTelemetryFollowUp,
   reconcileTelemetrySchedules,
   schedulerId,
   startTelemetryWorker,
@@ -34,6 +36,7 @@ import {
   recordTelemetry,
   telemetrySeries,
 } from "@/server/services/telemetry";
+import { onRepeaterCommandFinished } from "@/server/services/repeaters";
 
 const log = pino({ level: "silent" });
 let pg: StartedPostgreSqlContainer;
@@ -187,6 +190,91 @@ describe("the schedule", () => {
     expect(await reconcileTelemetrySchedules(db, redis, { everyMs })).toMatchObject({ removed: 1, kept: 2 });
     await Promise.all([a, b].map((r) => q.removeJobScheduler(schedulerId(r.id))));
   }, 60_000);
+});
+
+describe("follow-ups after a failed scheduled collection", () => {
+  const failed = async (repeaterId: string, origin: "scheduler" | "user", status = "timeout") => {
+    const [cmd] = await db
+      .insert(commands)
+      .values({
+        repeaterId,
+        edgeId,
+        radioId,
+        kind: "telemetry",
+        operations: [{ kind: "login", role: "admin" }, { kind: "status" }, { kind: "telemetry" }],
+        status,
+        origin,
+        completedAt: new Date(),
+        result: { results: [{ index: 0, ok: false, code: "timeout", error: "no reply" }] },
+      } as typeof commands.$inferInsert)
+      .returning();
+    return cmd!;
+  };
+  const followUps = async (repeaterId: string) =>
+    (await telemetryQueue(redis).getDelayed()).filter(
+      (j) => j.name === "follow-up" && j.data.repeaterId === repeaterId,
+    );
+
+  it("asks twice more, five minutes apart, then waits for the next interval", async () => {
+    const rep = await addRepeater("Retried");
+    // The scheduled run fails on the mesh: a follow-up five minutes later.
+    const first = await failed(rep.id, "scheduler");
+    await onRepeaterCommandFinished(db, redis, first.id);
+    let queued = await followUps(rep.id);
+    expect(queued).toHaveLength(1);
+    expect(queued[0]!.opts.delay).toBe(5 * 60_000);
+    // A repeated finish of the same command queues nothing more.
+    await onRepeaterCommandFinished(db, redis, first.id);
+    expect(await followUps(rep.id)).toHaveLength(1);
+    // The first follow-up fails too: one more. The second fails: none, until the next interval.
+    await onRepeaterCommandFinished(db, redis, (await failed(rep.id, "scheduler", "failed")).id);
+    expect(await followUps(rep.id)).toHaveLength(FOLLOW_UPS);
+    await onRepeaterCommandFinished(db, redis, (await failed(rep.id, "scheduler")).id);
+    queued = await followUps(rep.id);
+    expect(queued).toHaveLength(FOLLOW_UPS);
+    await Promise.all(queued.map((j) => j.remove()));
+  });
+
+  it("leaves a failed manual request alone", async () => {
+    const rep = await addRepeater("Manual");
+    await onRepeaterCommandFinished(db, redis, (await failed(rep.id, "user")).id);
+    expect(await followUps(rep.id)).toHaveLength(0);
+  });
+
+  it("runs a follow-up as a collection, and starts the count again at the next scheduled run", async () => {
+    const rep = await addRepeater("Counted");
+    const runs: string[] = [];
+    const worker = startTelemetryWorker({
+      connection: redis.duplicate({ maxRetriesPerRequest: null }),
+      db,
+      redis,
+      logger: log,
+      schedule: { everyMs: 3_600_000 },
+      collect: async (repeaterId, job) => {
+        if (repeaterId === rep.id) runs.push(job.name);
+        return "sent";
+      },
+    });
+    await worker.ready;
+    const until = async (n: number) => {
+      for (let i = 0; i < 100 && runs.length < n; i++) await new Promise((r) => setTimeout(r, 50));
+    };
+    expect(await queueTelemetryFollowUp(redis, rep.id, randomUUID(), 10)).toBe(1);
+    expect(await queueTelemetryFollowUp(redis, rep.id, randomUUID(), 10)).toBe(2);
+    expect(await queueTelemetryFollowUp(redis, rep.id, randomUUID(), 10)).toBeNull();
+    await until(2);
+    expect(runs).toEqual(["follow-up", "follow-up"]);
+    // The next scheduled run resets the count: its failure gets two follow-ups again.
+    await telemetryQueue(redis).add("collect", { repeaterId: rep.id });
+    await until(3);
+    expect(runs[2]).toBe("collect");
+    expect(await queueTelemetryFollowUp(redis, rep.id, randomUUID(), 10)).toBe(1);
+    await until(4);
+    await worker.close();
+    expect(runs).toEqual(["follow-up", "follow-up", "collect", "follow-up"]);
+    const q = telemetryQueue(redis);
+    for (const s of await q.getJobSchedulers(0, -1)) await q.removeJobScheduler(s.key ?? s.id!);
+  }, 30_000);
 });
 
 describe("collection", () => {

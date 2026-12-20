@@ -6,6 +6,8 @@ import { db } from "@/server/db";
 import { limit, TooManyRequestsError } from "@/server/rate-limit";
 import { redis } from "@/server/redis";
 import { ACTIVITY_KINDS, repeaterActivity, type ActivityKind } from "@/server/services/audit";
+import { isoInZone } from "@/lib/time-zone";
+import { viewerTimeZone } from "@/server/time-zone";
 
 export const dynamic = "force-dynamic";
 
@@ -41,6 +43,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   const k = new URL(req.url).searchParams.get("kind") ?? "all";
   const kind: ActivityKind = k in ACTIVITY_KINDS ? (k as ActivityKind) : "all";
 
+  // Times on the clock the user picked (or their browser's), each with its offset from UTC.
+  const timeZone = await viewerTimeZone();
   const lines = [CSV_HEADER.join(",")];
   let before: number | undefined;
   for (let n = 0; n < MAX_ROWS;) {
@@ -52,12 +56,12 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       limit: 1000,
       ...(before ? { before } : {}),
     });
-    for (const e of page.events) lines.push(csvRow(e, page.names));
+    for (const e of page.events) lines.push(csvRow(e, page.names, timeZone));
     n += page.events.length;
     if (!page.more || !page.events.length) break;
     before = page.events.at(-1)!.id;
   }
-  const day = new Date().toISOString().slice(0, 10);
+  const day = isoInZone(new Date(), timeZone).slice(0, 10);
   return new Response(lines.join("\r\n") + "\r\n", {
     headers: {
       "content-type": "text/csv; charset=utf-8",

@@ -54,7 +54,7 @@ import * as brokers from "@/server/services/brokers";
 import * as auditSvc from "@/server/services/audit";
 import * as cli from "@/server/services/cli";
 import * as cfg from "@/server/services/config";
-import { collectTelemetry } from "@/server/services/telemetry";
+import { collectTelemetry, telemetryInFlight } from "@/server/services/telemetry";
 import * as reps from "@/server/services/repeaters";
 import * as routes from "@/server/services/routes";
 
@@ -467,11 +467,36 @@ describe("adding repeaters", () => {
         (s) => s.outcome === "ok",
       ).length;
     const before = await samples();
-    const { command: reading } = await reps.requestTelemetry(ctx, repeater.id);
-    expect(reading).toMatchObject({ kind: "telemetry", priority: "interactive", requestedBy: ctx.userId });
+    // Asked by someone the repeater is shared with: the owner's page and theirs both hear it is on
+    // its way at once, and nobody can ask again until it is back.
+    const sharedId = randomUUID();
+    await db.insert(users).values({
+      id: sharedId,
+      name: "Sam",
+      email: `sam-${sharedId}@example.com`,
+      username: `sam-${sharedId.slice(0, 8)}`,
+    });
+    await db
+      .insert(grants)
+      .values({ userId: sharedId, resourceType: "repeater", resourceId: repeater.id, role: "editor" });
+    const listener = redis.duplicate();
+    const heard: string[] = [];
+    listener.on("message", (channel: string, message: string) => heard.push(`${channel} ${message}`));
+    await listener.subscribe(`user:${ctx.userId}:events`, `user:${sharedId}:events`);
+    const told = (userId: string) =>
+      heard.some((h) => h.startsWith(`user:${userId}:`) && h.includes(`"id":"${repeater.id}"`));
+    const { command: reading } = await reps.requestTelemetry({ ...ctx, userId: sharedId }, repeater.id);
+    expect(reading).toMatchObject({ kind: "telemetry", priority: "interactive", requestedBy: sharedId });
+    expect(await telemetryInFlight(db, repeater.id)).toMatchObject({
+      requestedBy: sharedId,
+      requesterName: "Sam",
+    });
+    await waitFor(async () => told(ctx.userId) && told(sharedId), 5_000);
     await expect(reps.requestTelemetry(ctx, repeater.id)).rejects.toThrow(/already on its way/);
     await waitFor(async () => (await samples()) > before, 30_000);
+    expect(await telemetryInFlight(db, repeater.id)).toBeNull();
     await expect(reps.requestTelemetry(ctx, repeater.id)).rejects.toThrow(/Try again in \d+ seconds?/);
+    listener.disconnect();
   }, 150_000);
 
   it("marks a wrong password untrusted, recovers by enrolling again, and refuses old firmware", async () => {

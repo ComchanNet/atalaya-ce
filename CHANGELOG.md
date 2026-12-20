@@ -24,6 +24,18 @@ commits; its notes start with the section here headed with that version.
 
 ### Repeater page
 
+- A telemetry request on its way shows on the Telemetry tab for everyone who can see the
+  repeater (Waiting, whose request or the scheduled reading, and when it was sent), and Request
+  telemetry stays off until it is back. Before, only the owner's page heard about the request, and
+  someone the repeater is shared with learned it was still running only by asking again.
+- Times show on the viewer's own clock: the browser tells the server its time zone in a cookie,
+  and pages format times in it (command and change history, activity, CLI log, telemetry gaps
+  and chart dates, the radio page, users and the audit log). Until the browser has said, times
+  are in UTC.
+- Profile & account has a Time zone setting: Automatic (the browser's) or any zone. It decides the
+  clock pages show and the times in the repeater activity CSV, written as ISO 8601 with the
+  zone's offset (2026-12-18T18:08:35.250-06:00; UTC stays as before). Migration 0011 adds
+  users.time_zone.
 - A map beside the current state shows where the repeater is, with the other repeaters of its
   property around it to scale. It is drawn from the coordinates alone, with no map service, so no
   one else learns where the repeaters are. It shows only to people who can read the settings, and
@@ -96,6 +108,12 @@ commits; its notes start with the section here headed with that version.
 
 ### Server
 
+- When a scheduled telemetry collection fails on the mesh (no reply or an error, after the edge's
+  step retries), it is asked again 5 minutes later, at most twice; then the repeater waits for its
+  next interval, which starts the count again. Each try is recorded as a sample, so the chart
+  shows the misses. Manual requests and an offline edge or radio are not followed up.
+- The sign-in and password reset pages are light, like a new account, instead of following the
+  device: signing in on a dark-mode device no longer switches the page from dark to light.
 - Forms submitted before the page's scripts load (a slow proxy, a failed download) no longer put
   their fields in the address. Sign-in, password reset, broker passwords and CLI lines could end
   up in the URL, and so in browser history and proxy logs. Every form now posts, and a test keeps

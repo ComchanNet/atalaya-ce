@@ -78,6 +78,13 @@
       "when": 1797724179951,
       "tag": "0010_repeater_board",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797734321982,
+      "tag": "0011_user_time_zone",
+      "breakpoints": true
     }
   ]
 }

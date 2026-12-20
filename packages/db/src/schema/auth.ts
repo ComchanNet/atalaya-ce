@@ -36,6 +36,8 @@ export const users = pgTable("users", {
   createdBy: text(),
   theme: themePreference().notNull().default("light"),
   units: unitSystem().notNull().default("metric"),
+  /** IANA time zone for showing and exporting times, e.g. "America/Chicago"; null follows the browser. */
+  timeZone: text(),
   ...timestamps,
 });
 

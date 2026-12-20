@@ -20,11 +20,11 @@ import { ConflictError, NotFoundError, repeaterAudience, repeaterRole, requireRe
 import { definitions } from "../drivers";
 import { edgesOnline, publishUserEvent } from "../gateway/bus";
 import { audit } from "./audit";
-import { scheduleTelemetry, unscheduleTelemetry } from "../jobs/telemetry";
+import { queueTelemetryFollowUp, scheduleTelemetry, unscheduleTelemetry } from "../jobs/telemetry";
 import { assertNotApplying, onApplyFinished } from "./config";
 import { onCliFinished } from "./cli";
 import { clearCooldown, startCooldown } from "./cooldown";
-import { recordTelemetry, TELEMETRY_TIMEOUT_MS } from "./telemetry";
+import { recordTelemetry, TELEMETRY_TIMEOUT_MS, telemetryInFlight } from "./telemetry";
 import { requestCommand, type Ctx } from "./edges";
 import {
   commandRepeater,
@@ -217,26 +217,19 @@ export async function readConfig(ctx: Ctx, repeaterId: string, opts: { onlyMissi
 export async function requestTelemetry(ctx: Ctx, repeaterId: string) {
   const { repeater: rep } = await requireRepeater(ctx, repeaterId, "telemetry:request");
   if (!TRUSTED.includes(rep.status as RepeaterStatus)) throw new ConflictError("Enrol the radio first.");
-  const [inFlight] = await ctx.db
-    .select({ id: commands.id })
-    .from(commands)
-    .where(
-      and(
-        eq(commands.repeaterId, rep.id),
-        eq(commands.kind, "telemetry"),
-        inArray(commands.status, ["queued", "sent", "acked"]),
-      ),
-    )
-    .limit(1);
-  if (inFlight) throw new ConflictError("A telemetry reading is already on its way.");
+  if (await telemetryInFlight(ctx.db, rep.id))
+    throw new ConflictError("A telemetry reading is already on its way.");
   await startCooldown(ctx.redis, "telemetry", rep.id);
   try {
-    return await commandRepeater(ctx, rep, {
+    const sent = await commandRepeater(ctx, rep, {
       kind: "telemetry",
       operations: definitions.get(rep.technology).planTelemetryCollect(),
       priority: "interactive",
       timeoutMs: TELEMETRY_TIMEOUT_MS,
     });
+    // Everyone with the repeater open, owner and shared alike, sees it as on its way.
+    await notify(ctx, rep.id);
+    return sent;
   } catch (error) {
     await clearCooldown(ctx.redis, "telemetry", rep.id);
     throw error;
@@ -316,7 +309,12 @@ export async function onRepeaterCommandFinished(db: Database, redis: Ctx["redis"
     await notifyAudience(db, redis, rep.id);
     return;
   }
-  if (cmd.kind === "telemetry") await recordTelemetry(db, cmd.id);
+  if (cmd.kind === "telemetry") {
+    const outcome = await recordTelemetry(db, cmd.id);
+    // A scheduled collection that failed on the mesh is asked again shortly (see FOLLOW_UPS).
+    if (cmd.origin === "scheduler" && (outcome === "timeout" || outcome === "error"))
+      await queueTelemetryFollowUp(redis, rep.id, cmd.id);
+  }
   if (cmd.kind === "cli") {
     const { reread } = await onCliFinished(db, redis, cmd, rep);
     if (reread.length && TRUSTED.includes(rep.status as RepeaterStatus))

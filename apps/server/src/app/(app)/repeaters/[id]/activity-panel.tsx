@@ -5,14 +5,15 @@ import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
 import { actorOf, labelOf, summaryOf } from "@/lib/audit-format";
 import { cn } from "@/lib/utils";
 import { ACTIVITY_KINDS, repeaterActivity, type ActivityKind } from "@/server/services/audit";
+import { viewerTimeFormat } from "@/server/time-zone";
 
-const timeFmt = new Intl.DateTimeFormat("en-GB", {
+const TIME: Intl.DateTimeFormatOptions = {
   day: "numeric",
   month: "short",
   hour: "2-digit",
   minute: "2-digit",
   second: "2-digit",
-});
+};
 
 export const isActivityKind = (v: string | undefined): v is ActivityKind => !!v && v in ACTIVITY_KINDS;
 
@@ -30,6 +31,7 @@ export async function ActivityPanel({
   userId: string;
   sp: { kind?: string; before?: string };
 }) {
+  const timeFmt = await viewerTimeFormat(TIME);
   const full = capabilitiesOf(role).has("history:read");
   const kind = isActivityKind(sp.kind) ? sp.kind : "all";
   const before = sp.before && /^\d+$/.test(sp.before) ? Number(sp.before) : undefined;

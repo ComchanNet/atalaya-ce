@@ -1,4 +1,5 @@
 // Audit events in words, and as CSV. Pure, so the wording and the escaping are testable.
+import { isoInZone } from "@/lib/time-zone";
 
 export interface AuditLike {
   id: number;
@@ -129,10 +130,11 @@ export const CSV_HEADER = [
   "details",
 ];
 
-export function csvRow(e: AuditLike, names: Map<string, string>): string {
+/** One event as a CSV row, its time on the given zone's clock with the offset. */
+export function csvRow(e: AuditLike, names: Map<string, string>, timeZone = "UTC"): string {
   return [
     e.id,
-    e.occurredAt.toISOString(),
+    isoInZone(e.occurredAt, timeZone),
     actorOf(e, names),
     e.actorKind,
     e.action,

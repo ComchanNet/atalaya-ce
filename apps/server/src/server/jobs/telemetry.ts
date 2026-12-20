@@ -3,6 +3,10 @@
 // radio's repeaters are not all asked at once. Schedulers live in Redis, so they survive restarts;
 // each iteration has a deterministic job id, so replicas never run one twice. Every worker-role
 // replica reconciles the schedulers with the database at start and every few minutes.
+//
+// When a scheduled collection fails on the mesh (no reply or an error after the edge's own step
+// retries), a follow-up job asks again a few minutes later, at most FOLLOW_UPS times; after that
+// the repeater waits for its next interval, whose run starts the count again.
 import { createHash } from "node:crypto";
 import { repeaters, type Database } from "@atalaya/db";
 import { Queue, Worker, type ConnectionOptions } from "bullmq";
@@ -14,6 +18,16 @@ import { collectTelemetry, type CollectResult } from "../services/telemetry";
 
 export const TELEMETRY_QUEUE = "telemetry";
 const RECONCILE_EVERY_MS = 5 * 60_000;
+
+/** Follow-ups after a failed scheduled collection, before waiting for the next interval. */
+export const FOLLOW_UPS = 2;
+/** The wait before each follow-up. */
+export const FOLLOW_UP_DELAY_MS = 5 * 60_000;
+
+/** Follow-ups queued since the repeater's last scheduled run. */
+const followUpsKey = (repeaterId: string) => `atalaya:telemetry:follow-ups:${repeaterId}`;
+/** Marks a failed command as handled, so a repeated finish queues nothing more. */
+const followedKey = (commandId: string) => `atalaya:telemetry:followed:${commandId}`;
 
 export interface TelemetryJob {
   repeaterId: string;
@@ -69,6 +83,28 @@ export async function unscheduleTelemetry(redis: Redis, repeaterId: string): Pro
   await telemetryQueue(redis).removeJobScheduler(schedulerId(repeaterId));
 }
 
+/**
+ * Queues another collection after a scheduled one failed on the mesh, unless the follow-ups for
+ * this interval are used up. Returns which follow-up it queued (1, 2), or null.
+ */
+export async function queueTelemetryFollowUp(
+  redis: Redis,
+  repeaterId: string,
+  commandId: string,
+  delayMs = FOLLOW_UP_DELAY_MS,
+): Promise<number | null> {
+  if (!(await redis.set(followedKey(commandId), "1", "PX", 6 * 3_600_000, "NX"))) return null;
+  const n = await redis.incr(followUpsKey(repeaterId));
+  await redis.pexpire(followUpsKey(repeaterId), 6 * 3_600_000);
+  if (n > FOLLOW_UPS) return null;
+  await telemetryQueue(redis).add(
+    "follow-up",
+    { repeaterId },
+    { jobId: `follow-up-${commandId}`, delay: delayMs, removeOnComplete: 100, removeOnFail: 500 },
+  );
+  return n;
+}
+
 /** Makes the schedulers match the repeaters that should be collected. */
 export async function reconcileTelemetrySchedules(db: Database, redis: Redis, opts: ScheduleOptions = {}) {
   const wanted = await db
@@ -104,14 +140,20 @@ export function startTelemetryWorker(deps: {
   logger: Logger;
   schedule?: ScheduleOptions;
   /** Replaces the collection; for tests. */
-  collect?: (repeaterId: string, job: { id?: string; timestamp: number }) => Promise<CollectResult>;
+  collect?: (
+    repeaterId: string,
+    job: { id?: string; name: string; timestamp: number },
+  ) => Promise<CollectResult>;
 }) {
   const collect = deps.collect ?? ((id: string) => collectTelemetry(deps.db, deps.redis, id));
   const worker = new Worker<TelemetryJob>(
     TELEMETRY_QUEUE,
     async (job) => {
+      // A scheduled run starts a new interval, with its own follow-ups.
+      if (job.name === "collect") await deps.redis.del(followUpsKey(job.data.repeaterId));
       const result = await collect(job.data.repeaterId, {
         ...(job.id ? { id: job.id } : {}),
+        name: job.name,
         timestamp: job.timestamp,
       });
       if (result === "skipped") {

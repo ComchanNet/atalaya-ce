@@ -12,14 +12,11 @@ import { db } from "@/server/db";
 import { chainState, VERIFY_PATTERN } from "@/server/jobs/audit";
 import { redis } from "@/server/redis";
 import { verifyChainAction } from "./actions";
+import { viewerTimeFormat } from "@/server/time-zone";
 
 export const metadata: Metadata = { title: "Audit log" };
 
-const timeFmt = new Intl.DateTimeFormat("en-GB", {
-  dateStyle: "medium",
-  timeStyle: "short",
-  timeZone: "UTC",
-});
+const TIME: Intl.DateTimeFormatOptions = { dateStyle: "medium", timeStyle: "short" };
 
 const reasonText = {
   hash: "its content no longer matches its hash: it was changed",
@@ -32,6 +29,7 @@ const reasonText = {
  * repeaters stay with the people who have access to them.
  */
 export default async function AuditPage() {
+  const timeFmt = await viewerTimeFormat(TIME);
   await requireSiteAdmin();
   const [state, [total], events] = await Promise.all([
     chainState(redis()),
@@ -96,7 +94,7 @@ export default async function AuditPage() {
           <p>
             {total?.n ?? 0} entries in the log.
             {state
-              ? ` Last check ${timeFmt.format(new Date(state.checkedAt))} UTC: ${state.checked} entries verified${state.ok ? ", none changed or missing." : " before the break."}`
+              ? ` Last check ${timeFmt.format(new Date(state.checkedAt))}: ${state.checked} entries verified${state.ok ? ", none changed or missing." : " before the break."}`
               : ""}
           </p>
           {state && !state.ok && state.broken ? (

@@ -3,6 +3,7 @@ import { Inter, JetBrains_Mono, Space_Grotesk } from "next/font/google";
 import { headers } from "next/headers";
 import { getSession } from "@/server/auth/session";
 import { db } from "@/server/db";
+import { TimeZoneSync } from "@/components/time-zone-sync";
 import { SIGNED_OUT_THEME, themeOf, type ThemePreference } from "@/server/theme";
 import "./globals.css";
 
@@ -33,7 +34,10 @@ export default async function RootLayout({ children }: { children: React.ReactNo
       data-theme={theme}
       className={`${inter.variable} ${spaceGrotesk.variable} ${jetbrainsMono.variable}`}
     >
-      <body className="min-h-dvh">{children}</body>
+      <body className="min-h-dvh">
+        <TimeZoneSync />
+        {children}
+      </body>
     </html>
   );
 }

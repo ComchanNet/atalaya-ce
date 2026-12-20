@@ -47,6 +47,7 @@ import { AddRadioForm } from "./add-radio-form";
 import { KeyActions } from "./key-actions";
 import { ObserverForm } from "./observer-form";
 import { PathHashForm } from "./path-hash-form";
+import { viewerTimeFormat } from "@/server/time-zone";
 
 export const metadata: Metadata = { title: "Edge" };
 
@@ -116,7 +117,7 @@ function took(ms: number): string {
   return ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`;
 }
 
-const timeFmt = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+const TIME: Intl.DateTimeFormatOptions = { hour: "2-digit", minute: "2-digit", second: "2-digit" };
 
 function summarize(cmd: { status: string; error: string | null; result: unknown }): string {
   if (cmd.error) return cmd.error;
@@ -136,6 +137,7 @@ function summarize(cmd: { status: string; error: string | null; result: unknown 
 }
 
 export default async function EdgePage({ params }: { params: Promise<{ id: string }> }) {
+  const timeFmt = await viewerTimeFormat(TIME);
   const user = await requireUser();
   const { id } = await params;
   if (!/^[0-9a-f-]{36}$/.test(id)) notFound();

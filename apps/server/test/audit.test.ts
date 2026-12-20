@@ -69,8 +69,8 @@ describe("theme preference", () => {
     expect(await themeOf(db, "theme-user")).toBe("light");
     await setTheme(db, "theme-user", "dark");
     expect(await themeOf(db, "theme-user")).toBe("dark");
-    // Unknown users (a session for a deleted account) follow the device.
-    expect(await themeOf(db, "nobody")).toBe("system");
+    // Unknown users (a session for a deleted account) get the signed-out theme: light.
+    expect(await themeOf(db, "nobody")).toBe("light");
   });
 });
 

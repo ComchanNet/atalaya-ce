@@ -5,22 +5,24 @@ import type { UnitSystem } from "@/lib/units";
 import { cn } from "@/lib/utils";
 import type { Database } from "@atalaya/db";
 import { RANGES, telemetrySeries, type RangeKey } from "@/server/services/telemetry";
+import { viewerTimeFormat } from "@/server/time-zone";
 
 const PURPLE = "var(--color-primary)";
 const TEAL = "var(--color-teal)";
 
-const dayFmt = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
-const monthFmt = new Intl.DateTimeFormat("en-US", { month: "short", year: "2-digit" });
-const whenFmt = new Intl.DateTimeFormat("en-GB", {
+const WHEN: Intl.DateTimeFormatOptions = {
   day: "numeric",
   month: "short",
   hour: "2-digit",
   minute: "2-digit",
-});
+};
 
-function xLabels(range: RangeKey, from: number, to: number): string[] {
+async function xLabels(range: RangeKey, from: number, to: number): Promise<string[]> {
   if (range === "24h") return ["−24 h", "−18 h", "−12 h", "−6 h", "Now"];
-  const fmt = range === "1y" ? monthFmt : dayFmt;
+  const fmt = await viewerTimeFormat(
+    range === "1y" ? { month: "short", year: "2-digit" } : { month: "short", day: "numeric" },
+    "en-US",
+  );
   return [0, 0.25, 0.5, 0.75].map((f) => fmt.format(new Date(from + (to - from) * f))).concat("Now");
 }
 
@@ -56,7 +58,8 @@ export async function TelemetryPanel({
 }) {
   const series = await telemetrySeries(db, repeaterId, range);
   const { charts, gaps } = buildCharts(series, units);
-  const labels = xLabels(range, series.from, series.to);
+  const labels = await xLabels(range, series.from, series.to);
+  const whenFmt = await viewerTimeFormat(WHEN);
   const long = range === "24h" ? "the last 24 hours" : `the last ${RANGES[range].label}`;
 
   return (

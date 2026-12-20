@@ -12,7 +12,7 @@ import { notFound } from "next/navigation";
 import { ActionButton } from "@/components/action-button";
 import { CooldownButton } from "@/components/cooldown-button";
 import { cooldownLeft } from "@/server/services/cooldown";
-import { latestTelemetry } from "@/server/services/telemetry";
+import { latestTelemetry, telemetryInFlight } from "@/server/services/telemetry";
 import { CurrentState } from "./current-state";
 import { CommandStatusBadge, RepeaterStatusBadge } from "@/components/status-badges";
 import { Alert } from "@/components/ui/alert";
@@ -59,6 +59,7 @@ import { SettingsForm, type FieldView } from "./settings-form";
 import { LocationMap, NoLocation } from "./location-map";
 import { PathsPanel } from "./paths-panel";
 import { isRange, TelemetryPanel } from "./telemetry-panel";
+import { viewerTimeFormat } from "@/server/time-zone";
 
 export const metadata: Metadata = { title: "Repeater" };
 
@@ -72,13 +73,13 @@ const TABS = [
 ] as const;
 type Tab = (typeof TABS)[number][0];
 
-const timeFmt = new Intl.DateTimeFormat("en-GB", {
+const TIME: Intl.DateTimeFormatOptions = {
   day: "numeric",
   month: "short",
   hour: "2-digit",
   minute: "2-digit",
   second: "2-digit",
-});
+};
 
 const kindLabel: Record<string, string> = {
   enrol: "Log in and trust radio",
@@ -154,17 +155,19 @@ export default async function RepeaterPage({
   }>;
 }) {
   const [{ id }, sp, ctx] = await Promise.all([params, searchParams, actionCtx()]);
+  const timeFmt = await viewerTimeFormat(TIME);
   if (!/^[0-9a-f-]{36}$/.test(id)) notFound();
   const detail = await repeaterDetail(ctx.db, ctx.userId, id);
   if (!detail) notFound();
   const { repeater: rep, radio, edge, snapshot, history, role, property, owner } = detail;
   const caps = capabilitiesOf(role);
   const isOwner = role === "owner";
-  const [readCooldownMs, telemetryCooldownMs, units, telemetry] = await Promise.all([
+  const [readCooldownMs, telemetryCooldownMs, units, telemetry, collecting] = await Promise.all([
     cooldownLeft(ctx.redis, "config.read", rep.id),
     cooldownLeft(ctx.redis, "telemetry", rep.id),
     unitsOf(ctx.db, ctx.userId),
     latestTelemetry(ctx.db, [rep.id]).then((m) => m.get(rep.id)),
+    telemetryInFlight(ctx.db, rep.id),
   ]);
   const tabs = TABS.filter(
     ([t]) =>
@@ -607,15 +610,31 @@ export default async function RepeaterPage({
               intervalMin={rep.telemetryIntervalMin}
               units={units}
               request={
-                trusted && caps.has("telemetry:request") ? (
-                  <CooldownButton
-                    action={requestTelemetryAction}
-                    fields={{ repeaterId: rep.id }}
-                    cooldownMs={telemetryCooldownMs}
-                  >
-                    Request telemetry
-                  </CooldownButton>
-                ) : undefined
+                <>
+                  {collecting ? (
+                    <span className="inline-flex items-center gap-2 text-[13px] text-muted-foreground">
+                      <Badge variant="primary" pulse>
+                        Waiting
+                      </Badge>
+                      {collecting.origin === "scheduler"
+                        ? "Scheduled reading"
+                        : collecting.requestedBy === ctx.userId
+                          ? "Your request"
+                          : `${collecting.requesterName ?? "Someone"}'s request`}{" "}
+                      sent {timeAgo(collecting.queuedAt)}, waiting for {rep.name} to reply.
+                    </span>
+                  ) : null}
+                  {trusted && caps.has("telemetry:request") ? (
+                    <CooldownButton
+                      action={requestTelemetryAction}
+                      fields={{ repeaterId: rep.id }}
+                      cooldownMs={telemetryCooldownMs}
+                      disabled={!!collecting}
+                    >
+                      Request telemetry
+                    </CooldownButton>
+                  ) : null}
+                </>
               }
             />
           ) : tab === "paths" ? (
