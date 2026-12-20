@@ -11,8 +11,9 @@ const nextConfig: NextConfig = {
     "@atalaya/driver-meshcore",
     "@atalaya/mailer",
     "@atalaya/protocol",
+    "@atalaya/push",
   ],
-  serverExternalPackages: ["pg", "pino", "ioredis", "@atech/postal"],
+  serverExternalPackages: ["pg", "pino", "ioredis", "@atech/postal", "firebase-admin"],
   poweredByHeader: false,
   typedRoutes: true,
   async headers() {

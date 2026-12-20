@@ -1,4 +1,4 @@
 {
   "extends": "./tsconfig.json",
-  "exclude": ["node_modules", ".next/standalone", "dist", "test", "vitest.config.ts"]
+  "exclude": ["node_modules", ".next/standalone", "dist", "test", "vitest.config.ts", "sw"]
 }

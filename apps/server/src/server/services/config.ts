@@ -27,6 +27,7 @@ import { and, desc, eq } from "drizzle-orm";
 import { ConflictError, ForbiddenError, NotFoundError, requireRepeater } from "../dal";
 import { definitions } from "../drivers";
 import { edgesOnline } from "../gateway/bus";
+import { emit } from "../notifications/queue";
 import { audit } from "./audit";
 import type { Ctx } from "./edges";
 import {
@@ -342,6 +343,28 @@ export async function onApplyFinished(db: Database, redis: Ctx["redis"], command
       outcomes: done.map(({ key, from, to, outcome }) => ({ key, from, to, outcome })),
     },
   });
+
+  // Others who can see the settings hear about the change; the requester hears if it did not take.
+  const fields = done.map((r) => r.label);
+  const [by] = set.requestedBy
+    ? await db.select({ name: users.name }).from(users).where(eq(users.id, set.requestedBy))
+    : [];
+  const resource = { type: "repeater" as const, id: rep.id };
+  await emit(redis, {
+    event: "repeater.config_changed",
+    details: { repeaterName: rep.name, changedBy: by?.name ?? "Someone", fields, status },
+    resource,
+    ...(set.requestedBy ? { actorId: set.requestedBy } : {}),
+    dedupKey: `repeater.config_changed:${set.id}`,
+  });
+  if (status !== "applied" && set.requestedBy)
+    await emit(redis, {
+      event: "repeater.apply_failed",
+      details: { repeaterName: rep.name, fields, status },
+      resource,
+      userIds: [set.requestedBy],
+      dedupKey: `repeater.apply_failed:${set.id}`,
+    });
 }
 
 /** Change sets, newest first, with who asked. */

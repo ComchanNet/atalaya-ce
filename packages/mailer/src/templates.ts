@@ -3,14 +3,19 @@ import type { OutgoingEmail } from "./types";
 const escape = (s: string) =>
   s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
-function layout(title: string, paragraphs: string[], action: { label: string; url: string }): string {
+function layout(
+  title: string,
+  paragraphs: string[],
+  action: { label: string; url: string },
+  footer = "",
+): string {
   const body = paragraphs.map((p) => `<p style="margin:0 0 16px">${escape(p)}</p>`).join("");
   return `<!doctype html><html><body style="margin:0;padding:24px;background:#f4f4f5;font-family:system-ui,sans-serif;color:#18181b">
 <table role="presentation" width="100%" style="max-width:520px;margin:0 auto;background:#fff;border-radius:8px;padding:32px">
 <tr><td><h1 style="font-size:20px;margin:0 0 16px">${escape(title)}</h1>${body}
 <p style="margin:24px 0"><a href="${escape(action.url)}" style="background:#18181b;color:#fff;padding:10px 16px;border-radius:6px;text-decoration:none">${escape(action.label)}</a></p>
 <p style="margin:0;font-size:12px;color:#71717a">If the button does not work, open this link: ${escape(action.url)}</p>
-</td></tr></table></body></html>`;
+${footer}</td></tr></table></body></html>`;
 }
 
 export function accountSetupEmail(input: {
@@ -79,4 +84,82 @@ export function shareNoticeEmail(input: {
       url: input.url,
     }),
   };
+}
+
+/**
+ * A notification the user turned on. It says why it was sent, links to the settings where it can be
+ * changed, and carries a one-click unsubscribe header (RFC 8058) for that event's email.
+ */
+export function notificationEmail(input: {
+  to: string;
+  name: string;
+  subject: string;
+  title: string;
+  paragraphs: string[];
+  action: { label: string; url: string };
+  /** The event's name, as the settings page shows it. */
+  reason: string;
+  settingsUrl: string;
+  unsubscribeUrl: string;
+  tag?: string;
+}): OutgoingEmail {
+  const lines = [`Hi ${input.name},`, ...input.paragraphs];
+  const why = `You get this email because email is on for "${input.reason}" in your notification settings.`;
+  const footer = `<hr style="border:0;border-top:1px solid #e4e4e7;margin:24px 0 16px">
+<p style="margin:0;font-size:12px;color:#71717a">${escape(why)} <a href="${escape(input.settingsUrl)}" style="color:#71717a">Change your notifications</a> or <a href="${escape(input.unsubscribeUrl)}" style="color:#71717a">stop these emails</a>.</p>
+`;
+  return {
+    to: input.to,
+    subject: input.subject,
+    tag: input.tag ?? "notification",
+    text: `${lines.join("\n\n")}\n\n${input.action.url}\n\n--\n${why}\nChange your notifications: ${input.settingsUrl}\nStop these emails: ${input.unsubscribeUrl}\n`,
+    html: layout(input.title, lines, input.action, footer),
+    headers: {
+      "List-Unsubscribe": `<${input.unsubscribeUrl}>`,
+      "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+    },
+  };
+}
+
+/**
+ * Notification emails held back by the hourly limit, sent together. Each item links to its page.
+ */
+export function notificationDigestEmail(input: {
+  to: string;
+  name: string;
+  items: { title: string; body: string; url: string }[];
+  /** How many emails are allowed an hour before the rest wait for the digest. */
+  limit: number;
+  settingsUrl: string;
+  homeUrl: string;
+}): OutgoingEmail {
+  const n = input.items.length;
+  const subject = `${n} more notification${n === 1 ? "" : "s"} from Atalaya`;
+  const intro = `More than ${input.limit} notifications were due within an hour, so the rest are gathered here.`;
+  const why = "You get this digest because email is on for these notifications in your settings.";
+  const items = input.items
+    .map(
+      (i) =>
+        `<li style="margin:0 0 14px"><a href="${escape(i.url)}" style="color:#18181b;font-weight:600">${escape(i.title)}</a><br><span style="color:#52525b">${escape(i.body)}</span></li>`,
+    )
+    .join("");
+  const footer = `<hr style="border:0;border-top:1px solid #e4e4e7;margin:24px 0 16px">
+<p style="margin:0;font-size:12px;color:#71717a">${escape(why)} <a href="${escape(input.settingsUrl)}" style="color:#71717a">Change your notifications</a>.</p>
+`;
+  const html = layout(
+    subject,
+    [`Hi ${input.name},`, intro],
+    { label: "Open Atalaya", url: input.homeUrl },
+    footer,
+  ).replace(
+    '<p style="margin:24px 0">',
+    `<ul style="padding-left:18px;margin:0 0 8px">${items}</ul><p style="margin:24px 0">`,
+  );
+  const text = [
+    `Hi ${input.name},`,
+    intro,
+    ...input.items.map((i) => `${i.title}\n${i.body}\n${i.url}`),
+    `--\n${why}\nChange your notifications: ${input.settingsUrl}`,
+  ].join("\n\n");
+  return { to: input.to, subject, tag: "notification-digest", text: `${text}\n`, html };
 }

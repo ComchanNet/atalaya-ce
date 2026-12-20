@@ -47,6 +47,7 @@ vi.mock("@atalaya/driver-core", async (actual) => ({
 }));
 import { RadioManager, type Send } from "../../edge/src/radio/manager";
 import { keys } from "@/server/gateway/bus";
+import { pendingNotifications } from "@/server/notifications/queue";
 import { createGateway, MESSAGE_BURST, type Gateway } from "@/server/gateway/gateway";
 import { sealKeyFrom } from "@/server/secrets";
 import * as svc from "@/server/services/edges";
@@ -606,6 +607,21 @@ describe("changing settings", () => {
     expect(lines(cmd.operations)).toEqual(["login", "set name Hilltop North", "get name"]);
     const afterName = await repeaterRow(repeater.id);
     expect(afterName.name).toBe("Hilltop North");
+    // It answered, and others who can see its settings hear about the change; its maker is not told.
+    expect(afterName.lastReplyAt).not.toBeNull();
+    // Queued just after the apply is recorded, so wait for it.
+    const changed = await waitFor(async () =>
+      (await pendingNotifications(redis)).find(
+        (n) => n.dedupKey === `repeater.config_changed:${first.changeSetId}`,
+      ),
+    );
+    const notices = await pendingNotifications(redis);
+    expect(changed).toMatchObject({
+      event: "repeater.config_changed",
+      actorId: ctx.userId,
+      details: { repeaterName: oldName, fields: [expect.any(String)], status: "applied" },
+    });
+    expect(notices.some((n) => n.dedupKey === `repeater.apply_failed:${first.changeSetId}`)).toBe(false);
     expect(afterName.currentSnapshotId).not.toBe(firstSnapshot);
     const [snap] = await db
       .select()

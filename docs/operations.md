@@ -55,9 +55,36 @@ variable.
 | `ATALAYA_EDGE_IMAGE`                        |          | `ghcr.io/comchannet/atalaya-edge:latest` | The image shown in the edge's `docker run` snippet. Set it to your registry's image.                                                                                                                                                                                                                                            |
 | `ATALAYA_DEV_RADIOS`                        |          | `false`                                  | Lets users add simulated radios. Leave it off in production.                                                                                                                                                                                                                                                                    |
 | `POSTAL_URL`, `POSTAL_API_KEY`, `MAIL_FROM` |          |                                          | Mail through [Postal](https://docs.postalserver.io). Without them, emails are written to the log.                                                                                                                                                                                                                               |
+| `FIREBASE_*`                                |          |                                          | Push notifications. See [Push notifications](#push-notifications).                                                                                                                                                                                                                                                              |
 | `LOG_LEVEL`                                 |          | `info`                                   | `fatal` … `trace`                                                                                                                                                                                                                                                                                                               |
 | `OTEL_EXPORTER_OTLP_ENDPOINT`               |          |                                          | Turns on OpenTelemetry export (see [Observability](#observability)).                                                                                                                                                                                                                                                            |
 | `PORT`                                      |          | `3000`                                   |                                                                                                                                                                                                                                                                                                                                 |
+
+### Push notifications
+
+Push is optional and goes through Firebase Cloud Messaging. It is on only when all six settings
+are set; otherwise Settings → Notifications shows email only.
+
+1. In the [Firebase console](https://console.firebase.google.com), create a project (or use one),
+   and add a **Web app** to it. Its config gives `FIREBASE_PROJECT_ID`, `FIREBASE_WEB_API_KEY`
+   (`apiKey`), `FIREBASE_MESSAGING_SENDER_ID` and `FIREBASE_APP_ID`. These are public: browsers get
+   them.
+2. Under Project settings → Cloud Messaging → Web Push certificates, generate a key pair. The
+   public key is `FIREBASE_VAPID_KEY`.
+3. In Google Cloud IAM for the project, create a service account with the **Firebase Cloud
+   Messaging API Admin** role and a JSON key. Give the JSON, raw or base64, as
+   `FIREBASE_SERVICE_ACCOUNT`, or mount it as a file and give its path as
+   `FIREBASE_SERVICE_ACCOUNT_FILE`. It is a secret and is never logged.
+
+What reaches Google: each push holds a title, a short message (the resource's name and what
+happened) and a path in Atalaya. Never settings, keys, positions or command output.
+
+Sent notifications are kept for 90 days, and a push device not seen for 60 days is forgotten, by
+a nightly clean-up at 03:30 UTC.
+
+Each person turns push on per browser. On iPhone and iPad, push works only after adding Atalaya to
+the Home Screen (iOS 16.4 or later). A device whose token is no longer valid is removed at the next
+send; one that fails five notifications in a row is stopped until turned on again from it.
 
 ### Load balancer
 
@@ -222,17 +249,23 @@ collected.
 Traces cover each HTTP request (apart from health checks), Next.js rendering, and each command
 end to end. `command.issue` (in the request that asked for it), `command.deliver` (on the
 replica holding the edge) and `command.result` share one trace, even across replicas, and carry
-`atalaya.command_id`.
+`atalaya.command_id`. Notifications add `notification.fanout` (who is told) and
+`notification.push` (each push attempt).
 
-| Metric                         | Type               | Labels                     | Watch for                                                                  |
-| ------------------------------ | ------------------ | -------------------------- | -------------------------------------------------------------------------- |
-| `atalaya.edges.connected`      | gauge, per replica |                            | A sudden drop: a network or load-balancer problem                          |
-| `atalaya.commands.issued`      | counter            | `kind`, `origin`           |                                                                            |
-| `atalaya.commands.completed`   | counter            | `kind`, `status`           | A rising share of `timeout` or `failed`                                    |
-| `atalaya.commands.duration`    | histogram (ms)     | `kind`, `status`           | p95 of `telemetry` well above the usual few seconds: radios are overloaded |
-| `atalaya.telemetry.samples`    | counter            | `outcome`                  | `edge_offline`, `radio_offline` or `timeout` growing                       |
-| `atalaya.queue.jobs`           | gauge              | `queue`, `state`           | `waiting` growing steadily, or any `failed`                                |
-| `atalaya.http.server.duration` | histogram (ms)     | `method`, `area`, `status` | 5xx responses, slow pages                                                  |
+| Metric                                   | Type               | Labels                     | Watch for                                                                  |
+| ---------------------------------------- | ------------------ | -------------------------- | -------------------------------------------------------------------------- |
+| `atalaya.edges.connected`                | gauge, per replica |                            | A sudden drop: a network or load-balancer problem                          |
+| `atalaya.commands.issued`                | counter            | `kind`, `origin`           |                                                                            |
+| `atalaya.commands.completed`             | counter            | `kind`, `status`           | A rising share of `timeout` or `failed`                                    |
+| `atalaya.commands.duration`              | histogram (ms)     | `kind`, `status`           | p95 of `telemetry` well above the usual few seconds: radios are overloaded |
+| `atalaya.telemetry.samples`              | counter            | `outcome`                  | `edge_offline`, `radio_offline` or `timeout` growing                       |
+| `atalaya.queue.jobs`                     | gauge              | `queue`, `state`           | `waiting` growing steadily, or any `failed`                                |
+| `atalaya.http.server.duration`           | histogram (ms)     | `method`, `area`, `status` | 5xx responses, slow pages                                                  |
+| `atalaya.notifications.emitted`          | counter            | `event`                    |                                                                            |
+| `atalaya.notifications.delivered`        | counter            | `channel`, `status`        | `failed` growing; on `push`, check the Firebase settings                   |
+| `atalaya.notifications.unreachable_open` | gauge              |                            | Repeaters someone was told stopped answering, not answered since           |
+| `atalaya.notifications.sweep.duration`   | histogram (ms)     |                            | Several seconds: the sweep's query needs looking at                        |
+| `atalaya.push.tokens_pruned`             | counter            |                            |                                                                            |
 
 `docker compose --profile otel` starts an OpenTelemetry Collector that logs what it receives,
 for checking the export. In production, point the endpoint at your collector or vendor.
@@ -244,3 +277,5 @@ for checking the export. In production, point the endpoint at your collector or 
 - The nightly audit-chain check reporting a break. The server logs it at level 50 with
   `"audit chain check failed"`, and **Settings → Audit log** shows it.
 - Disk usage on PostgreSQL above 80 %.
+- A log line `"push could not be sent"` (level 50): Firebase refused the server's credentials or
+  project. No one's devices are blamed for it.

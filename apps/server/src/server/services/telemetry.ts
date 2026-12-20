@@ -87,7 +87,7 @@ type Results = { index: number; ok: boolean; data?: unknown; error?: string; cod
 export async function recordTelemetry(
   db: Database,
   commandId: string,
-): Promise<TelemetryOutcome | undefined> {
+): Promise<{ outcome: TelemetryOutcome; batteryMv: number | null } | undefined> {
   const [cmd] = await db.select().from(commands).where(eq(commands.id, commandId)).limit(1);
   if (!cmd?.repeaterId || cmd.kind !== "telemetry" || ["queued", "sent", "acked"].includes(cmd.status))
     return;
@@ -136,7 +136,7 @@ export async function recordTelemetry(
     })
     .onConflictDoNothing();
   if (outcome === "ok") await db.update(repeaters).set({ lastSeenAt: at }).where(eq(repeaters.id, rep.id));
-  return outcome;
+  return { outcome, batteryMv: t?.batteryMv ?? null };
 }
 
 // ---- Health

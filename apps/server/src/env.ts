@@ -33,6 +33,17 @@ const schema = z.object({
   POSTAL_URL: z.string().optional(),
   POSTAL_API_KEY: z.string().optional(),
   MAIL_FROM: z.string().optional(),
+  // Push notifications through Firebase Cloud Messaging. Push is on only when all of these are set.
+  /** The service account's JSON key, raw or base64. Secret. Or give a file with the _FILE form. */
+  FIREBASE_SERVICE_ACCOUNT: z.string().optional(),
+  FIREBASE_SERVICE_ACCOUNT_FILE: z.string().optional(),
+  FIREBASE_PROJECT_ID: z.string().optional(),
+  /** The web app's public config, given to browsers. */
+  FIREBASE_WEB_API_KEY: z.string().optional(),
+  FIREBASE_MESSAGING_SENDER_ID: z.string().optional(),
+  FIREBASE_APP_ID: z.string().optional(),
+  /** The public Web Push certificate key from the Firebase console. */
+  FIREBASE_VAPID_KEY: z.string().optional(),
   LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).default("info"),
   OTEL_EXPORTER_OTLP_ENDPOINT: z.string().optional(),
 });

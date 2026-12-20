@@ -2,7 +2,21 @@ import { getSessionCookie } from "better-auth/cookies";
 import { NextResponse, type NextRequest } from "next/server";
 import { contentSecurityPolicy, HSTS, newNonce } from "@/lib/security-headers";
 
-const PUBLIC_PREFIXES = ["/sign-in", "/forgot-password", "/reset-password", "/api/auth", "/api/health"];
+const PUBLIC_PREFIXES = [
+  "/sign-in",
+  "/forgot-password",
+  "/reset-password",
+  "/unsubscribe",
+  "/api/auth",
+  "/api/health",
+  "/api/notifications/unsubscribe",
+  // Served to browsers before sign-in: the app manifest, its icons and the push service worker.
+  "/manifest.webmanifest",
+  "/apple-icon.png",
+  "/icon-192.png",
+  "/icon-512.png",
+  "/push-sw.js",
+];
 
 /**
  * Sets a per-request Content Security Policy (Next reads the nonce from the request's header and
@@ -13,7 +27,11 @@ export function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
   const nonce = newNonce();
   const https = (process.env.ATALAYA_PUBLIC_URL ?? "").startsWith("https:");
-  const csp = contentSecurityPolicy(nonce, { dev: process.env.NODE_ENV === "development", https });
+  const csp = contentSecurityPolicy(nonce, {
+    dev: process.env.NODE_ENV === "development",
+    https,
+    push: !!process.env.FIREBASE_PROJECT_ID,
+  });
   const secure = (res: NextResponse) => {
     res.headers.set("Content-Security-Policy", csp);
     if (https) res.headers.set("Strict-Transport-Security", HSTS);

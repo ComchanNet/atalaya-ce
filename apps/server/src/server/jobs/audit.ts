@@ -3,6 +3,7 @@ import { verifyAuditChain, type ChainCheck, type Database } from "@atalaya/db";
 import { Queue, Worker, type ConnectionOptions } from "bullmq";
 import type { Redis } from "ioredis";
 import type { Logger } from "pino";
+import { emit } from "../notifications/queue";
 
 export const AUDIT_QUEUE = "audit";
 export const VERIFY_SCHEDULER = "audit-verify";
@@ -35,8 +36,19 @@ export async function checkAuditChain(
     const r = await verifyAuditChain(db);
     const state: ChainState = { ...r, checkedAt: new Date().toISOString() };
     await redis.set(STATE_KEY, JSON.stringify(state));
-    if (!r.ok) opts.logger?.error({ broken: r.broken }, "audit chain check failed");
-    else opts.logger?.info({ checked: r.checked }, "audit chain verified");
+    if (!r.ok) {
+      opts.logger?.error({ broken: r.broken }, "audit chain check failed");
+      await emit(
+        redis,
+        {
+          event: "admin.audit_chain_broken",
+          details: { rowId: r.broken?.id ?? 0, reason: r.broken?.reason ?? "hash" },
+          // Once a day at most, however often the check runs.
+          dedupKey: `admin.audit_chain_broken:${state.checkedAt.slice(0, 10)}`,
+        },
+        opts.logger,
+      );
+    } else opts.logger?.info({ checked: r.checked }, "audit chain verified");
     return state;
   } finally {
     await redis.del(LOCK_KEY);

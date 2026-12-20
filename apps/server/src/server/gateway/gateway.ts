@@ -46,6 +46,7 @@ import { unseal, type SealKey } from "../secrets";
 import { observersForEdge } from "../services/brokers";
 import type { SealedCommand } from "../services/edges";
 import { onRepeaterCommandFinished, onTrustReport } from "../services/repeaters";
+import { edgeConnected, edgeDisconnected, radioLinkChanged } from "../notifications/alerts";
 import { pendingRoute, recordCommandRoute } from "../services/routes";
 import { edgeKeyMatches, parseEdgeKey } from "./keys";
 
@@ -249,6 +250,9 @@ export function createGateway(deps: GatewayDeps): Gateway {
         .set({ linkStatus: "disconnected", linkError: null, linkChangedAt: new Date() })
         .where(and(eq(radios.edgeId, c.edgeId), ne(radios.linkStatus, "disconnected")));
       void notify(c, { kind: "edge", id: c.edgeId });
+      void edgeDisconnected({ db, redis, logger: log }, c.edgeId).catch((err: Error) =>
+        log.warn({ edgeId: c.edgeId, err: err.message }, "could not schedule the offline check"),
+      );
     }
   }
 
@@ -351,6 +355,9 @@ export function createGateway(deps: GatewayDeps): Gateway {
       .where(eq(edges.id, c.edgeId));
     c.ready = true;
     c.protocolVersion = hello.protocolVersion;
+    void edgeConnected({ db, redis, logger: log }, c.edgeId).catch((err: Error) =>
+      log.warn({ edgeId: c.edgeId, err: err.message }, "could not clear the offline alert"),
+    );
     send(c, "welcome", {
       edgeId: c.edgeId,
       heartbeatMs: HEARTBEAT_INTERVAL_MS,
@@ -464,6 +471,9 @@ export function createGateway(deps: GatewayDeps): Gateway {
         ...(state === "connected" ? { lastConnectedAt: now } : {}),
       })
       .where(and(eq(radios.id, radioId), eq(radios.edgeId, c.edgeId)));
+    void radioLinkChanged({ db, redis, logger: log }, radioId, state === "connected", now).catch(
+      (err: Error) => log.warn({ radioId, err: err.message }, "could not track the radio's link"),
+    );
   }
 
   /** Hides secrets in replies (a password read back or echoed) before anything is stored. */

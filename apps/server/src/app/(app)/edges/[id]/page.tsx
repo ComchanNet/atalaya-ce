@@ -30,7 +30,9 @@ import { env } from "@/env";
 import { NodesHeard } from "./nodes-heard";
 import { shortKey, timeAgo } from "@/lib/format";
 import { describeContacts } from "@/lib/radio-contacts";
+import { MuteButton } from "@/components/mute-button";
 import { requireUser } from "@/server/auth/session";
+import { isMuted } from "@/server/notifications/noise";
 import { db } from "@/server/db";
 import { edgesOnline } from "@/server/gateway/bus";
 import { redis } from "@/server/redis";
@@ -219,13 +221,20 @@ export default async function EdgePage({ params }: { params: Promise<{ id: strin
           </>
         }
         actions={
-          <KeyActions
-            edgeId={edge.id}
-            name={edge.name}
-            revoked={revoked}
-            publicUrl={env().ATALAYA_PUBLIC_URL}
-            image={env().ATALAYA_EDGE_IMAGE}
-          />
+          <>
+            <MuteButton
+              type="edge"
+              id={edge.id}
+              muted={await isMuted(db(), user.id, { type: "edge", id: edge.id })}
+            />
+            <KeyActions
+              edgeId={edge.id}
+              name={edge.name}
+              revoked={revoked}
+              publicUrl={env().ATALAYA_PUBLIC_URL}
+              image={env().ATALAYA_EDGE_IMAGE}
+            />
+          </>
         }
       />
 

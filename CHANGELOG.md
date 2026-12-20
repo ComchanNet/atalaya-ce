@@ -5,6 +5,48 @@ Versions are `YY.MM.CC`: the year, the month, and the commit's number that month
 (the newest that month) and `latest`. A GitHub release is a `vYY.MM.CC` tag on one of those
 commits; its notes start with the section here headed with that version.
 
+## Unreleased
+
+### Notifications
+
+- A new Settings → Notifications page (also in the account menu) lets each person choose which
+  notifications they get by email. Every notification email says why it was sent and has a link
+  to stop that kind of email, plus a one-click unsubscribe header that mail apps show as a button.
+  Unsubscribing asks first in the browser, so link scanners cannot turn emails off.
+- The email when a property or repeater is shared with you is now the first notification. It
+  stays on by default, can be turned off, and is no longer sent if your access was removed before
+  it went out. Notifications are queued and retried, and each one is sent once.
+- Changing a notification setting or unsubscribing is recorded in the audit log.
+- New notifications, each off until you turn it on:
+  - **A repeater stops answering:** it has not answered for the time you choose (12 hours by
+    default, from 2 hours to 7 days), while its radio and edge were online and its readings got no
+    reply. Each person sets their own time. Everyone who was told hears when it answers again.
+    A heard advert does not count as an answer.
+  - **A repeater's battery is low:** 20% or less, and again when it is back to 25%.
+  - **An edge goes offline:** after 5 minutes, so restarts and short drops send nothing, and
+    again when it reconnects. Its radios and repeaters are not announced separately.
+  - **A radio disconnects:** after 5 minutes on an online edge, and again when it reconnects.
+  - **Someone changes a repeater's settings**, for those who can see them, naming the settings
+    but not their values; and **your settings change does not take**, when it was only partly
+    applied or not at all.
+  - **The audit log check fails**, for site admins, at most once a day.
+- Times in notification emails are written in your time zone.
+- **Push notifications** through Firebase Cloud Messaging, when the server is set up for it
+  (see the operations guide). Turn push on in each browser from Settings → Notifications, then
+  choose which notifications to get by push next to email. Your devices are listed there, with
+  Remove and a test notification. A problem and its recovery replace each other on a device.
+- Atalaya can be added to a phone's Home Screen, which iPhone and iPad need for push.
+- Signing out stops push to that browser, so the next person to use it does not get your
+  notifications.
+- **Mute a repeater or an edge** from its page: you hear nothing about it on any channel. Muting
+  an edge covers its radios. Your mutes are listed in Settings → Notifications, with Unmute.
+- **Quiet hours:** push notifications wait until they end, then arrive as one summary. Email is
+  still sent at once. Set them on your own clock.
+- **Limits:** at most 20 push notifications in 10 minutes and 30 emails an hour. Push beyond
+  the limit is summarised when the 10 minutes end; email beyond it arrives as one digest at the
+  end of the hour.
+- Notifications older than 90 days, and push devices not seen for 60 days, are removed nightly.
+
 ## 26.12.35
 
 The second release: how radios reach each repeater, region scopes, MQTT observers, settings only

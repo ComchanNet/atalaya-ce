@@ -30,6 +30,7 @@ export class PostalMailer implements Mailer {
     message.plainBody(email.text);
     message.htmlBody(email.html);
     if (email.tag) message.tag(email.tag);
+    for (const [key, value] of Object.entries(email.headers ?? {})) message.header(key, value);
     let result;
     try {
       result = await message.send();

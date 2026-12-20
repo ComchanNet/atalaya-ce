@@ -9,12 +9,12 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "tsx server.ts",
-    "build": "next build && node scripts/build-server.mjs",
+    "dev": "node scripts/build-sw.mjs && tsx server.ts",
+    "build": "node scripts/build-sw.mjs && next build && node scripts/build-server.mjs",
     "start": "node dist/server.js",
     "migrate": "tsx src/migrate.ts",
     "lint": "eslint .",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p sw/tsconfig.json",
     "test": "vitest run"
   },
   "dependencies": {
@@ -24,6 +24,7 @@
     "@atalaya/driver-meshcore": "workspace:*",
     "@atalaya/mailer": "workspace:*",
     "@atalaya/protocol": "workspace:*",
+    "@atalaya/push": "workspace:*",
     "@atech/postal": "^1.0.0",
     "@opentelemetry/api": "^1.10.0",
     "@opentelemetry/exporter-metrics-otlp-http": "^0.303.0",
@@ -38,6 +39,8 @@
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "drizzle-orm": "^0.45.4",
+    "firebase": "^12.19.0",
+    "firebase-admin": "^13.10.0",
     "ioredis": "^6.2.0",
     "lucide-react": "^1.94.0",
     "next": "^16.5.3",

@@ -12,6 +12,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { authClient } from "@/lib/auth-client";
+import { forgetPushOnSignOut } from "@/lib/push-sign-out";
 
 function initials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -94,6 +95,9 @@ export function TopBar({
             <Link href="/settings/account">Profile &amp; account</Link>
           </DropdownMenuItem>
           <DropdownMenuItem asChild>
+            <Link href="/settings/notifications">Notifications</Link>
+          </DropdownMenuItem>
+          <DropdownMenuItem asChild>
             <Link href="/edges">Connected radios</Link>
           </DropdownMenuItem>
           {siteAdmin ? (
@@ -108,6 +112,7 @@ export function TopBar({
           <DropdownMenuItem
             destructive
             onSelect={async () => {
+              await forgetPushOnSignOut();
               await authClient.signOut();
               router.replace("/sign-in");
               router.refresh();

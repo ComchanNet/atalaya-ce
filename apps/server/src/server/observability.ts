@@ -38,6 +38,19 @@ function createInstruments() {
       description: "HTTP requests served, by method, area and status class",
       unit: "ms",
     }),
+    notificationsEmitted: meter.createCounter("atalaya.notifications.emitted", {
+      description: "Notifications queued for sending, by event",
+    }),
+    notificationsDelivered: meter.createCounter("atalaya.notifications.delivered", {
+      description: "Notifications finished on a channel, by channel and status (sent, held, failed, …)",
+    }),
+    pushTokensPruned: meter.createCounter("atalaya.push.tokens_pruned", {
+      description: "Push devices forgotten because Firebase said their token is dead",
+    }),
+    sweepDuration: meter.createHistogram("atalaya.notifications.sweep.duration", {
+      description: "How long the sweep for repeaters that stopped answering took",
+      unit: "ms",
+    }),
   };
 }
 
@@ -61,6 +74,18 @@ export const instruments = {
   },
   get httpDuration() {
     return lazy("httpDuration");
+  },
+  get notificationsEmitted() {
+    return lazy("notificationsEmitted");
+  },
+  get notificationsDelivered() {
+    return lazy("notificationsDelivered");
+  },
+  get pushTokensPruned() {
+    return lazy("pushTokensPruned");
+  },
+  get sweepDuration() {
+    return lazy("sweepDuration");
   },
 };
 

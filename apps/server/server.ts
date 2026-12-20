@@ -11,6 +11,10 @@ import { bootstrapAdmin } from "./src/server/auth/bootstrap";
 import { db } from "./src/server/db";
 import { createGateway, type Gateway } from "./src/server/gateway/gateway";
 import { startMailWorker } from "./src/server/jobs/mail";
+import { markEmail, startNotificationWorker } from "./src/server/jobs/notifications";
+import { startPushWorker } from "./src/server/jobs/push";
+import { pushEnabled, pushSender } from "./src/server/push";
+import { unsubscribeKeyFrom } from "./src/server/notifications/unsubscribe";
 import { startAuditWorker } from "./src/server/jobs/audit";
 import { startTelemetryWorker } from "./src/server/jobs/telemetry";
 import { deliver } from "./src/server/mail";
@@ -23,6 +27,7 @@ import { startObservability } from "./src/server/observability-sdk";
 import { redis } from "./src/server/redis";
 import { context, SpanKind, SpanStatusCode, trace } from "@opentelemetry/api";
 import { Queue, type ConnectionOptions } from "bullmq";
+import { sql } from "drizzle-orm";
 
 async function main() {
   // In development, read apps/server/.env (production gets its environment from the container).
@@ -85,6 +90,8 @@ async function main() {
     upgradeNext = app.getUpgradeHandler();
   }
   let mailWorker: ReturnType<typeof startMailWorker> | undefined;
+  let notificationWorker: ReturnType<typeof startNotificationWorker> | undefined;
+  let pushWorker: ReturnType<typeof startPushWorker> | undefined;
   let telemetryWorker: ReturnType<typeof startTelemetryWorker> | undefined;
   let auditWorker: ReturnType<typeof startAuditWorker> | undefined;
   if (e.ATALAYA_ROLE !== "web") {
@@ -92,7 +99,24 @@ async function main() {
       connection: redis().duplicate({ maxRetriesPerRequest: null }),
       logger: log,
       deliver,
+      markNotification: (id, status) => markEmail(db(), id, status),
     });
+    notificationWorker = startNotificationWorker({
+      connection: redis().duplicate({ maxRetriesPerRequest: null }),
+      db: db(),
+      redis: redis(),
+      logger: log,
+      publicUrl: e.ATALAYA_PUBLIC_URL,
+      unsubscribeKey: unsubscribeKeyFrom(e.BETTER_AUTH_SECRET),
+      pushEnabled: pushEnabled(),
+    });
+    pushWorker = startPushWorker({
+      connection: redis().duplicate({ maxRetriesPerRequest: null }),
+      db: db(),
+      sender: pushSender(),
+      logger: log,
+    });
+    log.info({ push: pushSender().kind }, pushEnabled() ? "push notifications on" : "push notifications off");
     telemetryWorker = startTelemetryWorker({
       connection: redis().duplicate({ maxRetriesPerRequest: null }),
       db: db(),
@@ -105,7 +129,7 @@ async function main() {
       redis: redis(),
       logger: log,
     });
-    const queues = ["mail", "telemetry", "audit"].map(
+    const queues = ["mail", "notifications", "push", "telemetry", "audit"].map(
       (name) => new Queue(name, { connection: redis() as unknown as ConnectionOptions }),
     );
     observe("atalaya.queue.jobs", "Jobs in each queue, by state", async () => {
@@ -116,7 +140,17 @@ async function main() {
       }
       return out;
     });
-    log.info("worker role enabled: mail queue, telemetry schedule, audit chain check");
+    observe(
+      "atalaya.notifications.unreachable_open",
+      "Repeaters someone has been told stopped answering, and that have not answered since",
+      async () => {
+        const r = await db().execute<{ n: number }>(
+          sql`SELECT count(DISTINCT resource_id)::int AS n FROM user_alert_states WHERE condition = 'repeater.unreachable'`,
+        );
+        return r.rows[0]?.n ?? 0;
+      },
+    );
+    log.info("worker role enabled: mail and notification queues, telemetry schedule, audit chain check");
   }
 
   const server = createServer((req, res) => {
@@ -181,6 +215,8 @@ async function main() {
     void (async () => {
       // Close edge sockets first (code 1012) so edges move to another replica.
       await gateway?.close().catch(() => undefined);
+      await notificationWorker?.close().catch(() => undefined);
+      await pushWorker?.close().catch(() => undefined);
       await mailWorker?.close().catch(() => undefined);
       await telemetryWorker?.close().catch(() => undefined);
       await auditWorker?.close().catch(() => undefined);

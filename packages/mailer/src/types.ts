@@ -5,6 +5,8 @@ export interface OutgoingEmail {
   html: string;
   /** Postal tag, used for filtering in Postal's UI. */
   tag?: string;
+  /** Extra headers, such as List-Unsubscribe. */
+  headers?: Record<string, string>;
 }
 
 export interface SendOutcome {

@@ -14,7 +14,7 @@ import { grants, properties, repeaters, users } from "@atalaya/db";
 import { and, asc, eq, ilike, inArray, or } from "drizzle-orm";
 import { ConflictError, ForbiddenError, NotFoundError, requireResource } from "../dal";
 import { publishUserEvent } from "../gateway/bus";
-import { enqueueMail } from "../jobs/mail";
+import { emit } from "../notifications/queue";
 import { audit } from "./audit";
 import type { Ctx } from "./edges";
 
@@ -138,18 +138,14 @@ export async function share(ctx: Ctx, resource: ResourceRef, identifier: string,
 
   if (!existing) {
     const [actor] = await ctx.db.select({ name: users.name }).from(users).where(eq(users.id, ctx.userId));
-    const path = resource.type === "property" ? `/properties/${resource.id}` : `/repeaters/${resource.id}`;
-    await enqueueMail(ctx.redis, {
-      kind: "share_notice",
-      input: {
-        to: target.email,
-        name: target.name,
-        sharedBy: actor?.name ?? "Someone",
-        resourceKind: resource.type,
-        resourceName: r.name,
-        role,
-        url: `${(ctx.publicUrl ?? "").replace(/\/$/, "")}${path}`,
-      },
+    // Sent by email by default; the grantee can turn it off in their notification settings.
+    await emit(ctx.redis, {
+      event: "share.received",
+      details: { sharedBy: actor?.name ?? "Someone", resourceName: r.name, role },
+      resource,
+      userIds: [target.id],
+      actorId: ctx.userId,
+      dedupKey: `share.received:${grant!.id}`,
     });
   }
   await publishUserEvent(ctx.redis, target.id, { kind: resource.type, id: resource.id });

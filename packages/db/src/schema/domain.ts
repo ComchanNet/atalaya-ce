@@ -51,7 +51,25 @@ export const radioLinkStatus = pgEnum("radio_link_status", [
 export const commandPriority = pgEnum("command_priority", ["interactive", "apply", "read", "telemetry"]);
 export const resourceType = pgEnum("resource_type", ["property", "repeater"]);
 export const grantRole = pgEnum("grant_role", ["admin", "editor", "viewer"]);
-export const emailKind = pgEnum("email_kind", ["account_setup", "password_reset", "share_notice"]);
+export const emailKind = pgEnum("email_kind", [
+  "account_setup",
+  "password_reset",
+  "share_notice",
+  "notification",
+]);
+/**
+ * Where a notification stands on one channel. `none`: the user has that channel off. `held`: kept
+ * back by quiet hours or a rate limit, to go out later in a summary (push) or digest (email).
+ */
+export const notificationChannelStatus = pgEnum("notification_channel_status", [
+  "none",
+  "queued",
+  "sent",
+  "logged",
+  "failed",
+  "skipped",
+  "held",
+]);
 export const emailStatus = pgEnum("email_status", ["sent", "failed", "logged"]);
 export const snapshotSource = pgEnum("snapshot_source", ["read", "apply", "verify", "drift"]);
 export const changeSetStatus = pgEnum("change_set_status", [
@@ -234,6 +252,11 @@ export const repeaters = pgTable(
     /** Why the repeater is in its status, in words for the owner (e.g. the enrolment error). */
     statusDetail: text(),
     lastSeenAt: tstz(),
+    /**
+     * The last time the repeater answered a request through its radio. Unlike lastSeenAt, a heard
+     * advert does not move it: a repeater that adverts but does not answer is still unreachable.
+     */
+    lastReplyAt: tstz(),
     createdAt: createdAt(),
     // How the radio reaches the repeater. See repeater_routes for every route it has used.
     /** The route the radio held after the last command, as the edge read it. */
@@ -247,7 +270,12 @@ export const repeaters = pgTable(
     /** Routes tried and left since the last command that got a reply, by route key. */
     routeTried: jsonb().$type<string[]>().notNull().default([]),
   },
-  (t) => [index().on(t.radioId), index().on(t.propertyId), unique().on(t.ownerId, t.technology, t.publicKey)],
+  (t) => [
+    index().on(t.radioId),
+    index().on(t.propertyId),
+    index().on(t.lastReplyAt),
+    unique().on(t.ownerId, t.technology, t.publicKey),
+  ],
 );
 
 /**
@@ -305,6 +333,145 @@ export const emailDeliveries = pgTable(
     createdAt: createdAt(),
   },
   (t) => [index().on(t.toEmail)],
+);
+
+/**
+ * A user's choice of channels for one notification event (see the server's catalogue). A missing
+ * row means the event's defaults; rows are written only when the user changes something.
+ */
+export const notificationPreferences = pgTable(
+  "notification_preferences",
+  {
+    userId: text()
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    event: text().notNull(),
+    email: boolean().notNull(),
+    push: boolean().notNull(),
+    /** `repeater.unreachable` only: hours without an answer before it is sent. Null: the default. */
+    thresholdHours: integer(),
+    updatedAt: tstz().notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.event] })],
+);
+
+/** A repeater or edge one user hears nothing about, whatever their preferences. */
+export const notificationMutes = pgTable(
+  "notification_mutes",
+  {
+    userId: text()
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /** `repeater` or `edge`. Muting an edge covers its radios too. */
+    resourceType: text().notNull(),
+    resourceId: text().notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.resourceType, t.resourceId] })],
+);
+
+/** A user's notification settings that are not per event. */
+export const notificationSettings = pgTable("notification_settings", {
+  userId: text()
+    .primaryKey()
+    .references(() => users.id, { onDelete: "cascade" }),
+  /** Quiet hours, in minutes after midnight on `quietZone`'s clock. Both null: none. */
+  quietStart: integer(),
+  quietEnd: integer(),
+  /** The zone quiet hours were set in: the user's own, or their browser's when theirs is automatic. */
+  quietZone: text(),
+  updatedAt: tstz().notNull().defaultNow(),
+});
+
+/**
+ * Conditions that are announced once when they start and once when they end (an edge offline, a
+ * low battery). Kept in Postgres so a lost Redis or a restart does not announce one twice.
+ */
+export const alertStates = pgTable(
+  "alert_states",
+  {
+    resourceType: text().notNull(),
+    resourceId: text().notNull(),
+    condition: text().notNull(),
+    active: boolean().notNull(),
+    startedAt: tstz().notNull(),
+    clearedAt: tstz(),
+  },
+  (t) => [primaryKey({ columns: [t.resourceType, t.resourceId, t.condition] })],
+);
+
+/**
+ * Conditions whose threshold each user sets (a repeater quiet for longer than they chose). A row
+ * means the user was told; it is deleted when the condition ends, and they hear that too.
+ */
+export const userAlertStates = pgTable(
+  "user_alert_states",
+  {
+    userId: text()
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    resourceType: text().notNull(),
+    resourceId: text().notNull(),
+    condition: text().notNull(),
+    /** When the condition began, such as the repeater's last answer. */
+    startedAt: tstz().notNull(),
+    notifiedAt: tstz().notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.resourceType, t.resourceId, t.condition] }),
+    index().on(t.resourceType, t.resourceId, t.condition),
+  ],
+);
+
+/**
+ * A browser or Home Screen app that gets a user's push notifications, by its Firebase Cloud
+ * Messaging token. The token is never logged or audited; the label and id are.
+ */
+export const pushDevices = pgTable(
+  "push_devices",
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    userId: text()
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    token: text().notNull().unique(),
+    /** Such as "Chrome on Linux". */
+    label: text().notNull(),
+    userAgent: text(),
+    createdAt: createdAt(),
+    /** When the browser last confirmed its token (weekly at most). */
+    lastSeenAt: tstz().notNull().defaultNow(),
+    lastSentAt: tstz(),
+    lastError: text(),
+    /** Failed sends in a row; at 5 the device is disabled. */
+    failures: integer().notNull().default(0),
+    disabledAt: tstz(),
+  },
+  (t) => [index().on(t.userId)],
+);
+
+/** One notification to one user, with where it stands on each channel. */
+export const notifications = pgTable(
+  "notifications",
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    userId: text()
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    event: text().notNull(),
+    resourceType: text(),
+    resourceId: text(),
+    title: text().notNull(),
+    body: text().notNull(),
+    /** A path inside the app, such as /repeaters/<id>. */
+    link: text(),
+    /** One notification per user per occurrence: a retried job finds its rows already there. */
+    dedupKey: text().notNull(),
+    emailStatus: notificationChannelStatus().notNull().default("none"),
+    pushStatus: notificationChannelStatus().notNull().default("none"),
+    createdAt: createdAt(),
+  },
+  (t) => [unique().on(t.userId, t.dedupKey), index().on(t.createdAt)],
 );
 
 export const configSnapshots = pgTable(

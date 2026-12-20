@@ -11,6 +11,8 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ActionButton } from "@/components/action-button";
 import { CooldownButton } from "@/components/cooldown-button";
+import { MuteButton } from "@/components/mute-button";
+import { isMuted } from "@/server/notifications/noise";
 import { cooldownLeft } from "@/server/services/cooldown";
 import { latestTelemetry, telemetryInFlight } from "@/server/services/telemetry";
 import { CurrentState } from "./current-state";
@@ -160,6 +162,7 @@ export default async function RepeaterPage({
   const detail = await repeaterDetail(ctx.db, ctx.userId, id);
   if (!detail) notFound();
   const { repeater: rep, radio, edge, snapshot, history, role, property, owner } = detail;
+  const muted = await isMuted(ctx.db, ctx.userId, { type: "repeater", id: rep.id });
   const caps = capabilitiesOf(role);
   const isOwner = role === "owner";
   const [readCooldownMs, telemetryCooldownMs, units, telemetry, collecting] = await Promise.all([
@@ -292,25 +295,28 @@ export default async function RepeaterPage({
             <span className="break-all font-mono text-xs text-primary-strong">{rep.publicKey}</span>
           </p>
         </div>
-        {trusted && (caps.has("repeater:advert") || caps.has("repeater:reboot")) ? (
-          <div className="flex flex-wrap gap-2">
-            {caps.has("repeater:advert") ? (
-              <ActionButton action={sendAdvertAction} fields={{ repeaterId: rep.id }} disabled={busy}>
-                Send advert
-              </ActionButton>
-            ) : null}
-            {caps.has("repeater:reboot") ? (
-              <ActionButton
-                action={rebootAction}
-                fields={{ repeaterId: rep.id }}
-                disabled={busy}
-                confirm={`Reboot ${rep.name}? It stops repeating for about a minute.`}
-              >
-                Reboot
-              </ActionButton>
-            ) : null}
-          </div>
-        ) : null}
+        <div className="flex flex-wrap gap-2">
+          <MuteButton type="repeater" id={rep.id} muted={muted} />
+          {trusted && (caps.has("repeater:advert") || caps.has("repeater:reboot")) ? (
+            <>
+              {caps.has("repeater:advert") ? (
+                <ActionButton action={sendAdvertAction} fields={{ repeaterId: rep.id }} disabled={busy}>
+                  Send advert
+                </ActionButton>
+              ) : null}
+              {caps.has("repeater:reboot") ? (
+                <ActionButton
+                  action={rebootAction}
+                  fields={{ repeaterId: rep.id }}
+                  disabled={busy}
+                  confirm={`Reboot ${rep.name}? It stops repeating for about a minute.`}
+                >
+                  Reboot
+                </ActionButton>
+              ) : null}
+            </>
+          ) : null}
+        </div>
       </header>
 
       {rep.status === "pending" ? (

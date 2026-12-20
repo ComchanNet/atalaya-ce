@@ -21,6 +21,17 @@ describe("content security policy", () => {
     expect(contentSecurityPolicy("n", { dev: false, https: false })).not.toContain("unsafe-eval");
   });
 
+  it("lets the browser reach Firebase's token services only when push is set up", () => {
+    const connect = (push: boolean) =>
+      contentSecurityPolicy("n", { dev: false, https: true, push })
+        .split("; ")
+        .find((x) => x.startsWith("connect-src "))!;
+    expect(connect(false)).toBe("connect-src 'self'");
+    expect(connect(true)).toBe(
+      "connect-src 'self' https://fcmregistrations.googleapis.com https://firebaseinstallations.googleapis.com",
+    );
+  });
+
   it("makes a fresh 128-bit nonce each time", () => {
     const a = newNonce();
     expect(atob(a)).toHaveLength(16);

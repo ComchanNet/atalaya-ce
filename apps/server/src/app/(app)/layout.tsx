@@ -3,12 +3,14 @@ import type { TransportConfig } from "@atalaya/protocol";
 import { and, asc, eq, inArray } from "drizzle-orm";
 import { cookies } from "next/headers";
 import { AppShell } from "@/components/app-shell";
+import { PushKeeper } from "@/components/push-keeper";
 import type { MenuRadio } from "@/components/side-nav";
 import { MENU_COOKIE } from "@/lib/menu";
 import { isSiteAdmin } from "@/server/auth/access";
 import { requireUser } from "@/server/auth/session";
 import { db } from "@/server/db";
 import { edgesOnline } from "@/server/gateway/bus";
+import { pushWebConfig } from "@/server/push";
 import { redis } from "@/server/redis";
 
 const transportName = { usb: "USB", tcp: "TCP", simulated: "Simulated" } as const;
@@ -52,6 +54,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
       menuCollapsed={jar.get(MENU_COOKIE)?.value === "collapsed"}
       radios={radioList}
     >
+      <PushKeeper config={pushWebConfig()} userId={user.id} />
       {children}
     </AppShell>
   );

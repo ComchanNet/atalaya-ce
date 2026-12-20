@@ -13,6 +13,7 @@ COPY pnpm-lock.yaml pnpm-workspace.yaml package.json .pnpmfile.cjs ./
 COPY apps/server/package.json apps/server/
 COPY packages/db/package.json packages/db/
 COPY packages/mailer/package.json packages/mailer/
+COPY packages/push/package.json packages/push/
 COPY packages/protocol/package.json packages/protocol/
 COPY packages/auth-policy/package.json packages/auth-policy/
 COPY packages/driver-core/package.json packages/driver-core/
@@ -22,6 +23,7 @@ RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
 COPY tsconfig.base.json eslint.config.mjs ./
 COPY packages/db packages/db
 COPY packages/mailer packages/mailer
+COPY packages/push packages/push
 COPY packages/protocol packages/protocol
 COPY packages/auth-policy packages/auth-policy
 COPY packages/driver-core packages/driver-core
@@ -35,6 +37,7 @@ RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
  && rm -rf /out/.next && cp -r apps/server/.next /out/.next && rm -rf /out/.next/cache \
  && node apps/server/scripts/relink-externals.mjs apps/server/.next /out \
  && cp -r apps/server/dist /out/dist \
+ && rm -rf /out/public && cp -r apps/server/public /out/public \
  && cp -r packages/db/drizzle /out/drizzle
 
 FROM node:${NODE_VERSION}-bookworm-slim AS runtime

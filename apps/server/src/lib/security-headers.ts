@@ -1,7 +1,16 @@
 // Content Security Policy and transport headers, set per request by the proxy. Pure, so the policy
 // is testable.
 
-export function contentSecurityPolicy(nonce: string, opts: { dev: boolean; https: boolean }): string {
+/** The Firebase services a browser talks to for push notifications: tokens and installations. */
+export const FIREBASE_PUSH_HOSTS = [
+  "https://fcmregistrations.googleapis.com",
+  "https://firebaseinstallations.googleapis.com",
+];
+
+export function contentSecurityPolicy(
+  nonce: string,
+  opts: { dev: boolean; https: boolean; push?: boolean },
+): string {
   const directives: [string, ...string[]][] = [
     ["default-src", "'self'"],
     // Next's scripts carry the nonce; 'strict-dynamic' lets them load their own chunks.
@@ -11,7 +20,8 @@ export function contentSecurityPolicy(nonce: string, opts: { dev: boolean; https
     ["img-src", "'self'", "data:", "blob:"],
     ["font-src", "'self'"],
     // Same-origin fetches and the event stream; the dev server's hot reload uses a WebSocket.
-    ["connect-src", "'self'", ...(opts.dev ? ["ws:"] : [])],
+    // With push set up, Firebase's token services too.
+    ["connect-src", "'self'", ...(opts.push ? FIREBASE_PUSH_HOSTS : []), ...(opts.dev ? ["ws:"] : [])],
     ["frame-ancestors", "'none'"],
     ["base-uri", "'self'"],
     ["form-action", "'self'"],

@@ -19,7 +19,13 @@ function Row({
   meta,
 }: {
   href:
-    "/edges" | "/properties" | "/settings/brokers" | "/settings/account" | "/admin/users" | "/admin/audit";
+    | "/edges"
+    | "/properties"
+    | "/settings/brokers"
+    | "/settings/notifications"
+    | "/settings/account"
+    | "/admin/users"
+    | "/admin/audit";
   title: string;
   body: string;
   meta?: React.ReactNode;
@@ -87,6 +93,11 @@ export default async function SettingsPage() {
               {b?.n ?? 0} {b?.n === 1 ? "broker" : "brokers"}
             </Badge>
           }
+        />
+        <Row
+          href="/settings/notifications"
+          title="Notifications"
+          body="Choose what Atalaya tells you about, and how."
         />
         <Row
           href="/settings/account"

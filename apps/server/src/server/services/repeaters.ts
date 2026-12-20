@@ -24,7 +24,14 @@ import { queueTelemetryFollowUp, scheduleTelemetry, unscheduleTelemetry } from "
 import { assertNotApplying, onApplyFinished } from "./config";
 import { onCliFinished } from "./cli";
 import { clearCooldown, startCooldown } from "./cooldown";
-import { recordTelemetry, TELEMETRY_TIMEOUT_MS, telemetryInFlight } from "./telemetry";
+import {
+  batteryPercent,
+  LOW_BATTERY_PERCENT,
+  recordTelemetry,
+  TELEMETRY_TIMEOUT_MS,
+  telemetryInFlight,
+} from "./telemetry";
+import { batteryReading, repeaterReplied } from "../notifications/alerts";
 import { requestCommand, type Ctx } from "./edges";
 import {
   commandRepeater,
@@ -304,16 +311,21 @@ export async function onRepeaterCommandFinished(db: Database, redis: Ctx["redis"
   if (!cmd?.repeaterId || ["queued", "sent", "acked"].includes(cmd.status)) return;
   const [rep] = await db.select().from(repeaters).where(eq(repeaters.id, cmd.repeaterId)).limit(1);
   if (!rep) return;
+  // Any step that got a reply means the repeater is answering.
+  const replies = ((cmd.result as { results?: Results } | null)?.results ?? []) as Results;
+  if (replies.some((r) => r.ok)) await repeaterReplied({ db, redis }, rep.id, cmd.completedAt ?? new Date());
   if (cmd.kind === "config.apply") {
     await onApplyFinished(db, redis, cmd.id);
     await notifyAudience(db, redis, rep.id);
     return;
   }
   if (cmd.kind === "telemetry") {
-    const outcome = await recordTelemetry(db, cmd.id);
+    const sample = await recordTelemetry(db, cmd.id);
     // A scheduled collection that failed on the mesh is asked again shortly (see FOLLOW_UPS).
-    if (cmd.origin === "scheduler" && (outcome === "timeout" || outcome === "error"))
+    if (cmd.origin === "scheduler" && (sample?.outcome === "timeout" || sample?.outcome === "error"))
       await queueTelemetryFollowUp(redis, rep.id, cmd.id);
+    const percent = batteryPercent(sample?.batteryMv);
+    if (percent !== null) await batteryReading({ db, redis }, rep, percent, LOW_BATTERY_PERCENT);
   }
   if (cmd.kind === "cli") {
     const { reread } = await onCliFinished(db, redis, cmd, rep);

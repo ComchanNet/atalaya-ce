@@ -1,6 +1,6 @@
 // Milestone 3 exit criteria, against real Postgres and Redis: viewer, editor and admin checks
 // through the services and the data access layer, sharing by property and by repeater, the owner
-// never removable, every grant change audited, and share notices sent through the mail queue.
+// never removable, every grant change audited, and share notices sent as notifications by email.
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
@@ -10,6 +10,7 @@ import {
   configSnapshots,
   createDatabase,
   grants,
+  notifications,
   radios,
   repeaters,
   users,
@@ -22,7 +23,20 @@ import pino from "pino";
 import { GenericContainer, type StartedTestContainer } from "testcontainers";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { accessibleRepeaters, ForbiddenError, NotFoundError, ConflictError } from "@/server/dal";
-import { pendingMail, startMailWorker } from "@/server/jobs/mail";
+import { startMailWorker } from "@/server/jobs/mail";
+import {
+  fanOut,
+  markEmail,
+  pendingNotifications,
+  startNotificationWorker,
+  type NotificationJob,
+} from "@/server/jobs/notifications";
+import { preferencesFor, setPreference, userPreferences } from "@/server/notifications/preferences";
+import {
+  readUnsubscribeToken,
+  unsubscribeKeyFrom,
+  unsubscribeToken,
+} from "@/server/notifications/unsubscribe";
 import * as edgesSvc from "@/server/services/edges";
 import * as props from "@/server/services/properties";
 import * as reps from "@/server/services/repeaters";
@@ -277,37 +291,121 @@ describe("audit and notices", () => {
     );
   });
 
-  it("queues a notice for each new grant and the worker sends it", async () => {
-    const queued = await pendingMail(redis);
-    const admin = queued.find((j) => j.input.to === "admin@example.com");
-    expect(admin?.input).toMatchObject({
-      role: "admin",
-      resourceKind: "repeater",
-      resourceName: "Hilltop",
-      sharedBy: "Owner",
-      url: `https://atalaya.test/repeaters/${repA}`,
+  it("queues a notice for each new grant and the workers send it by email", async () => {
+    const queued = await pendingNotifications(redis);
+    const toAdmin = queued.find((j) => j.userIds?.includes(ids.admin));
+    expect(toAdmin).toMatchObject({
+      event: "share.received",
+      details: { role: "admin", resourceName: "Hilltop", sharedBy: "Owner" },
+      resource: { type: "repeater", id: repA },
+      actorId: ids.owner,
     });
-    expect(
-      queued.some((j) => j.input.to === "propadmin@example.com" && j.input.resourceKind === "property"),
-    ).toBe(true);
+    expect(queued.some((j) => j.userIds?.includes(ids.propAdmin) && j.resource?.type === "property")).toBe(
+      true,
+    );
 
-    const sent: string[] = [];
-    const connection = redis.duplicate({ maxRetriesPerRequest: null });
-    const worker = startMailWorker({
-      connection,
-      logger: pino({ level: "silent" }),
-      deliver: async (_kind, email) => void sent.push(`${email.to}: ${email.subject}`),
+    const sent: { to: string; subject: string; text: string; headers?: Record<string, string> }[] = [];
+    const log = pino({ level: "silent" });
+    const conns = [0, 1].map(() => redis.duplicate({ maxRetriesPerRequest: null }));
+    const notifier = startNotificationWorker({
+      connection: conns[0]!,
+      db,
+      redis,
+      logger: log,
+      publicUrl: "https://atalaya.test",
+      unsubscribeKey: unsubscribeKeyFrom("x".repeat(32)),
     });
+    const mail = startMailWorker({
+      connection: conns[1]!,
+      logger: log,
+      deliver: async (_kind, email) => void sent.push(email),
+      markNotification: (id, status) => markEmail(db, id, status),
+    });
+    // Access removed before the notice went out (the stranger's grant, and the viewer, who removed
+    // their own) means the notice is not sent.
+    const expected = 3;
     try {
       const deadline = Date.now() + 15_000;
-      while (sent.length < queued.length && Date.now() < deadline)
-        await new Promise((r) => setTimeout(r, 100));
+      while (sent.length < expected && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
+      await new Promise((r) => setTimeout(r, 300));
     } finally {
-      await worker.close();
-      connection.disconnect();
+      await notifier.close();
+      await mail.close();
+      for (const c of conns) c.disconnect();
     }
-    expect(sent).toContain("admin@example.com: Owner shared Hilltop with you");
-    expect(sent).toHaveLength(queued.length);
+    const admin = sent.find((e) => e.to === "admin@example.com");
+    expect(admin?.subject).toBe("Owner shared Hilltop with you");
+    expect(admin?.text).toContain(`https://atalaya.test/repeaters/${repA}`);
+    expect(admin?.text).toContain("Owner added you to the repeater Hilltop as an Admin.");
+    expect(admin?.headers?.["List-Unsubscribe-Post"]).toBe("List-Unsubscribe=One-Click");
+    expect(admin?.headers?.["List-Unsubscribe"]).toMatch(
+      /^<https:\/\/atalaya\.test\/api\/notifications\/unsubscribe\?token=.+>$/,
+    );
+    expect(sent.map((e) => e.to).sort()).toEqual([
+      "admin@example.com",
+      "editor@example.com",
+      "propadmin@example.com",
+    ]);
+    const rows = await db.select().from(notifications).where(eq(notifications.userId, ids.admin));
+    expect(rows.map((r) => r.emailStatus)).toContain("sent");
+  });
+});
+
+describe("notifications", () => {
+  const key = unsubscribeKeyFrom("y".repeat(32));
+  const deps = () => ({
+    db,
+    redis,
+    logger: pino({ level: "silent" }),
+    publicUrl: "https://atalaya.test",
+    unsubscribeKey: key,
+  });
+  const share = (userIds: string[], dedupKey: string, actorId = ids.owner): NotificationJob => ({
+    event: "share.received",
+    details: { sharedBy: "Owner", resourceName: "Hilltop", role: "editor" },
+    resource: { type: "repeater", id: repA },
+    userIds,
+    actorId,
+    dedupKey,
+  });
+
+  it("uses the event's defaults until the user changes them", async () => {
+    expect((await preferencesFor(db, [ids.editor], "share.received")).get(ids.editor)).toEqual({
+      email: true,
+      push: false,
+    });
+    await setPreference(db, ids.editor, "share.received", "email", false);
+    expect((await userPreferences(db, ids.editor, ["share.received"]))["share.received"]).toEqual({
+      email: false,
+      push: false,
+    });
+    await setPreference(db, ids.editor, "share.received", "email", true);
+  });
+
+  it("sends once per user and occurrence, and never to the actor, the banned or anyone without access", async () => {
+    const job = share([ids.editor, ids.owner, ids.banned, ids.stranger], "test:once");
+    expect(await fanOut(deps(), job)).toBe(1);
+    expect(await fanOut(deps(), job)).toBe(0);
+    const rows = await db.select().from(notifications).where(eq(notifications.dedupKey, "test:once"));
+    expect(rows.map((r) => r.userId)).toEqual([ids.editor]);
+    expect(rows[0]).toMatchObject({ title: "Hilltop was shared with you", link: `/repeaters/${repA}` });
+  });
+
+  it("sends nothing to a user who turned the email off", async () => {
+    await setPreference(db, ids.admin, "share.received", "email", false);
+    expect(await fanOut(deps(), share([ids.admin], "test:off"))).toBe(0);
+    await setPreference(db, ids.admin, "share.received", "email", true);
+  });
+
+  it("signs unsubscribe tokens for one user and one event", () => {
+    const token = unsubscribeToken(key, ids.admin, "share.received");
+    expect(readUnsubscribeToken(key, token)).toEqual({ userId: ids.admin, event: "share.received" });
+    expect(readUnsubscribeToken(unsubscribeKeyFrom("z".repeat(32)), token)).toBeNull();
+    const [body, sig] = token.split(".");
+    const forged = `${Buffer.from(`${ids.owner}\nshare.received`).toString("base64url")}.${sig}`;
+    expect(readUnsubscribeToken(key, forged)).toBeNull();
+    expect(readUnsubscribeToken(key, `${body}`)).toBeNull();
+    expect(readUnsubscribeToken(key, "")).toBeNull();
   });
 });
 
