@@ -8,3 +8,8 @@ onlyBuiltDependencies:
   - esbuild
   - sharp
   - unrs-resolver
+
+# Security floors for transitive dependencies.
+overrides:
+  # The browser Firebase SDK's Firestore (not used) pins grpc-js 1.9, affected by CVE-2026-101916.
+  "@grpc/grpc-js@<1.14.5": ">=1.14.5"
