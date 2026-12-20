@@ -5,7 +5,10 @@ Versions are `YY.MM.CC`: the year, the month, and the commit's number that month
 (the newest that month) and `latest`. A GitHub release is a `vYY.MM.CC` tag on one of those
 commits; its notes start with the section here headed with that version.
 
-## Unreleased
+## 26.12.35
+
+The second release: how radios reach each repeater, region scopes, MQTT observers, settings only
+some boards have, retries for every command over LoRa, and times on each viewer's own clock.
 
 ### Paths to repeaters
 
