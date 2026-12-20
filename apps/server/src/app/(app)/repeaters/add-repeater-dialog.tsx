@@ -421,7 +421,7 @@ export function AddRepeaterDialog({
               <p className="flex-[1_1_220px] text-xs text-muted-foreground">
                 {step === 1
                   ? "The radio must be connected; its edge sends the login over LoRa."
-                  : "The login can take a minute or two over LoRa."}
+                  : "The login can take a few minutes over LoRa: a repeater ignores a wrong password, so it is tried again first."}
               </p>
               <div className="flex gap-2">
                 {step === 1 ? (

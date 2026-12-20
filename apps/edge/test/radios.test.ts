@@ -2,11 +2,12 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import type { MessageType, Payload } from "@atalaya/protocol";
+import type { MessageType, Operation, Payload } from "@atalaya/protocol";
+import { OperationError, type RuntimeFactory } from "@atalaya/driver-core";
 import pino from "pino";
 import { describe, expect, it } from "vitest";
 import { Outbox } from "../src/outbox";
-import { RadioManager } from "../src/radio/manager";
+import { RadioManager, runtimes } from "../src/radio/manager";
 import { RadioQueue } from "../src/radio/queue";
 import { meshcoreFactory, SIM_ADMIN_PASSWORD, simulateRadio } from "@atalaya/driver-meshcore/edge";
 
@@ -323,4 +324,96 @@ describe("radio check", () => {
     await waitFor(() => (mgr.links.get(radioId)?.state === "connected" ? true : undefined), 8000);
     await mgr.stop();
   }, 15_000);
+});
+
+describe("steps with a retry", () => {
+  it("are tried again after a pause while they get no reply, and not after an error reply", async () => {
+    // The simulated radio, with steps answered by a script (a CLI line by its command, any other
+    // step by its kind): each fails with the codes listed for it, in turn, then answers.
+    const script: Record<string, string[]> = {
+      "get name": ["timeout", "unreachable"],
+      "get radio": ["timeout", "timeout", "timeout", "timeout"],
+      "get lat": ["error"],
+      status: ["timeout"],
+    };
+    const calls: Record<string, number[]> = {};
+    const real = runtimes.get("meshcore");
+    const scripted: RuntimeFactory = {
+      probe: (t, signal) => real.probe(t, signal),
+      create: (t) => {
+        const rt = real.create(t);
+        const execute = rt.execute.bind(rt);
+        rt.execute = async (target, op: Operation, signal, opts) => {
+          const key = op.kind === "cli" ? op.command : op.kind;
+          if (!(key in script)) return execute(target, op, signal, opts);
+          (calls[key] ??= []).push(Date.now());
+          const code = script[key]!.shift();
+          if (code) throw new OperationError(code as never, `scripted ${code}`);
+          return `> ${key}`;
+        };
+        return rt;
+      },
+    };
+    runtimes.register("meshcore", scripted);
+    try {
+      const { mgr, sent } = await manager();
+      const radioId = randomUUID();
+      const transport = { kind: "simulated" as const, seed: `retry-${process.pid}`, repeaters: 1 };
+      const test = await mgr.test({ testId: randomUUID(), radioId, technology: "meshcore", transport });
+      const info = (test as Extract<Payload<"radio.test.result">, { ok: true }>).info;
+      await mgr.applySync({
+        version: 1,
+        radios: [{ radioId, technology: "meshcore", transport, publicKey: info.publicKey }],
+      });
+      const nodes = await waitFor(
+        () =>
+          sent.find((m) => m.type === "node.discovered")?.payload as Payload<"node.discovered"> | undefined,
+      );
+      const retry = { times: 3, delayMs: 200 };
+      const commandId = randomUUID();
+      mgr.command({
+        commandId,
+        radioId,
+        target: { publicKey: nodes.nodes[0]!.publicKey },
+        operations: [
+          { kind: "cli", command: "get name", optional: true, retry },
+          { kind: "cli", command: "get radio", optional: true, retry },
+          { kind: "cli", command: "get lat", optional: true, retry },
+          { kind: "status", retry },
+        ],
+        priority: "read",
+        timeoutMs: 20_000,
+      });
+      const result = await waitFor(
+        () =>
+          sent.find(
+            (m) => m.type === "cmd.result" && (m.payload as Payload<"cmd.result">).commandId === commandId,
+          )?.payload as Payload<"cmd.result"> | undefined,
+        10_000,
+      );
+      expect(result.status).toBe("succeeded");
+      // Answered on the third try; still silent after three more; an error reply asked once.
+      expect(result.results.map((r) => [r.ok, r.code])).toEqual([
+        [true, undefined],
+        [false, "timeout"],
+        [false, "error"],
+        [true, undefined],
+      ]);
+      expect(calls["get name"]).toHaveLength(3);
+      expect(calls["get radio"]).toHaveLength(4);
+      expect(calls["get lat"]).toHaveLength(1);
+      // Not only CLI lines: any step with a retry.
+      expect(calls["status"]).toHaveLength(2);
+      const [a, b] = calls["get name"]!;
+      expect(b! - a!).toBeGreaterThanOrEqual(190);
+      // Progress carries each step's last try only.
+      const progress = sent.filter(
+        (m) => m.type === "cmd.progress" && (m.payload as Payload<"cmd.progress">).commandId === commandId,
+      );
+      expect(progress).toHaveLength(4);
+      await mgr.stop();
+    } finally {
+      runtimes.register("meshcore", real);
+    }
+  }, 20_000);
 });

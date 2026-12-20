@@ -43,6 +43,7 @@ export const CAPABILITIES = {
   "config:write": "editor", // change settings that cannot strand a node
   "config:write:dangerous": "admin", // radio parameters and other dangerous settings
   "repeater:advert": "editor", // ask the repeater to advertise now: harmless, like a re-read
+  "telemetry:request": "editor", // ask for a telemetry reading now, outside the schedule
   "repeater:reboot": "admin",
   "cli:use": "admin",
   "history:read": "admin", // every command and audit entry

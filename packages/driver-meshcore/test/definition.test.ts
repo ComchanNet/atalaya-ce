@@ -1,7 +1,7 @@
 import type { Operation, OperationResult } from "@atalaya/protocol";
 import { describe, expect, it } from "vitest";
 import { cliName, FIELDS, meshcore, regionCommands, REPEATER_FIRMWARE } from "../src";
-import { compareVersions, parseRegions } from "@atalaya/driver-core";
+import { compareVersions, parseRegions, STEP_RETRY } from "@atalaya/driver-core";
 
 /** Answers a planned read the way a repeater would, from a table of `get` replies. */
 function answer(
@@ -20,11 +20,13 @@ function answer(
 
 const FULL: Record<string, string> = {
   ver: "v1.12.0-abc1234 (Build: 10-Nov-2025)",
+  board: "RAK 4631",
   "get name": "> Hilltop",
   "get lat": "> 37.770000",
   "get lon": "> -122.420000",
   "get radio": "> 910.525,62.5,7,5",
   "get tx": "> 22",
+  "get radio.rxgain": "> on",
   "get repeat": "> on",
   "get advert.interval": "> 60",
   "get flood.advert.interval": "> 12",
@@ -39,6 +41,70 @@ const FULL: Record<string, string> = {
   region: "*^ F\n eu F\n  uk F\n af\n",
   "region default": " default scope is <null>",
 };
+
+describe("board-only settings", () => {
+  const keys = (board?: string) => meshcore.configFields({ firmware: "1.19.0", board }).map((f) => f.key);
+
+  it("describes fields as plain data, which a page can pass to the browser", () => {
+    const fields = meshcore.configFields({ firmware: "1.19.0", board: "Heltec V4.3 OLED" });
+    expect(JSON.parse(JSON.stringify(fields))).toEqual(fields);
+  });
+
+  it("offers the boosted RX gain on every board, the front-end gain only on a Heltec V4", () => {
+    for (const board of [undefined, "RAK 4631", "Heltec V3", "Heltec V4 OLED", "Heltec V4.3 OLED"])
+      expect(keys(board)).toContain("radio.rxgain");
+    expect(keys()).not.toContain("radio.fem.rxgain");
+    expect(keys("RAK 4631")).not.toContain("radio.fem.rxgain");
+    expect(keys("Heltec V3")).not.toContain("radio.fem.rxgain");
+    expect(keys("Heltec V4.3 OLED")).toContain("radio.fem.rxgain");
+    expect(keys("Heltec V4 TFT")).toContain("radio.fem.rxgain");
+  });
+
+  it("asks the board on a full read, and the board's own settings once it is known", () => {
+    const commands = (ops: Operation[]) => ops.flatMap((o) => (o.kind === "cli" ? [o.command] : []));
+    const first = commands(meshcore.planConfigRead({ firmware: "1.19.0" }));
+    expect(first.slice(0, 2)).toEqual(["ver", "board"]);
+    expect(first).toContain("get radio.rxgain");
+    expect(first).not.toContain("get radio.fem.rxgain");
+    expect(commands(meshcore.planConfigRead({ firmware: "1.19.0", board: "Heltec V4.3 OLED" }))).toContain(
+      "get radio.fem.rxgain",
+    );
+    // A read of a few settings does not ask the board again.
+    expect(
+      commands(meshcore.planConfigRead({ board: "Heltec V4.3 OLED", fields: ["radio.fem.rxgain"] })),
+    ).toEqual(["ver", "get radio.fem.rxgain"]);
+  });
+
+  it("names the board, and counts a board without the hardware as unsupported", () => {
+    const board = "Heltec V4 OLED";
+    const ops = meshcore.planConfigRead({ firmware: "1.19.0", board });
+    const read = meshcore.parseConfigRead(
+      ops,
+      answer(ops, {
+        ...FULL,
+        board,
+        "get path.hash.mode": "> 0",
+        "get radio.rxgain": "Error: unsupported",
+        "get radio.fem.rxgain": "Error: unsupported",
+      }),
+      { board },
+    );
+    expect(read.board).toBe(board);
+    expect(read.fields["radio.rxgain"]).toMatchObject({ status: "unsupported" });
+    expect(read.fields["radio.fem.rxgain"]).toMatchObject({ status: "unsupported" });
+    expect(read.complete).toBe(true);
+  });
+
+  it("writes the front-end gain as on or off, and reads it back", () => {
+    const board = { firmware: "1.19.0", board: "Heltec V4.3 OLED" };
+    const changes = meshcore.diffConfig({ "radio.fem.rxgain": false }, { "radio.fem.rxgain": true });
+    const ops = meshcore.planApplyAndVerify(changes, { "radio.fem.rxgain": false }, board);
+    expect(ops.flatMap((o) => (o.kind === "cli" ? [o.command] : []))).toEqual([
+      "set radio.fem.rxgain on",
+      "get radio.fem.rxgain",
+    ]);
+  });
+});
 
 describe("MeshCore config read", () => {
   it("plans a login, ver, and one get per command, never reading the guest password", () => {
@@ -99,7 +165,8 @@ describe("MeshCore config read", () => {
       for (const f of FIELDS) {
         // A setting newer firmware added has no name before it.
         const known = !v || compareVersions(f.names[0]!.since, v) <= 0;
-        expect(!!cliName(f, v), `${f.key} @ ${v}`).toBe(known);
+        // A board-only setting, on a board that has it.
+        expect(!!cliName(f, v, f.boards ? "Heltec V4.3 OLED" : undefined), `${f.key} @ ${v}`).toBe(known);
       }
   });
 
@@ -308,6 +375,29 @@ describe("MeshCore safety", () => {
     expect(meshcore.classifyCli("reboot")).toBe("dangerous");
   });
 
+  it("repeats any step after no reply, except those that may have landed without a reply", () => {
+    for (const op of [
+      { kind: "login", role: "admin" },
+      { kind: "status" },
+      { kind: "telemetry" },
+      { kind: "enrol" },
+      { kind: "discover" },
+      { kind: "cli", command: "get radio" },
+      { kind: "cli", command: "set name Ridge" },
+      { kind: "cli", command: "advert" },
+    ] as const)
+      expect(meshcore.repeatable(op)).toBe(true);
+    for (const op of [
+      { kind: "reboot" },
+      { kind: "cli", command: "reboot" },
+      { kind: "cli", command: " Erase" },
+      { kind: "cli", command: "start ota" },
+    ] as const)
+      expect(meshcore.repeatable(op)).toBe(false);
+    // 5 s apart, up to 3 more times.
+    expect(STEP_RETRY).toEqual({ times: 3, delayMs: 5000 });
+  });
+
   it("refuses repeater firmware before v1.9.1 and allows an unknown companion version", () => {
     expect(meshcore.checkFirmware("node", "1.8.2")).toMatchObject({ ok: false });
     expect(meshcore.checkFirmware("node", "1.9.1")).toMatchObject({ ok: true });
@@ -317,9 +407,8 @@ describe("MeshCore safety", () => {
 
   it("marks radio parameters dangerous and the guest password write-only", () => {
     const fields = meshcore.configFields();
-    expect(fields.filter((f) => f.key.startsWith("radio.")).every((f) => f.danger === "dangerous")).toBe(
-      true,
-    );
+    const radio = ["radio.freq", "radio.bw", "radio.sf", "radio.cr"];
+    expect(fields.filter((f) => radio.includes(f.key)).every((f) => f.danger === "dangerous")).toBe(true);
     expect(fields.find((f) => f.key === "guest.password")?.writeOnly).toBe(true);
   });
 });

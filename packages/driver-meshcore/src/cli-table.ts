@@ -52,6 +52,11 @@ export interface FieldSpec extends ConfigFieldDescriptor {
   writes?: RegExp;
   /** Fields a change to this one can change too, read again to verify it. */
   alsoRead?: string[];
+  /**
+   * Only on these boards, matched against the repeater's `board` reply (e.g. "Heltec V4.3 OLED").
+   * Not read or offered until the board is known.
+   */
+  boards?: RegExp;
 }
 
 /**
@@ -219,6 +224,29 @@ export const FIELDS: FieldSpec[] = [
     names: since("tx"),
     parse: num(),
     format: fmtNumber,
+  },
+  {
+    key: "radio.rxgain",
+    group: "Radio",
+    label: "Boosted RX gain",
+    type: "boolean",
+    danger: "caution",
+    help: "The LoRa chip's boosted receive gain: hears weaker signals for a little more power. A radio that cannot boost answers that it is unsupported.",
+    names: since("radio.rxgain"),
+    parse: bool,
+    format: fmtBool,
+  },
+  {
+    key: "radio.fem.rxgain",
+    group: "Radio",
+    label: "Front-end RX gain (LNA)",
+    type: "boolean",
+    danger: "caution",
+    help: "The low-noise amplifier in the board's RF front end. It helps weak signals, but near strong ones it can make reception worse. On Heltec V4 boards whose front end can switch it (V4.3).",
+    names: since("radio.fem.rxgain"),
+    boards: /^Heltec V4\b/i,
+    parse: bool,
+    format: fmtBool,
   },
   // Routing & adverts
   {
@@ -432,10 +460,22 @@ export const FIELDS: FieldSpec[] = [
 export const FIELD_BY_KEY = new Map(FIELDS.map((f) => [f.key, f]));
 
 /** The CLI name of a field for the given firmware (the newest name when the firmware is unknown). */
-export function cliName(field: FieldSpec, firmware?: string | null): string | null {
+export function cliName(field: FieldSpec, firmware?: string | null, board?: string | null): string | null {
+  if (!fitsBoard(field, board)) return null;
   const v = parseVersion(firmware);
   const usable = v ? field.names.filter((n) => compareVersions(n.since, v) <= 0) : field.names;
   return usable.at(-1)?.name ?? null;
+}
+
+/** Whether a field exists on this board. A board-only field needs the board known. */
+export function fitsBoard(field: FieldSpec, board?: string | null): boolean {
+  return !field.boards || (!!board && field.boards.test(board.trim()));
+}
+
+/** The board's name from a `board` reply, e.g. "Heltec V4.3 OLED". */
+export function boardFromReply(reply: string): string | undefined {
+  const name = stripReplyPrefix(reply).split(/\r?\n/)[0]!.trim().slice(0, 64);
+  return name && classifyReply(name) === "ok" ? name : undefined;
 }
 
 /** The repeater answers `get` with "> value". Strips that prefix. */
@@ -449,6 +489,8 @@ export type ReplyKind = "ok" | "unsupported" | "error";
 export function classifyReply(reply: string): ReplyKind {
   const r = stripReplyPrefix(reply);
   if (/^\?\?|^unknown|unknown (command|config|param)/i.test(r)) return "unsupported";
+  // A board without the hardware for a setting, e.g. "Error: unsupported".
+  if (/^(err|error)\b[\s:-]*(not\s+)?(unsupported|supported)\b/i.test(r)) return "unsupported";
   if (/^(err|error)\b/i.test(r)) return "error";
   return "ok";
 }

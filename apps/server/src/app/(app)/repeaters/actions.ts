@@ -108,6 +108,10 @@ export async function readConfigAction(formData: FormData): Promise<ActionState>
   return simple(formData, (c, r) => svc.readConfig(c, r, { onlyMissing }));
 }
 
+export async function requestTelemetryAction(formData: FormData): Promise<ActionState> {
+  return simple(formData, svc.requestTelemetry, "repeater.telemetry");
+}
+
 export async function sendAdvertAction(formData: FormData): Promise<ActionState> {
   return simple(formData, svc.sendAdvert, "repeater.advert");
 }

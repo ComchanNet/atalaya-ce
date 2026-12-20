@@ -23,12 +23,14 @@ import { audit } from "./audit";
 import { scheduleTelemetry, unscheduleTelemetry } from "../jobs/telemetry";
 import { assertNotApplying, onApplyFinished } from "./config";
 import { onCliFinished } from "./cli";
-import { recordTelemetry } from "./telemetry";
+import { clearCooldown, startCooldown } from "./cooldown";
+import { recordTelemetry, TELEMETRY_TIMEOUT_MS } from "./telemetry";
 import { requestCommand, type Ctx } from "./edges";
 import {
   commandRepeater,
   mergeWithCurrent,
   notifyAudience,
+  planContext,
   TRUSTED,
   type RepeaterStatus,
   type SnapshotConfig,
@@ -38,7 +40,11 @@ import { dropGrants } from "./sharing";
 export type { RepeaterStatus, SnapshotConfig } from "./repeater-core";
 
 /** Room for each of the four enrol steps to be retried once on a busy link (each try ~20 s). */
-export const ENROL_TIMEOUT_MS = 180_000;
+/**
+ * A wrong password gets no reply, like a lost one, so it is tried again too (see STEP_RETRY): room
+ * for all four tries.
+ */
+export const ENROL_TIMEOUT_MS = 300_000;
 export const READ_TIMEOUT_MS = 300_000;
 
 const notify = (ctx: Ctx, id: string) => notifyAudience(ctx.db, ctx.redis, id, [ctx.userId]);
@@ -180,6 +186,7 @@ export async function readConfig(ctx: Ctx, repeaterId: string, opts: { onlyMissi
     if (fields.length === 0)
       throw new ConflictError("Every setting was read. Use Re-read to read them all again.");
   }
+  await startCooldown(ctx.redis, "config.read", rep.id);
   const driver = definitions.get(rep.technology);
   // Marked before sending, so a fast result is never overwritten.
   await ctx.db
@@ -190,10 +197,7 @@ export async function readConfig(ctx: Ctx, repeaterId: string, opts: { onlyMissi
   try {
     result = await commandRepeater(ctx, rep, {
       kind: "config.read",
-      operations: driver.planConfigRead({
-        firmware: rep.firmwareVersion ?? undefined,
-        ...(fields ? { fields } : {}),
-      }),
+      operations: driver.planConfigRead({ ...planContext(rep), ...(fields ? { fields } : {}) }),
       priority: "read",
       timeoutMs: READ_TIMEOUT_MS,
     });
@@ -202,10 +206,41 @@ export async function readConfig(ctx: Ctx, repeaterId: string, opts: { onlyMissi
       .update(repeaters)
       .set({ status: rep.status, statusDetail: rep.statusDetail })
       .where(eq(repeaters.id, rep.id));
+    await clearCooldown(ctx.redis, "config.read", rep.id);
     throw error;
   }
   await notify(ctx, rep.id);
   return result;
+}
+
+/** A telemetry reading now, outside the schedule. Recorded like a scheduled one. */
+export async function requestTelemetry(ctx: Ctx, repeaterId: string) {
+  const { repeater: rep } = await requireRepeater(ctx, repeaterId, "telemetry:request");
+  if (!TRUSTED.includes(rep.status as RepeaterStatus)) throw new ConflictError("Enrol the radio first.");
+  const [inFlight] = await ctx.db
+    .select({ id: commands.id })
+    .from(commands)
+    .where(
+      and(
+        eq(commands.repeaterId, rep.id),
+        eq(commands.kind, "telemetry"),
+        inArray(commands.status, ["queued", "sent", "acked"]),
+      ),
+    )
+    .limit(1);
+  if (inFlight) throw new ConflictError("A telemetry reading is already on its way.");
+  await startCooldown(ctx.redis, "telemetry", rep.id);
+  try {
+    return await commandRepeater(ctx, rep, {
+      kind: "telemetry",
+      operations: definitions.get(rep.technology).planTelemetryCollect(),
+      priority: "interactive",
+      timeoutMs: TELEMETRY_TIMEOUT_MS,
+    });
+  } catch (error) {
+    await clearCooldown(ctx.redis, "telemetry", rep.id);
+    throw error;
+  }
 }
 
 /** Asks the repeater to advertise itself now. */
@@ -219,7 +254,7 @@ export async function sendAdvert(ctx: Ctx, repeaterId: string) {
       { kind: "cli", command: "advert", expect: "ok" },
     ],
     priority: "interactive",
-    timeoutMs: 90_000,
+    timeoutMs: 150_000,
   });
 }
 
@@ -262,7 +297,7 @@ export async function discoverOnRadio(ctx: Ctx, radioId: string) {
     kind: "discover",
     operations: [{ kind: "discover" }],
     priority: "interactive",
-    timeoutMs: 60_000,
+    timeoutMs: 120_000,
   });
 }
 
@@ -311,7 +346,7 @@ export async function onRepeaterCommandFinished(db: Database, redis: Ctx["redis"
       });
       await commandRepeater(ctx, rep, {
         kind: "config.read",
-        operations: driver.planConfigRead({ firmware }),
+        operations: driver.planConfigRead({ ...planContext(rep), firmware }),
         priority: "read",
         timeoutMs: READ_TIMEOUT_MS,
         origin: "system",
@@ -332,9 +367,7 @@ export async function onRepeaterCommandFinished(db: Database, redis: Ctx["redis"
         statusDetail: results[0]?.error ?? cmd.error ?? "The read did not finish.",
       });
     } else {
-      const read = driver.parseConfigRead(cmd.operations as never, results as never, {
-        firmware: rep.firmwareVersion,
-      });
+      const read = driver.parseConfigRead(cmd.operations as never, results as never, planContext(rep));
       const merged = await mergeWithCurrent(db, rep.currentSnapshotId, read);
       const [snap] = await db
         .insert(configSnapshots)
@@ -350,11 +383,32 @@ export async function onRepeaterCommandFinished(db: Database, redis: Ctx["redis"
         typeof merged.values.name === "string" && merged.values.name ? merged.values.name : rep.name;
       // Collected from now on; reconcile catches anything this misses.
       if (rep.telemetryEnabled) await scheduleTelemetry(redis, rep).catch(() => undefined);
+      const known = {
+        firmwareVersion: merged.firmware ?? rep.firmwareVersion,
+        board: read.board ?? rep.board,
+      };
+      // Settings only this board has, which the read did not know to ask (the board was new to
+      // it, as on the first read after enrolling): read them now.
+      const unread = read.board
+        ? driver
+            .configFields(planContext(known))
+            .filter((f) => !f.writeOnly && !merged.fields[f.key])
+            .map((f) => f.key)
+        : [];
+      const followUp = unread.length
+        ? await commandRepeater(ctx, rep, {
+            kind: "config.read",
+            operations: driver.planConfigRead({ ...planContext(known), fields: unread }),
+            priority: "read",
+            timeoutMs: READ_TIMEOUT_MS,
+            origin: "system",
+          }).catch(() => undefined)
+        : undefined;
       await set({
         currentSnapshotId: snap!.id,
-        firmwareVersion: merged.firmware ?? rep.firmwareVersion,
+        ...known,
         name,
-        status: merged.complete ? "ready" : "partial",
+        status: followUp ? "reading" : merged.complete ? "ready" : "partial",
         statusDetail:
           cmd.status === "succeeded" ? null : (cmd.error ?? "The repeater stopped answering part-way."),
         lastSeenAt: now,

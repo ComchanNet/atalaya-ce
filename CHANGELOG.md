@@ -30,6 +30,36 @@ commits; its notes start with the section here headed with that version.
   plots only the neighbours whose settings they can read too. Farther neighbours are named with
   their distance and direction. Distances are measured on the globe, so they read the same from
   either repeater.
+- Every command to a repeater tries each step again when it gets no reply: after 5 seconds, up to
+  3 more times. This covers reading and changing settings, logins, enrolment, status checks,
+  telemetry, adverts and CLI lines. Over LoRa one lost packet was enough to fail a command. A step
+  the repeater answers with an error is not tried again, and neither is a reboot, `erase` or
+  `start ota`: a repeater doing those does not reply, so sending them again could repeat them.
+  Commands have more time to allow for the retries (a CLI line 150 seconds, enrolment 5 minutes).
+  When a command runs out of time while trying again, it reports why the last try failed.
+- Enrolling with a wrong admin password takes longer to report: the repeater ignores it, which
+  looks like a lost reply, so it is tried again first.
+- Reading a repeater's settings asks its board too (the `board` command, e.g. "Heltec V4.3 OLED").
+  The board shows beside the firmware and decides which board-only settings are read and offered.
+  On the first read after adding a repeater, those settings are read straight after.
+- New settings in the Radio group: Boosted RX gain (`radio.rxgain`, every board) and Front-end RX
+  gain (`radio.fem.rxgain`, the LNA on Heltec V4 boards that can switch it). A radio without the
+  hardware is shown as unsupported: its "Error: unsupported" reply no longer counts as a failed
+  read.
+- Current state on the repeater page follows the design: the board and firmware with a drawing of
+  the board, then the latest telemetry (battery and charge, temperature, uptime, last RSSI and SNR,
+  noise floor, hops, queue, packets received, last heard). Everyone who can see the repeater sees
+  it; the radio settings it showed before are on the Device Settings tab.
+- Re-read settings moved from the top of the page to the Device Settings tab, beside when the
+  settings were last read.
+- The Telemetry tab has a Request telemetry button for a reading now, outside the schedule. Editors
+  and above can use it. The reading is recorded like a scheduled one.
+- Re-reading settings and requesting telemetry by hand wait a minute between requests to the same
+  repeater, whoever asks: each step already tries again after no reply, so asking sooner only adds
+  traffic on the mesh. The button counts down the wait.
+- The add repeater button sits right after the last repeater in the list. When the list is taller
+  than the window, it stays at the window's bottom edge. It used to sit at the bottom of the page,
+  out of sight once telemetry made the page long.
 
 ### Region scopes
 
@@ -72,6 +102,9 @@ commits; its notes start with the section here headed with that version.
   it that way.
 - Each edge's messages are handled in the order the edge sent them. Out of order, a radio could
   be shown as connecting after its edge reconnected, though it was connected.
+- The nodes a radio has heard are listed most recently heard first, 25 at a time, with a search
+  by name or key and a filter by type. A full contact list made the radio's page hundreds of rows
+  long.
 
 ### Edge
 

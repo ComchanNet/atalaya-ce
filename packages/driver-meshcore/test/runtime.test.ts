@@ -185,21 +185,43 @@ describe("MeshCore runtime", () => {
     ).toEqual({ role: "admin" });
 
     // A full config read through the runtime, interpreted by the definition.
-    const ops = meshcore.planConfigRead({ firmware: "1.19.0" });
-    const results = [];
-    for (const [index, op] of ops.entries()) {
-      const started = Date.now();
-      try {
-        const data = await again.execute(node.publicKey, op, AbortSignal.timeout(10_000));
-        results.push({ index, ok: true, data, durationMs: Date.now() - started });
-      } catch (err) {
-        const e = err as OperationError;
-        results.push({ index, ok: false, error: e.message, code: e.code, durationMs: Date.now() - started });
+    const readThrough = async (ops: Operation[]) => {
+      const results = [];
+      for (const [index, op] of ops.entries()) {
+        const started = Date.now();
+        try {
+          const data = await again.execute(node.publicKey, op, AbortSignal.timeout(10_000));
+          results.push({ index, ok: true, data, durationMs: Date.now() - started });
+        } catch (err) {
+          const e = err as OperationError;
+          results.push({
+            index,
+            ok: false,
+            error: e.message,
+            code: e.code,
+            durationMs: Date.now() - started,
+          });
+        }
       }
-    }
-    const read = meshcore.parseConfigRead(ops, results);
-    expect(read.complete).toBe(true);
-    expect(read.values).toMatchObject({ name: "Hilltop", "radio.freq": 910.525, repeat: true });
+      return results;
+    };
+    const ops = meshcore.planConfigRead({ firmware: "1.19.0" });
+    const read = meshcore.parseConfigRead(ops, await readThrough(ops));
+    expect(read.values).toMatchObject({
+      name: "Hilltop",
+      "radio.freq": 910.525,
+      repeat: true,
+      "radio.rxgain": true,
+    });
+    // Hilltop is a Heltec V4.3: its front-end gain was not known to ask for until now.
+    expect(read.board).toBe("Heltec V4.3 OLED");
+    expect(read.complete).toBe(false);
+    expect(read.fields["radio.fem.rxgain"]).toBeUndefined();
+    const board = { firmware: "1.19.0", board: read.board };
+    const more = meshcore.planConfigRead({ ...board, fields: ["radio.fem.rxgain"] });
+    const rest = meshcore.parseConfigRead(more, await readThrough(more), board);
+    expect(rest.values["radio.fem.rxgain"]).toBe(false);
+    expect(rest.fields["radio.fem.rxgain"]).toEqual({ status: "ok" });
   });
 
   it("sends CLI commands back to back without the repeater dropping them as replays", async () => {

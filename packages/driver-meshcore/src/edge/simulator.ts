@@ -37,6 +37,8 @@ const digest = (text: string) => createHash("sha256").update(text).digest();
 interface SimRepeater {
   key: Buffer;
   firmware: string;
+  /** What `board` answers. Board-only settings are in `config` only on boards that have them. */
+  board: string;
   config: Record<string, string>;
   /** Client public key (hex) → ACL permissions. Survives reboots, like the repeater's flash. */
   acl: Record<string, number>;
@@ -119,9 +121,12 @@ function world(t: Sim): World {
     const keep = saved[key.toString("hex")];
     // Every other repeater is a neighbour; the rest are one relay away.
     const floodPath = i % 2 === 0 ? "" : digest(`relay:${t.seed}:${i}`).subarray(0, 1).toString("hex");
+    // The first is a Heltec V4.3, whose RF front end has a switchable LNA.
+    const heltec = i === 0;
     return {
       key,
       firmware: old ? "v1.8.2" : "v1.19.0",
+      board: heltec ? "Heltec V4.3 OLED" : "Simulated repeater",
       config: {
         name,
         lat: (37.77 + i * 0.013).toFixed(6),
@@ -138,6 +143,8 @@ function world(t: Sim): World {
         "direct.txdelay": "0.3",
         "allow.read.only": "on",
         "path.hash.mode": "0",
+        "radio.rxgain": "on",
+        ...(heltec ? { "radio.fem.rxgain": "off" } : {}),
         "guest.password": GUEST_PASSWORD,
         ...keep?.config,
       },
@@ -624,7 +631,7 @@ export class SimulatedCompanion extends Connection {
       case "ver":
         return `${r.firmware}-sim (Build: 01-Dec-2026)`;
       case "board":
-        return "Simulated repeater";
+        return r.board;
       case "advert":
         return "OK - Advert sent";
       case "clock":

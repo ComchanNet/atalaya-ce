@@ -71,6 +71,13 @@
       "when": 1797691658127,
       "tag": "0009_mqtt_observers",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797724179951,
+      "tag": "0010_repeater_board",
+      "breakpoints": true
     }
   ]
 }

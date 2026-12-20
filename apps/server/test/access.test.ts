@@ -132,6 +132,7 @@ describe("roles on a shared repeater", () => {
     expect(detail?.history).toEqual([]);
     await expect(reps.readConfig(v, repA)).rejects.toThrow(ForbiddenError);
     await expect(reps.sendAdvert(v, repA)).rejects.toThrow(ForbiddenError);
+    await expect(reps.requestTelemetry(v, repA)).rejects.toThrow(ForbiddenError);
     await expect(reps.rebootRepeater(v, repA)).rejects.toThrow(ForbiddenError);
     await expect(sharing.listGrants(v, { type: "repeater", id: repA })).rejects.toThrow(ForbiddenError);
     await expect(sharing.share(v, { type: "repeater", id: repA }, "stranger", "viewer")).rejects.toThrow(
@@ -186,6 +187,7 @@ describe("roles on a shared repeater", () => {
     for (const call of [
       () => reps.readConfig(s, repA),
       () => reps.sendAdvert(s, repA),
+      () => reps.requestTelemetry(s, repA),
       () => reps.rebootRepeater(s, repA),
       () => reps.removeRepeater(s, repB),
       () => sharing.listGrants(s, { type: "repeater", id: repB }),

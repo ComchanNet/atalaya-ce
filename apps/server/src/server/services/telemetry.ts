@@ -8,7 +8,8 @@ import { edgesOnline } from "../gateway/bus";
 import { issueCommand, type Ctx } from "./edges";
 import { TRUSTED, type RepeaterStatus } from "./repeater-core";
 
-export const TELEMETRY_TIMEOUT_MS = 90_000;
+/** Room for the steps and their retries after no reply (see STEP_RETRY). */
+export const TELEMETRY_TIMEOUT_MS = 150_000;
 
 export type TelemetryOutcome = (typeof telemetrySamples.$inferInsert)["outcome"];
 export type CollectResult = "sent" | "edge_offline" | "radio_offline" | "busy" | "skipped";

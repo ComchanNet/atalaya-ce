@@ -223,6 +223,8 @@ export const repeaters = pgTable(
     publicKey: text().notNull(),
     name: text().notNull(),
     firmwareVersion: text(),
+    /** The board as the repeater names itself (its `board` reply), from the last full read. */
+    board: text(),
     trustStatus: jsonb().$type<Record<string, unknown>>().notNull().default({}),
     telemetryEnabled: boolean().notNull().default(true),
     telemetryIntervalMin: integer().notNull().default(60),

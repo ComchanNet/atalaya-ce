@@ -20,6 +20,7 @@ const MATRIX: Record<Capability, [boolean, boolean, boolean, boolean, boolean]> 
   "config:write": [true, true, true, false, false],
   "config:write:dangerous": [true, true, false, false, false],
   "repeater:advert": [true, true, true, false, false],
+  "telemetry:request": [true, true, true, false, false],
   "repeater:reboot": [true, true, false, false, false],
   "cli:use": [true, true, false, false, false],
   "history:read": [true, true, false, false, false],

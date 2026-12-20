@@ -26,6 +26,8 @@ import {
   verifyAuditChain,
   type Database,
 } from "@atalaya/db";
+import { STEP_RETRY } from "@atalaya/driver-core";
+import type * as DriverCore from "@atalaya/driver-core";
 import { SIM_ADMIN_PASSWORD, setSimulatedNetwork } from "@atalaya/driver-meshcore/edge";
 import { runMigrations } from "@atalaya/db/migrate";
 import { EDGE_WS_PATH, encode, PROTOCOL_VERSION, type Payload, type RadioInfo } from "@atalaya/protocol";
@@ -34,9 +36,15 @@ import { eq } from "drizzle-orm";
 import { Redis } from "ioredis";
 import pino from "pino";
 import { GenericContainer, type StartedTestContainer } from "testcontainers";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { ServerConnection } from "../../edge/src/connection";
+
+// Steps are still tried again after no reply, with a short pause instead of 5 s.
+vi.mock("@atalaya/driver-core", async (actual) => ({
+  ...(await actual<typeof DriverCore>()),
+  STEP_RETRY: { times: 3, delayMs: 200 },
+}));
 import { RadioManager, type Send } from "../../edge/src/radio/manager";
 import { keys } from "@/server/gateway/bus";
 import { createGateway, MESSAGE_BURST, type Gateway } from "@/server/gateway/gateway";
@@ -241,6 +249,8 @@ describe("edge connectivity across replicas", () => {
     });
     expect(delivered).toBe(false);
     expect((await commandRow(command.id)).status).toBe("queued");
+    // Every step a node may get twice is stored with its retry after no reply.
+    expect(command.operations).toEqual([{ kind: "discover", retry: STEP_RETRY }]);
 
     // Restart and reconnect through the other replica: the server sends the radio set again.
     await first.mgr.stop();
@@ -401,7 +411,15 @@ describe("adding repeaters", () => {
       const r = await repeaterRow(repeater.id);
       return r.status === "ready" ? r : null;
     }, 45_000);
-    expect(ready).toMatchObject({ firmwareVersion: "1.19.0", statusDetail: null });
+    // Hilltop is a Heltec V4.3: the first read names the board, and a second reads its own settings.
+    expect(ready).toMatchObject({ firmwareVersion: "1.19.0", board: "Heltec V4.3 OLED", statusDetail: null });
+    const reads = await db.select().from(commands).where(eq(commands.repeaterId, repeater.id));
+    const followUp = reads.filter((c) => c.kind === "config.read").at(-1)!;
+    expect((followUp.operations as { command?: string }[]).map((o) => o.command ?? "login")).toEqual([
+      "login",
+      "ver",
+      "get radio.fem.rxgain",
+    ]);
     expect(ready.trustStatus).toMatchObject({ trusted: true, radioId: radio.id });
 
     const [snap] = await db
@@ -416,7 +434,10 @@ describe("adding repeaters", () => {
       "radio.sf": 7,
       tx: 22,
       repeat: true,
+      "radio.rxgain": true,
+      "radio.fem.rxgain": false,
     });
+    expect(config.board).toBe("Heltec V4.3 OLED");
     expect(config.values["guest.password"]).toBeUndefined();
 
     // The password is in no stored command, result or snapshot.
@@ -437,7 +458,21 @@ describe("adding repeaters", () => {
     await reps.readConfig(ctx, repeater.id);
     expect((await repeaterRow(repeater.id)).status).toBe("reading");
     await waitFor(async () => (await repeaterRow(repeater.id)).status === "ready", 45_000);
-  }, 120_000);
+    // Asked by hand less than a minute ago: refused until the cooldown ends.
+    await expect(reps.readConfig(ctx, repeater.id)).rejects.toThrow(/Try again in \d+ seconds?/);
+
+    // A telemetry reading on request is recorded like a scheduled one, then cools down the same.
+    const samples = async () =>
+      (await db.select().from(telemetrySamples).where(eq(telemetrySamples.repeaterId, repeater.id))).filter(
+        (s) => s.outcome === "ok",
+      ).length;
+    const before = await samples();
+    const { command: reading } = await reps.requestTelemetry(ctx, repeater.id);
+    expect(reading).toMatchObject({ kind: "telemetry", priority: "interactive", requestedBy: ctx.userId });
+    await expect(reps.requestTelemetry(ctx, repeater.id)).rejects.toThrow(/already on its way/);
+    await waitFor(async () => (await samples()) > before, 30_000);
+    await expect(reps.requestTelemetry(ctx, repeater.id)).rejects.toThrow(/Try again in \d+ seconds?/);
+  }, 150_000);
 
   it("marks a wrong password untrusted, recovers by enrolling again, and refuses old firmware", async () => {
     const { edge, key } = await svc.createEdge(ctx, "second repeater edge");
@@ -453,8 +488,9 @@ describe("adding repeaters", () => {
     });
     const untrusted = await waitFor(async () => {
       const r = await repeaterRow(repeater.id);
+      // Four tries: a wrong password gets no reply, like a lost one.
       return r.status === "untrusted" ? r : null;
-    }, 30_000);
+    }, 60_000);
     expect(untrusted.statusDetail).toMatch(/Check the password/);
     await expect(reps.readConfig(ctx, repeater.id)).rejects.toThrow(/Enrol/);
 
@@ -472,7 +508,7 @@ describe("adding repeaters", () => {
       return r.status === "unsupported" ? r : null;
     }, 30_000);
     expect(refused.statusDetail).toMatch(/v1\.8\.2 is too old/);
-  }, 120_000);
+  }, 150_000);
 
   it("refuses to send a password to an offline edge", async () => {
     const { edge, key } = await svc.createEdge(ctx, "offline repeater edge");
@@ -659,7 +695,8 @@ describe("changing settings", () => {
       ["Operator", "applied", "name"],
     ]);
     const snaps = await cfg.snapshotHistory(db, repeater.id);
-    expect(snaps.map((s) => s.source)).toEqual(["apply", "apply", "apply", "apply", "read"]);
+    // Newest first. Enrolling read twice: every setting, then the ones only its board has.
+    expect(snaps.map((s) => s.source)).toEqual(["apply", "apply", "apply", "apply", "read", "read"]);
 
     // Telemetry through the edge: status and sensors become one sample, kept out of the history.
     expect(await collectTelemetry(db, redis, repeater.id)).toBe("sent");

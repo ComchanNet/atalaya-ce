@@ -15,11 +15,13 @@ import {
 } from "@atalaya/driver-core";
 import type { Operation, OperationResult } from "@atalaya/protocol";
 import {
+  boardFromReply,
   classifyReply,
   cliName,
   COMPANION_FIRMWARE,
   FIELD_BY_KEY,
   FIELDS,
+  fitsBoard,
   ReadError,
   REPEATER_FIRMWARE,
   stripReplyPrefix,
@@ -39,16 +41,17 @@ const describe = (f: FieldSpec): ConfigFieldDescriptor => {
     write: _w,
     writes: _ws,
     alsoRead: _a,
+    boards: _b,
     ...d
   } = f;
   return d;
 };
 
 /** Fields grouped by CLI name, so a shared command (`radio`) is read or written once. */
-function byCommand(fields: FieldSpec[], firmware?: string | null): Map<string, FieldSpec[]> {
+function byCommand(fields: FieldSpec[], ctx: PlanContext = {}): Map<string, FieldSpec[]> {
   const out = new Map<string, FieldSpec[]>();
   for (const f of fields) {
-    const name = cliName(f, firmware);
+    const name = cliName(f, ctx.firmware, ctx.board);
     if (!name) continue;
     out.set(name, [...(out.get(name) ?? []), f]);
   }
@@ -59,6 +62,10 @@ const login: Operation = { kind: "login", role: "admin" };
 
 /** The command that reads a field under one of its CLI names. */
 const readCommand = (f: FieldSpec, name: string) => f.read ?? `get ${name}`;
+/**
+ * A setting that gets no reply is asked again, 5 s later, up to 3 more times: over LoRa one lost
+ * packet is enough to miss it.
+ */
 
 /** A reply firmware gives for a command it does not know (MeshCore's region handler answers this). */
 const UNKNOWN_SUBCOMMAND = /^Err - \?\?/;
@@ -121,6 +128,11 @@ const READ_COMMANDS =
   /^(ver|board|clock|neighbors|neighbours|stats-core|stats-radio|stats-packets|get\s+\S+|region(\s+(home|default))?|region\s+(get|list)\s+\S+)$/i;
 /** Commands whose replies can carry a secret: the new password is echoed, or read back. */
 const SECRET_REPLY = /^(password\b|(get|set)\s+guest\.password\b)/i;
+/**
+ * Never sent twice: a repeater rebooting or erasing does not reply, so no reply does not mean it
+ * did not happen.
+ */
+const NOT_REPEATED = /^(reboot|erase|start\s+ota)\b/i;
 const DANGEROUS_COMMANDS =
   /^(reboot|erase|start\s+ota|password\b|setperm\b|set\s+(radio|freq|bw|sf|cr|repeat|tx|flood\.max)\b|clear\s+stats|region\s+load\b)/i;
 
@@ -136,14 +148,22 @@ export const meshcore: TechnologyDefinition = {
   },
 
   configFields(ctx?: PlanContext) {
-    return FIELDS.filter((f) => cliName(f, ctx?.firmware)).map(describe);
+    return FIELDS.filter((f) => cliName(f, ctx?.firmware, ctx?.board)).map(describe);
   },
 
   planConfigRead(ctx = {}) {
     const wanted = FIELDS.filter((f) => !f.writeOnly && (!ctx.fields || ctx.fields.includes(f.key)));
     const ops: Operation[] = [login, { kind: "cli", command: "ver", expect: "value" }];
-    for (const [name, specs] of byCommand(wanted, ctx.firmware))
-      ops.push({ kind: "cli", command: readCommand(specs[0]!, name), expect: "value", optional: true });
+    // A full read asks the board too: it decides which board-only settings to read next time, or
+    // straight after this read when they were not known yet.
+    if (!ctx.fields) ops.push({ kind: "cli", command: "board", expect: "value", optional: true });
+    for (const [name, specs] of byCommand(wanted, ctx))
+      ops.push({
+        kind: "cli",
+        command: readCommand(specs[0]!, name),
+        expect: "value",
+        optional: true,
+      });
     return ops;
   },
 
@@ -151,6 +171,7 @@ export const meshcore: TechnologyDefinition = {
     const values: ConfigValues = {};
     const fields: Record<string, FieldReadState> = {};
     let firmware: string | undefined;
+    let board: string | undefined;
     const resultAt = new Map(results.map((r) => [r.index, r]));
     // Which fields each `get` addressed. The read may have been planned for other firmware than
     // the repeater reports, so match on the names the plan used.
@@ -167,6 +188,10 @@ export const meshcore: TechnologyDefinition = {
       const r = resultAt.get(index);
       if (op.command === "ver") {
         if (r?.ok && typeof r.data === "string") firmware = firmwareFromVer(r.data);
+        return;
+      }
+      if (op.command === "board") {
+        if (r?.ok && typeof r.data === "string") board = boardFromReply(r.data);
         return;
       }
       const specs = commands.get(op.command);
@@ -186,11 +211,17 @@ export const meshcore: TechnologyDefinition = {
         parseCommand(specs, typeof r.data === "string" ? r.data : String(r.data ?? ""), values, fields);
       }
     });
-    void ctx;
-    const complete = readable.every(
-      (f) => fields[f.key]?.status === "ok" || fields[f.key]?.status === "unsupported",
-    );
-    return { values, fields, ...(firmware ? { firmware } : {}), complete } satisfies ConfigReadResult;
+    const onBoard = board ?? ctx.board;
+    const complete = readable
+      .filter((f) => fitsBoard(f, onBoard))
+      .every((f) => fields[f.key]?.status === "ok" || fields[f.key]?.status === "unsupported");
+    return {
+      values,
+      fields,
+      ...(firmware ? { firmware } : {}),
+      ...(board ? { board } : {}),
+      complete,
+    } satisfies ConfigReadResult;
   },
 
   diffConfig(current, desired) {
@@ -208,7 +239,7 @@ export const meshcore: TechnologyDefinition = {
     const ops: Operation[] = [login];
     const touched = changes.map((c) => FIELD_BY_KEY.get(c.key)).filter((f): f is FieldSpec => !!f);
     const after = { ...current, ...Object.fromEntries(changes.map((c) => [c.key, c.to])) };
-    for (const [name, specs] of byCommand(touched, ctx.firmware)) {
+    for (const [name, specs] of byCommand(touched, ctx)) {
       if (specs.some((f) => f.write)) {
         for (const f of specs) {
           const change = changes.find((c) => c.key === f.key)!;
@@ -217,7 +248,7 @@ export const meshcore: TechnologyDefinition = {
         }
       } else if (specs.some((f) => f.part !== undefined)) {
         // A shared command needs all its parts: changed ones from `changes`, the rest from `current`.
-        const all = FIELDS.filter((f) => cliName(f, ctx.firmware) === name).sort(
+        const all = FIELDS.filter((f) => cliName(f, ctx.firmware, ctx.board) === name).sort(
           (a, b) => (a.part ?? 0) - (b.part ?? 0),
         );
         const parts = all.map((f) => {
@@ -267,7 +298,7 @@ export const meshcore: TechnologyDefinition = {
       const carried = changes.filter((c) => {
         const f = FIELD_BY_KEY.get(c.key);
         if (!f) return false;
-        return f.writes ? f.writes.test(op.command) : !!name && cliName(f, ctx.firmware) === name;
+        return f.writes ? f.writes.test(op.command) : !!name && cliName(f, ctx.firmware, ctx.board) === name;
       });
       if (!carried.length) return;
       const r = resultAt.get(index);
@@ -364,14 +395,19 @@ export const meshcore: TechnologyDefinition = {
 
   cliTouches(command, ctx = {}) {
     const c = command.trim();
-    const written = FIELDS.filter((f) => f.writes?.test(c) && cliName(f, ctx.firmware));
+    const written = FIELDS.filter((f) => f.writes?.test(c) && cliName(f, ctx.firmware, ctx.board));
     if (written.length) return [...new Set(written.flatMap((f) => [f.key, ...(f.alsoRead ?? [])]))];
     const m = c.match(/^set\s+(\S+)/i);
     if (!m) return [];
     const name = m[1]!.toLowerCase();
-    return [...byCommand(FIELDS, ctx.firmware).entries()]
+    return [...byCommand(FIELDS, ctx).entries()]
       .filter(([n]) => n.toLowerCase() === name)
       .flatMap(([, fs]) => fs.map((f) => f.key));
+  },
+
+  repeatable(op) {
+    if (op.kind === "reboot") return false;
+    return op.kind !== "cli" || !NOT_REPEATED.test(op.command.trim());
   },
 
   classifyCli(command) {

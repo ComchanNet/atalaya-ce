@@ -1,10 +1,16 @@
 // The server half of a technology driver. Pure: no I/O, safe to import anywhere. The server plans
 // operations with it and interprets their results; the edge only executes them.
-import type { Operation, OperationResult, TechnologyId } from "@atalaya/protocol";
+import type { Operation, OperationResult, StepRetry, TechnologyId } from "@atalaya/protocol";
 import type { FirmwareCheck } from "./version";
 
 /** What `redact` puts in place of a secret. A stored operation containing it must never be re-sent. */
 export const REDACTED = "••••••";
+
+/**
+ * Every step a node may get twice is tried again after no reply: LoRa loses packets. 5 s apart,
+ * up to 3 more times.
+ */
+export const STEP_RETRY: StepRetry = { times: 3, delayMs: 5000 };
 
 export type ConfigValue = string | number | boolean;
 export type ConfigValues = Record<string, ConfigValue>;
@@ -52,6 +58,8 @@ export interface ConfigReadResult {
   fields: Record<string, FieldReadState>;
   /** Firmware version string as the node reported it. */
   firmware?: string;
+  /** The board, as the node named it. */
+  board?: string;
   /** Every readable field has a value. */
   complete: boolean;
 }
@@ -96,6 +104,8 @@ export interface NormalizedTelemetry {
 export interface PlanContext {
   /** The node's firmware version, when known. Picks the CLI mapping for that version. */
   firmware?: string | null;
+  /** The node's board, as it names itself, when known. Adds the settings only that board has. */
+  board?: string | null;
 }
 
 export interface TechnologyCapabilities {
@@ -148,6 +158,11 @@ export interface TechnologyDefinition {
   /** Hides secrets in an operation's result (e.g. the reply to reading a password). */
   redactResult(op: Operation | undefined, result: OperationResult): OperationResult;
   classifyCli(command: string): "read" | "write" | "dangerous";
+  /**
+   * Whether a step may be sent again after no reply. Not for a step whose first try may have
+   * landed though no reply came, where a second would do harm (a reboot, an erase).
+   */
+  repeatable(op: Operation): boolean;
   /** Settings a CLI line may change, so they can be read again afterwards. */
   cliTouches(command: string, ctx?: PlanContext): string[];
 }

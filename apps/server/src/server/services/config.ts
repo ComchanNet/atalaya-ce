@@ -29,7 +29,13 @@ import { definitions } from "../drivers";
 import { edgesOnline } from "../gateway/bus";
 import { audit } from "./audit";
 import type { Ctx } from "./edges";
-import { commandRepeater, mergeWithCurrent, notifyAudience, type SnapshotConfig } from "./repeater-core";
+import {
+  commandRepeater,
+  mergeWithCurrent,
+  notifyAudience,
+  planContext,
+  type SnapshotConfig,
+} from "./repeater-core";
 
 export const APPLY_TIMEOUT_MS = 180_000;
 /** Each command over LoRa takes seconds, and some changes (region scopes) send many. */
@@ -117,7 +123,7 @@ export async function applyConfig(ctx: Ctx, repeaterId: string, input: ApplyInpu
   if (!base) throw new ConflictError("The settings you edited are no longer here. Reload and try again.");
 
   const driver = definitions.get(rep.technology);
-  const plan = { firmware: rep.firmwareVersion ?? undefined };
+  const plan = planContext(rep);
   const fields = driver
     .configFields(plan)
     .filter((f) => current.config.fields[f.key]?.status !== "unsupported");
@@ -262,7 +268,7 @@ export async function onApplyFinished(db: Database, redis: Ctx["redis"], command
   const [rep] = await db.select().from(repeaters).where(eq(repeaters.id, cmd.repeaterId)).limit(1);
   if (!rep) return;
   const driver = definitions.get(rep.technology);
-  const plan = { firmware: rep.firmwareVersion ?? undefined };
+  const plan = planContext(rep);
   const records = set.changes as ChangeRecord[];
   const results = ((cmd.result as { results?: Results } | null)?.results ?? []) as Results;
   const login = results[0];

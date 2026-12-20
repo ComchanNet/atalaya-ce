@@ -76,7 +76,9 @@ export async function RepeaterWorkspace({
           <p className="text-[13px] text-muted-foreground">{summary}</p>
         </div>
         <RepeaterList selectedId={selectedId} items={items} />
-        <div className="mt-auto flex justify-end px-1 pt-1">
+        {/* Right after the last repeater; on a list taller than the window it stays at the
+            window's bottom edge instead of following the page down. */}
+        <div className="sticky bottom-0 z-10 -mx-4 -mb-6 flex justify-end bg-surface/95 px-5 pb-6 pt-2 backdrop-blur-sm">
           <AddRepeaterDialog radios={radios} properties={props} />
         </div>
       </section>

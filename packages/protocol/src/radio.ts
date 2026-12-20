@@ -121,28 +121,41 @@ export const serialPortSchema = z.object({
 });
 export type SerialPortInfo = z.infer<typeof serialPortSchema>;
 
+/**
+ * After no reply, or a radio that could not send, wait `delayMs` and run the step again, up to
+ * `times` more, within the command's time limit. A node that answers with an error is not asked
+ * again. Edges older than this ignore it.
+ */
+export const stepRetrySchema = z.object({
+  times: z.number().int().min(1).max(5),
+  delayMs: z.number().int().min(0).max(60_000),
+});
+export type StepRetry = z.infer<typeof stepRetrySchema>;
+const retry = stepRetrySchema.optional();
+
 /** Operations the server plans and the edge executes. Logins never carry a password. */
 export const operationSchema = z.discriminatedUnion("kind", [
   /** A blank-password login: the repeater answers with the rights it saved for this radio. */
-  z.object({ kind: z.literal("login"), role: z.enum(["guest", "admin"]) }),
+  z.object({ kind: z.literal("login"), role: z.enum(["guest", "admin"]), retry }),
   z.object({
     kind: z.literal("cli"),
     command: z.string().min(1).max(160),
     expect: z.enum(["ok", "value"]).optional(),
     /** A failure is recorded and the command goes on (e.g. a setting this firmware lacks). */
     optional: z.boolean().optional(),
+    retry,
   }),
   /**
    * One-time enrolment: log in with the admin password from `credential.set`, record this radio as
    * an admin client on the repeater, then check that a blank-password login gets admin rights.
    */
-  z.object({ kind: z.literal("enrol") }),
-  z.object({ kind: z.literal("status") }),
-  z.object({ kind: z.literal("telemetry") }),
-  z.object({ kind: z.literal("neighbours"), count: z.number().int().min(1).max(100).optional() }),
-  z.object({ kind: z.literal("reboot") }),
+  z.object({ kind: z.literal("enrol"), retry }),
+  z.object({ kind: z.literal("status"), retry }),
+  z.object({ kind: z.literal("telemetry"), retry }),
+  z.object({ kind: z.literal("neighbours"), count: z.number().int().min(1).max(100).optional(), retry }),
+  z.object({ kind: z.literal("reboot"), retry }),
   /** Radio-level: refresh the radio's contact list. Needs no target. */
-  z.object({ kind: z.literal("discover") }),
+  z.object({ kind: z.literal("discover"), retry }),
 ]);
 export type Operation = z.infer<typeof operationSchema>;
 

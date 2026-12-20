@@ -10,9 +10,10 @@ import { definitions } from "../drivers";
 import { audit } from "./audit";
 import { assertNotApplying } from "./config";
 import { ConflictError, type Ctx } from "./edges";
-import { commandRepeater, TRUSTED, type RepeaterStatus } from "./repeater-core";
+import { commandRepeater, planContext, TRUSTED, type RepeaterStatus } from "./repeater-core";
 
-export const CLI_TIMEOUT_MS = 60_000;
+/** Room for a line, its login and their retries after no reply (see STEP_RETRY). */
+export const CLI_TIMEOUT_MS = 150_000;
 export const CLI_MAX_LENGTH = 160;
 /** Lines per user per minute, across all repeaters. */
 export const CLI_RATE_LIMIT = RULES.cli.limit;
@@ -174,20 +175,20 @@ export async function onCliFinished(
   }).catch(() => undefined);
   if (cmd.status !== "succeeded") return { reread: [] };
   const driver = definitions.get(rep.technology);
-  const firmware = rep.firmwareVersion ?? undefined;
+  const plan = planContext(rep);
   const readable = new Set(
     driver
-      .configFields(firmware ? { firmware } : {})
+      .configFields(plan)
       .filter((f) => !f.writeOnly)
       .map((f) => f.key),
   );
-  const fields = driver.cliTouches(command, firmware ? { firmware } : {}).filter((k) => readable.has(k));
+  const fields = driver.cliTouches(command, plan).filter((k) => readable.has(k));
   if (!fields.length) return { reread: [] };
   await commandRepeater({ db, redis, userId: rep.ownerId }, rep, {
     kind: "config.read",
-    operations: driver.planConfigRead({ ...(firmware ? { firmware } : {}), fields }),
+    operations: driver.planConfigRead({ ...plan, fields }),
     priority: "read",
-    timeoutMs: 120_000,
+    timeoutMs: 300_000,
     origin: "system",
   }).catch(() => undefined);
   return { reread: fields };

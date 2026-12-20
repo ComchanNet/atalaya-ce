@@ -15,6 +15,7 @@ import type {
 import { and, count, eq, sql } from "drizzle-orm";
 import type { Redis } from "ioredis";
 import { ConflictError, NotFoundError } from "../dal/errors";
+import { STEP_RETRY } from "@atalaya/driver-core";
 import { definitions } from "../drivers";
 import { kickEdge, publishUserEvent, sendToEdgeOwner } from "../gateway/bus";
 import { generateEdgeKey } from "../gateway/keys";
@@ -274,15 +275,19 @@ export async function issueCommand(
 async function issue(ctx: Ctx, radio: typeof radios.$inferSelect, input: Omit<CommandInput, "radioId">) {
   if (radio.status !== "active") throw new ConflictError("The radio is not active.");
   const driver = definitions.get(radio.technology);
+  // LoRa loses packets: every step a node may safely get twice is tried again after no reply.
+  const operations = input.operations.map((op) =>
+    op.retry || !driver.repeatable(op) ? op : { ...op, retry: STEP_RETRY },
+  );
   // Stored redacted. When redaction hid something (e.g. `password …`), the edge gets the real
   // operations sealed alongside, like a password, and the command cannot wait in a queue.
-  const redacted = input.operations.map((op) => driver.redact(op));
-  const hidden = redacted.some((op, i) => op !== input.operations[i]);
+  const redacted = operations.map((op) => driver.redact(op));
+  const hidden = redacted.some((op, i) => op !== operations[i]);
   const sealedPayload: SealedCommand | undefined =
     input.secret || hidden
       ? {
           ...(input.secret ? { secret: input.secret } : {}),
-          ...(hidden ? { operations: input.operations } : {}),
+          ...(hidden ? { operations } : {}),
         }
       : undefined;
   if (sealedPayload && !ctx.sealKey) throw new Error("requestCommand: secrets need ctx.sealKey");

@@ -16,6 +16,7 @@ import {
   type TechnologyId,
 } from "@atalaya/protocol";
 import {
+  delay,
   DriverRegistry,
   OperationError,
   ProbeError,
@@ -47,6 +48,8 @@ const MAX_RESULT_BYTES = 16 * 1024;
 const COMPLETED_CACHE = 500;
 /** A password waits this long for its enrol command, then is dropped. */
 const CREDENTIAL_TTL_MS = 2 * 60_000;
+/** Failures a step with `retry` is tried again after: no reply, or a radio that could not send. */
+const RETRIED: readonly string[] = ["timeout", "unreachable"];
 /** Optional operations that time out in a row before the command gives up on the node. */
 const MAX_OPTIONAL_TIMEOUTS = 2;
 /**
@@ -551,35 +554,60 @@ export class RadioManager {
     };
     for (const [index, op] of req.operations.entries()) {
       if (signal.aborted) return finish({ results, ...aborted() });
-      const runtime = link.runtime;
-      const started = Date.now();
-      let result: OperationResult;
-      try {
-        if (!runtime) throw new Error("radio not connected");
-        let data: unknown;
-        if (op.kind === "discover") {
-          const nodes = await runtime.discoverNodes(signal);
-          this.send("node.discovered", { radioId: req.radioId, nodes: nodes.slice(0, 500) });
-          data = { nodes: nodes.length };
-        } else {
-          data = await runtime.execute(
-            req.target?.publicKey,
-            op,
-            signal,
-            op.kind === "enrol" && secret ? { secret } : undefined,
-          );
+      const retry = op.retry;
+      let result!: OperationResult;
+      // Cut short while trying again: the last try's failure says more than "did not finish".
+      const cutShort = (attempt: number) => {
+        if (attempt > 0) {
+          results.push(result);
+          this.send("cmd.progress", { commandId: req.commandId, result });
         }
-        if (JSON.stringify(data ?? null).length > MAX_RESULT_BYTES) data = { truncated: true };
-        result = { index, ok: true, data, durationMs: Date.now() - started };
-      } catch (err) {
-        if (signal.aborted) return finish({ results, ...aborted() });
-        result = {
-          index,
-          ok: false,
-          error: String((err as Error).message ?? err).slice(0, 500),
-          code: err instanceof OperationError ? err.code : "error",
-          durationMs: Date.now() - started,
-        };
+        return finish({ results, ...aborted() });
+      };
+      for (let attempt = 0; ; attempt++) {
+        const runtime = link.runtime;
+        const started = Date.now();
+        try {
+          if (!runtime) throw new OperationError("unreachable", "The radio is not connected.");
+          let data: unknown;
+          if (op.kind === "discover") {
+            const nodes = await runtime.discoverNodes(signal);
+            for (const batch of nodeBatches(nodes))
+              this.send("node.discovered", { radioId: req.radioId, nodes: batch });
+            data = { nodes: nodes.length };
+          } else {
+            data = await runtime.execute(
+              req.target?.publicKey,
+              op,
+              signal,
+              op.kind === "enrol" && secret ? { secret } : undefined,
+            );
+          }
+          if (JSON.stringify(data ?? null).length > MAX_RESULT_BYTES) data = { truncated: true };
+          result = { index, ok: true, data, durationMs: Date.now() - started };
+        } catch (err) {
+          if (signal.aborted) return cutShort(attempt);
+          result = {
+            index,
+            ok: false,
+            error: String((err as Error).message ?? err).slice(0, 500),
+            code: err instanceof OperationError ? err.code : "error",
+            durationMs: Date.now() - started,
+          };
+        }
+        // No reply, or a radio that could not send: worth asking again. An error reply is not.
+        const again =
+          !result.ok && retry && attempt < retry.times && RETRIED.includes(result.code ?? "error");
+        if (!again) break;
+        this.log.info(
+          { commandId: req.commandId, index, attempt: attempt + 1, err: result.error },
+          "step failed; trying it again",
+        );
+        try {
+          await delay(retry.delayMs, signal);
+        } catch {
+          return cutShort(attempt + 1);
+        }
       }
       results.push(result);
       this.send("cmd.progress", { commandId: req.commandId, result });

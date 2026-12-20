@@ -27,6 +27,7 @@ import { Button } from "@/components/ui/button";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
 import { env } from "@/env";
+import { NodesHeard } from "./nodes-heard";
 import { shortKey, timeAgo } from "@/lib/format";
 import { describeContacts } from "@/lib/radio-contacts";
 import { requireUser } from "@/server/auth/session";
@@ -366,62 +367,46 @@ export default async function EdgePage({ params }: { params: Promise<{ id: strin
                 {radioNodes.length === 0 ? (
                   <p className="text-[13px] text-muted-foreground">None yet.</p>
                 ) : (
-                  <Table>
-                    <THead>
-                      <TR>
-                        <TH>Node</TH>
-                        <TH>Type</TH>
-                        <TH>Last advert</TH>
-                        <TH>Last check</TH>
-                        <TH className="text-right">
-                          <span className="sr-only">Actions</span>
-                        </TH>
-                      </TR>
-                    </THead>
-                    <TBody>
-                      {radioNodes.map((n) => {
-                        const check = lastCheck.get(n.publicKey);
-                        return (
-                          <TR key={n.publicKey}>
-                            <TD>
-                              <p className="font-semibold">{n.name}</p>
-                              <p className="font-mono text-xs text-primary-strong">{shortKey(n.publicKey)}</p>
-                            </TD>
-                            <TD className="capitalize text-foreground-2">{n.nodeType}</TD>
-                            <TD className="whitespace-nowrap text-foreground-2">{timeAgo(n.lastAdvertAt)}</TD>
-                            <TD className="max-w-72 text-xs">
-                              {check ? (
-                                <span className="flex flex-wrap items-center gap-2">
-                                  <CommandStatusBadge status={check.status} />
-                                  <span className="text-foreground-2">{summarize(check)}</span>
-                                </span>
-                              ) : (
-                                <span className="text-muted-foreground">—</span>
-                              )}
-                            </TD>
-                            <TD className="text-right">
-                              {managed.has(`${r.id}:${n.publicKey}`) ? (
-                                <Button asChild variant="ghost" size="sm" className="mr-1">
-                                  <Link href={`/repeaters/${managed.get(`${r.id}:${n.publicKey}`)!}`}>
-                                    Open →
-                                  </Link>
-                                </Button>
-                              ) : null}
-                              {n.nodeType === "repeater" ? (
-                                <ActionButton
-                                  action={checkNodeStatusAction}
-                                  fields={{ radioId: r.id, publicKey: n.publicKey }}
-                                  variant="outline"
-                                >
-                                  Check status
-                                </ActionButton>
-                              ) : null}
-                            </TD>
-                          </TR>
-                        );
-                      })}
-                    </TBody>
-                  </Table>
+                  <NodesHeard
+                    nodes={radioNodes.map((n) => {
+                      const check = lastCheck.get(n.publicKey);
+                      const repeaterId = managed.get(`${r.id}:${n.publicKey}`);
+                      return {
+                        publicKey: n.publicKey,
+                        name: n.name,
+                        nodeType: n.nodeType,
+                        heardAt: n.lastAdvertAt?.getTime() ?? null,
+                        heard: timeAgo(n.lastAdvertAt),
+                        shortKey: shortKey(n.publicKey),
+                        check: check ? (
+                          <span className="flex flex-wrap items-center gap-2">
+                            <CommandStatusBadge status={check.status} />
+                            <span className="text-foreground-2">{summarize(check)}</span>
+                          </span>
+                        ) : (
+                          <span className="text-muted-foreground">—</span>
+                        ),
+                        actions: (
+                          <>
+                            {repeaterId ? (
+                              <Button asChild variant="ghost" size="sm" className="mr-1">
+                                <Link href={`/repeaters/${repeaterId}`}>Open →</Link>
+                              </Button>
+                            ) : null}
+                            {n.nodeType === "repeater" ? (
+                              <ActionButton
+                                action={checkNodeStatusAction}
+                                fields={{ radioId: r.id, publicKey: n.publicKey }}
+                                variant="outline"
+                              >
+                                Check status
+                              </ActionButton>
+                            ) : null}
+                          </>
+                        ),
+                      };
+                    })}
+                  />
                 )}
               </div>
             ) : null}

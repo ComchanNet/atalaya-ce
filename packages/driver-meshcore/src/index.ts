@@ -3,7 +3,9 @@ export { meshcore, firmwareFromVer } from "./definition";
 export {
   ACL_ADMIN,
   classifyReply,
+  boardFromReply,
   cliName,
+  fitsBoard,
   COMPANION_FIRMWARE,
   FIELDS,
   REPEATER_FIRMWARE,

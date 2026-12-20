@@ -1,6 +1,6 @@
 // Helpers shared by the repeater and settings services.
 import { configSnapshots, radios, type Database } from "@atalaya/db";
-import type { ConfigReadResult, ConfigValues, FieldReadState } from "@atalaya/driver-core";
+import type { ConfigReadResult, ConfigValues, FieldReadState, PlanContext } from "@atalaya/driver-core";
 import { eq } from "drizzle-orm";
 import { NotFoundError, repeaterAudience } from "../dal";
 import { publishUserEvent } from "../gateway/bus";
@@ -14,6 +14,7 @@ export interface SnapshotConfig {
   values: ConfigValues;
   fields: Record<string, FieldReadState>;
   firmware?: string;
+  board?: string;
   complete: boolean;
 }
 
@@ -37,6 +38,14 @@ export async function commandRepeater(
   return issueCommand(ctx, radio, { ...input, repeaterId: rep.id, targetPublicKey: rep.publicKey });
 }
 
+/** What the driver plans for: the repeater's firmware and board, when known. */
+export function planContext(rep: { firmwareVersion: string | null; board: string | null }): PlanContext {
+  return {
+    ...(rep.firmwareVersion ? { firmware: rep.firmwareVersion } : {}),
+    ...(rep.board ? { board: rep.board } : {}),
+  };
+}
+
 /** The radio must be active, its edge online and new enough to enrol. */
 /** Fields this read did not address keep the values of the current snapshot. */
 export async function mergeWithCurrent(
@@ -54,5 +63,11 @@ export async function mergeWithCurrent(
   const fields = { ...old.fields, ...read.fields };
   const values = { ...old.values, ...read.values };
   const complete = Object.values(fields).every((f) => f.status === "ok" || f.status === "unsupported");
-  return { values, fields, firmware: read.firmware ?? old.firmware, complete } as SnapshotConfig;
+  return {
+    values,
+    fields,
+    firmware: read.firmware ?? old.firmware,
+    board: read.board ?? old.board,
+    complete,
+  } as SnapshotConfig;
 }

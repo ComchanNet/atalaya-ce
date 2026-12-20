@@ -395,6 +395,6 @@ export async function testRoute(ctx: Ctx, repeaterId: string) {
     // Logins never carry a password: an enrolled radio gets its saved rights.
     operations: [{ kind: "login", role: "guest" }, { kind: "status" }],
     priority: "interactive",
-    timeoutMs: 60_000,
+    timeoutMs: 150_000,
   });
 }

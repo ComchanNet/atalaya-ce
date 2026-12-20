@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import Link from "next/link";
 import { buildCharts, GAP_REASON, type Chart } from "@/lib/telemetry-charts";
 import type { UnitSystem } from "@/lib/units";
@@ -41,6 +42,7 @@ export async function TelemetryPanel({
   enabled,
   intervalMin,
   units,
+  request,
 }: {
   db: Database;
   repeaterId: string;
@@ -49,6 +51,8 @@ export async function TelemetryPanel({
   intervalMin: number;
   /** The viewer's unit system, for temperature. */
   units: UnitSystem;
+  /** A button to ask for a reading now, for those who may. */
+  request?: ReactNode;
 }) {
   const series = await telemetrySeries(db, repeaterId, range);
   const { charts, gaps } = buildCharts(series, units);
@@ -58,11 +62,14 @@ export async function TelemetryPanel({
   return (
     <div className="grid gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-[13px] text-muted-foreground">
-          {enabled
-            ? `Collected every ${intervalMin === 60 ? "hour" : `${intervalMin} minutes`} through the owner's radio.${range === "1y" ? " Daily averages." : ""}`
-            : "Collection is off for this repeater."}
-        </p>
+        <div className="flex flex-wrap items-center gap-3">
+          <p className="text-[13px] text-muted-foreground">
+            {enabled
+              ? `Collected every ${intervalMin === 60 ? "hour" : `${intervalMin} minutes`} through the owner's radio.${range === "1y" ? " Daily averages." : ""}`
+              : "Collection is off for this repeater."}
+          </p>
+          {request}
+        </div>
         <div
           role="group"
           aria-label="Time range"
