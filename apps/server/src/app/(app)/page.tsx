@@ -2,7 +2,6 @@ import { edges, radios } from "@atalaya/db";
 import { and, count, eq } from "drizzle-orm";
 import type { Metadata } from "next";
 import Link from "next/link";
-import { redirect } from "next/navigation";
 import { EmptyState } from "@/components/page-header";
 import { Button } from "@/components/ui/button";
 import { requireUser } from "@/server/auth/session";
@@ -14,9 +13,18 @@ export const metadata: Metadata = { title: "Equipment" };
 
 export default async function EquipmentPage() {
   const user = await requireUser();
-  // Owned or shared with the user, in name order.
+  // Owned or shared with the user: the list is in the middle column, waiting for a pick.
   const [first] = await accessibleRepeaters(db(), user.id);
-  if (first) redirect(`/repeaters/${first.id}`);
+  if (first) {
+    return (
+      <RepeaterWorkspace>
+        <div className="rounded-[20px] border border-dashed border-primary-dash px-8 py-16 text-center text-muted-foreground">
+          <h1 className="mb-1.5 font-display text-[22px] font-semibold text-foreground">Pick a repeater</h1>
+          Its telemetry, settings, paths and history open here.
+        </div>
+      </RepeaterWorkspace>
+    );
+  }
 
   const [[e], [r]] = await Promise.all([
     db().select({ n: count() }).from(edges).where(eq(edges.ownerId, user.id)),

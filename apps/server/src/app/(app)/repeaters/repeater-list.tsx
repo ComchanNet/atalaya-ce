@@ -34,7 +34,7 @@ const healthLabel = {
 } as const;
 
 /** Problems with access win; a working repeater shows how recently it was heard. */
-function badgeOf(r: ListItem) {
+export function badgeOf(r: ListItem) {
   if ((r.status === "ready" || r.status === "partial") && r.health !== "unknown")
     return healthLabel[r.health];
   const s = statusOf(r.status);
@@ -66,7 +66,7 @@ const dot: Record<string, string> = {
   read_failed: "bg-destructive",
 };
 
-function RepeaterIcon() {
+export function RepeaterIcon() {
   return (
     <svg
       viewBox="0 0 24 24"

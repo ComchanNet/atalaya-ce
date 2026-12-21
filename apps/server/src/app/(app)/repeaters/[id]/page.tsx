@@ -203,7 +203,9 @@ export default async function RepeaterPage({
   const radioHashSize = (radio.selfInfo as RadioInfo | null)?.pathHashSize;
   const location = locationOf(values);
   const neighbours =
-    location && caps.has("config:read") ? await neighbourLocations(ctx.db, ctx.userId, rep) : [];
+    location && tab === "telemetry" && caps.has("config:read")
+      ? await neighbourLocations(ctx.db, ctx.userId, rep)
+      : [];
   const busy = rep.status === "pending" || rep.status === "reading";
   const field = (k: string) => fields.find((f) => f.key === k);
 
@@ -253,7 +255,7 @@ export default async function RepeaterPage({
     : [];
 
   return (
-    <RepeaterWorkspace selectedId={rep.id}>
+    <RepeaterWorkspace selectedId={rep.id} sections={{ items: tabs, current: tab }}>
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div className="grid min-w-0 gap-1">
           <div className="text-[13px] text-muted-foreground">
@@ -361,52 +363,18 @@ export default async function RepeaterPage({
         </Card>
       ) : rep.status === "read_failed" ? (
         <Alert variant="destructive">
-          {rep.statusDetail ?? "The settings could not be read."} Use Re-read settings on the Device Settings
-          tab to try again.
+          {rep.statusDetail ?? "The settings could not be read."} Use Re-read settings in Device Settings to
+          try again.
         </Alert>
       ) : rep.statusDetail ? (
         <Alert>{rep.statusDetail}</Alert>
       ) : null}
 
-      <div className="flex flex-wrap items-start gap-4">
-        <CurrentState
-          repeater={rep}
-          radioName={radio.name}
-          sample={telemetry?.lastOk ?? null}
-          units={units}
-        />
-        {caps.has("config:read") ? (
-          <div className="flex-[2_1_260px] max-w-[380px] max-sm:max-w-none">
-            {location ? (
-              <LocationMap here={{ name: rep.name, ...location }} others={neighbours} />
-            ) : (
-              <NoLocation read={!!snapshot} />
-            )}
-          </div>
-        ) : null}
-      </div>
-
-      <div>
-        <nav aria-label="Repeater sections" className="flex gap-1 border-b border-border">
-          {tabs.map(([t, label]) => (
-            <Link
-              key={t}
-              href={`/repeaters/${rep.id}?tab=${t}`}
-              aria-current={tab === t ? "page" : undefined}
-              scroll={false}
-              className={cn(
-                "-mb-px border-b-2 px-4 py-2.5 text-sm font-medium",
-                tab === t
-                  ? "border-primary text-primary-strong"
-                  : "border-transparent text-foreground-2 hover:text-foreground",
-              )}
-            >
-              {label}
-            </Link>
-          ))}
-        </nav>
-
-        <div className="pt-5">
+      <div className="flex flex-col gap-5">
+        <h2 className="border-b border-border pb-3 font-display text-[22px] font-semibold tracking-[-0.01em]">
+          {tabs.find(([t]) => t === tab)![1]}
+        </h2>
+        <div>
           {tab === "settings" ? (
             <div className="grid gap-4">
               {trusted ? (
@@ -576,6 +544,22 @@ export default async function RepeaterPage({
                   </Card>
                 </div>
               )}
+              {caps.has("repeater:delete") ? (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-[20px] border border-border px-5 py-4">
+                  <p className="text-[13px] text-muted-foreground">
+                    Removing stops managing {rep.name} here. The repeater keeps its settings and still trusts{" "}
+                    {radio.name}.
+                  </p>
+                  <ActionButton
+                    action={removeRepeaterAction}
+                    fields={{ repeaterId: rep.id }}
+                    variant="destructive-outline"
+                    confirm={`Stop managing ${rep.name}? Its saved settings here are deleted.`}
+                  >
+                    Remove repeater
+                  </ActionButton>
+                </div>
+              ) : null}
             </div>
           ) : tab === "sharing" ? (
             <div className="grid gap-4">
@@ -608,41 +592,60 @@ export default async function RepeaterPage({
               />
             </div>
           ) : tab === "telemetry" ? (
-            <TelemetryPanel
-              db={ctx.db}
-              repeaterId={rep.id}
-              range={isRange(sp.range) ? sp.range : "24h"}
-              enabled={rep.telemetryEnabled}
-              intervalMin={rep.telemetryIntervalMin}
-              units={units}
-              request={
-                <>
-                  {collecting ? (
-                    <span className="inline-flex items-center gap-2 text-[13px] text-muted-foreground">
-                      <Badge variant="primary" pulse>
-                        Waiting
-                      </Badge>
-                      {collecting.origin === "scheduler"
-                        ? "Scheduled reading"
-                        : collecting.requestedBy === ctx.userId
-                          ? "Your request"
-                          : `${collecting.requesterName ?? "Someone"}'s request`}{" "}
-                      sent {timeAgo(collecting.queuedAt)}, waiting for {rep.name} to reply.
-                    </span>
-                  ) : null}
-                  {trusted && caps.has("telemetry:request") ? (
-                    <CooldownButton
-                      action={requestTelemetryAction}
-                      fields={{ repeaterId: rep.id }}
-                      cooldownMs={telemetryCooldownMs}
-                      disabled={!!collecting}
-                    >
-                      Request telemetry
-                    </CooldownButton>
-                  ) : null}
-                </>
-              }
-            />
+            <div className="grid gap-5">
+              <div className="flex flex-wrap items-start gap-4">
+                <CurrentState
+                  repeater={rep}
+                  radioName={radio.name}
+                  sample={telemetry?.lastOk ?? null}
+                  units={units}
+                />
+                {caps.has("config:read") ? (
+                  <div className="flex-[2_1_260px] max-w-[380px] max-sm:max-w-none">
+                    {location ? (
+                      <LocationMap here={{ name: rep.name, ...location }} others={neighbours} />
+                    ) : (
+                      <NoLocation read={!!snapshot} />
+                    )}
+                  </div>
+                ) : null}
+              </div>
+              <TelemetryPanel
+                db={ctx.db}
+                repeaterId={rep.id}
+                range={isRange(sp.range) ? sp.range : "24h"}
+                enabled={rep.telemetryEnabled}
+                intervalMin={rep.telemetryIntervalMin}
+                units={units}
+                request={
+                  <>
+                    {collecting ? (
+                      <span className="inline-flex items-center gap-2 text-[13px] text-muted-foreground">
+                        <Badge variant="primary" pulse>
+                          Waiting
+                        </Badge>
+                        {collecting.origin === "scheduler"
+                          ? "Scheduled reading"
+                          : collecting.requestedBy === ctx.userId
+                            ? "Your request"
+                            : `${collecting.requesterName ?? "Someone"}'s request`}{" "}
+                        sent {timeAgo(collecting.queuedAt)}, waiting for {rep.name} to reply.
+                      </span>
+                    ) : null}
+                    {trusted && caps.has("telemetry:request") ? (
+                      <CooldownButton
+                        action={requestTelemetryAction}
+                        fields={{ repeaterId: rep.id }}
+                        cooldownMs={telemetryCooldownMs}
+                        disabled={!!collecting}
+                      >
+                        Request telemetry
+                      </CooldownButton>
+                    ) : null}
+                  </>
+                }
+              />
+            </div>
           ) : tab === "paths" ? (
             <PathsPanel
               db={ctx.db}
@@ -662,73 +665,57 @@ export default async function RepeaterPage({
               {...(trusted ? {} : { disabled: "Enrol the radio first" })}
             />
           ) : (
-            <ActivityPanel db={ctx.db} repeaterId={rep.id} role={role} userId={ctx.userId} sp={sp} />
+            <div className="grid gap-5">
+              <ActivityPanel db={ctx.db} repeaterId={rep.id} role={role} userId={ctx.userId} sp={sp} />
+              {caps.has("history:read:limited") ? (
+                <Card>
+                  <CardHeader>
+                    <CardTitle className="text-[17px]">Command history</CardTitle>
+                    <CardDescription>{historyLabel}</CardDescription>
+                  </CardHeader>
+                  <CardContent className="px-2">
+                    {history.length === 0 ? (
+                      <p className="px-3 pb-2 text-[13px] text-muted-foreground">No commands yet.</p>
+                    ) : (
+                      <Table className="min-w-[640px]">
+                        <THead>
+                          <TR>
+                            <TH>Time</TH>
+                            <TH>Command</TH>
+                            <TH>Status</TH>
+                            <TH>Reply</TH>
+                          </TR>
+                        </THead>
+                        <TBody>
+                          {history.map((c) => (
+                            <TR key={c.id}>
+                              <TD className="whitespace-nowrap font-mono text-xs text-muted-foreground">
+                                {timeFmt.format(c.queuedAt)}
+                              </TD>
+                              <TD className="whitespace-nowrap">
+                                {commandLabel(c)}
+                                {c.origin === "system" ? (
+                                  <span className="text-muted-foreground"> · automatic</span>
+                                ) : null}
+                              </TD>
+                              <TD>
+                                <CommandStatusBadge status={c.status} />
+                              </TD>
+                              <TD className="max-w-80 truncate text-foreground-2" title={commandSummary(c)}>
+                                {commandSummary(c) || "—"}
+                              </TD>
+                            </TR>
+                          ))}
+                        </TBody>
+                      </Table>
+                    )}
+                  </CardContent>
+                </Card>
+              ) : null}
+            </div>
           )}
         </div>
       </div>
-
-      {caps.has("history:read:limited") ? (
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-[17px]">Command history</CardTitle>
-            <CardDescription>{historyLabel}</CardDescription>
-          </CardHeader>
-          <CardContent className="px-2">
-            {history.length === 0 ? (
-              <p className="px-3 pb-2 text-[13px] text-muted-foreground">No commands yet.</p>
-            ) : (
-              <Table className="min-w-[640px]">
-                <THead>
-                  <TR>
-                    <TH>Time</TH>
-                    <TH>Command</TH>
-                    <TH>Status</TH>
-                    <TH>Reply</TH>
-                  </TR>
-                </THead>
-                <TBody>
-                  {history.map((c) => (
-                    <TR key={c.id}>
-                      <TD className="whitespace-nowrap font-mono text-xs text-muted-foreground">
-                        {timeFmt.format(c.queuedAt)}
-                      </TD>
-                      <TD className="whitespace-nowrap">
-                        {commandLabel(c)}
-                        {c.origin === "system" ? (
-                          <span className="text-muted-foreground"> · automatic</span>
-                        ) : null}
-                      </TD>
-                      <TD>
-                        <CommandStatusBadge status={c.status} />
-                      </TD>
-                      <TD className="max-w-80 truncate text-foreground-2" title={commandSummary(c)}>
-                        {commandSummary(c) || "—"}
-                      </TD>
-                    </TR>
-                  ))}
-                </TBody>
-              </Table>
-            )}
-          </CardContent>
-        </Card>
-      ) : null}
-
-      {caps.has("repeater:delete") ? (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[20px] border border-border px-5 py-4">
-          <p className="text-[13px] text-muted-foreground">
-            Removing stops managing {rep.name} here. The repeater keeps its settings and still trusts{" "}
-            {radio.name}.
-          </p>
-          <ActionButton
-            action={removeRepeaterAction}
-            fields={{ repeaterId: rep.id }}
-            variant="destructive-outline"
-            confirm={`Stop managing ${rep.name}? Its saved settings here are deleted.`}
-          >
-            Remove repeater
-          </ActionButton>
-        </div>
-      ) : null}
     </RepeaterWorkspace>
   );
 }

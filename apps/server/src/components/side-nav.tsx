@@ -88,15 +88,34 @@ const items = [
   { id: "settings", href: "/settings", label: "Settings", Icon: SettingsIcon },
 ] as const;
 
+/** A repeater's own pages, where the menu folds away to make room for the repeater's sections. */
+function isRepeaterPage(pathname: string): boolean {
+  return /^\/repeaters\/[^/]+/.test(pathname);
+}
+
 export function SideNav({ initialCollapsed, radios }: { initialCollapsed: boolean; radios: MenuRadio[] }) {
   const pathname = usePathname();
-  const [collapsed, setCollapsed] = useState(initialCollapsed);
+  // The user's own choice, kept in a cookie.
+  const [saved, setSaved] = useState(initialCollapsed);
+  // On a repeater's pages the menu starts folded; opening it there lasts until the user leaves them.
+  const focused = isRepeaterPage(pathname);
+  const [peek, setPeek] = useState<boolean | null>(null);
+  const [wasFocused, setWasFocused] = useState(focused);
+  if (wasFocused !== focused) {
+    setWasFocused(focused);
+    setPeek(null);
+  }
+  const collapsed = focused ? (peek ?? true) : saved;
   const current = sectionOf(pathname);
   const expanded = !collapsed;
 
   const toggle = () => {
     const next = !collapsed;
-    setCollapsed(next);
+    if (focused) {
+      setPeek(next);
+      return;
+    }
+    setSaved(next);
     document.cookie = `${MENU_COOKIE}=${next ? "collapsed" : "expanded"}; path=/; max-age=31536000; samesite=lax`;
   };
 
@@ -104,7 +123,7 @@ export function SideNav({ initialCollapsed, radios }: { initialCollapsed: boolea
     <nav
       aria-label="Main"
       className={cn(
-        "sticky top-0 flex h-dvh shrink-0 self-start flex-col gap-1.5 overflow-y-auto border-r border-border px-3 py-[18px] max-[820px]:static max-[820px]:h-auto max-[820px]:w-full max-[820px]:flex-row max-[820px]:flex-wrap max-[820px]:items-center max-[820px]:border-r-0 max-[820px]:border-b",
+        "sticky top-0 flex h-dvh shrink-0 self-start flex-col gap-1.5 overflow-y-auto overflow-x-hidden border-r transition-[width] duration-300 ease-out motion-reduce:transition-none border-border px-3 py-[18px] max-[820px]:static max-[820px]:h-auto max-[820px]:w-full max-[820px]:flex-row max-[820px]:flex-wrap max-[820px]:items-center max-[820px]:border-r-0 max-[820px]:border-b",
         expanded ? "w-[248px]" : "w-[76px]",
       )}
     >
@@ -137,7 +156,11 @@ export function SideNav({ initialCollapsed, radios }: { initialCollapsed: boolea
             )}
           >
             <Icon />
-            {expanded ? <span>{label}</span> : <span className="sr-only">{label}</span>}
+            {expanded ? (
+              <span className="whitespace-nowrap">{label}</span>
+            ) : (
+              <span className="sr-only max-[820px]:not-sr-only max-[820px]:whitespace-nowrap">{label}</span>
+            )}
           </Link>
         );
       })}
