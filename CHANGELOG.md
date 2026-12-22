@@ -5,7 +5,18 @@ Versions are `YY.MM.CC`: the year, the month, and the commit's number that month
 (the newest that month) and `latest`. A GitHub release is a `vYY.MM.CC` tag on one of those
 commits; its notes start with the section here headed with that version.
 
-## Unreleased
+## 26.12.41
+
+The third release: notifications by email and push, a menu for each repeater's sections, and a
+chart of the packets a repeater failed to receive.
+
+### Upgrading
+
+- Migrations 0012 to 0015 run when the first new server replica starts. Back up the database first.
+- Upgrade edges after the server. Older edges keep working, but do not send the receive error
+  count.
+- Push notifications are off until the six `FIREBASE_*` settings are set. See Push notifications in
+  the [operations guide](docs/operations.md#push-notifications).
 
 ### Notifications
 
@@ -49,7 +60,12 @@ commits; its notes start with the section here headed with that version.
 
 ### Repeater page
 
-- The Telemetry tab charts receive errors: packets the repeater's radio heard but could not read.
+- Picking a repeater turns the middle column into its menu: Telemetry, Device Settings, Paths, CLI,
+  Activity and Sharing, with All repeaters to go back. It replaces the tabs, and existing links to
+  them still work. The main menu folds to icons while a repeater is open, and can be opened again.
+- Current state and the location map show with Telemetry only. Command history moved to Activity,
+  and Remove repeater to Device Settings.
+- The Telemetry section charts receive errors: packets the repeater's radio heard but could not read.
   The edge dropped the count from the repeater's status reply, so it was never stored. It is
   recorded from the first reading after the edge is updated, on firmware that reports it. The
   Errors chart is unchanged: it shows the firmware's fault flags, not packets.
