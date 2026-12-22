@@ -5,6 +5,19 @@ Versions are `YY.MM.CC`: the year, the month, and the commit's number that month
 (the newest that month) and `latest`. A GitHub release is a `vYY.MM.CC` tag on one of those
 commits; its notes start with the section here headed with that version.
 
+## Unreleased
+
+### Upgrading
+
+- Upgrade the server before the edges: it refuses an edge with a newer protocol than its own, and
+  edges now speak protocol 5. Edges from protocol 2 on keep working.
+
+### Edges
+
+- Edges speak protocol 5. They can read a repeater's neighbor table in pages (repeater firmware
+  v1.9 on), and can stop reporting the nodes heard by a radio that is only an observer. This
+  server does not ask for either yet.
+
 ## 26.12.41
 
 The third release: notifications by email and push, a menu for each repeater's sections, and a

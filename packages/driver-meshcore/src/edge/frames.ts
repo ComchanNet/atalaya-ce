@@ -28,6 +28,8 @@ export const Code = {
   PushLogRxData: 0x88,
   PushNewAdvert: 0x8a,
   PushTelemetryResponse: 0x8b,
+  /** [0x8c, reserved, tag u32 LE, data…]: the reply to a binary request, matched by its tag. */
+  PushBinaryResponse: 0x8c,
   AutoAddConfig: 25,
   /** [19, 0, max data length u32 LE]: a signing session is open. */
   SignStart: 19,
@@ -68,7 +70,12 @@ export const Cmd = {
   SignStart: 33,
   SignData: 34,
   SignFinish: 35,
+  /** [50, public key 32, request type, params…] → SENT, whose expected ack is the reply's tag. */
+  SendBinaryReq: 50,
 } as const;
+
+/** Binary request types a repeater answers (firmware v1.9.0 on for neighbors). */
+export const BinaryReq = { GetNeighbours: 0x06 } as const;
 
 /** The companion's auto-add bits: which node types it adds to its contacts by itself, and when full. */
 export const AutoAdd = {
@@ -197,10 +204,71 @@ export function parseLogin(frame: Uint8Array): LoginReply | null {
   return null;
 }
 
-/** RESP_CODE_SENT: code, flood flag, expected ack (4), estimated timeout in ms (4). */
-export function parseSent(frame: Uint8Array): { estTimeoutMs: number } | null {
+/**
+ * RESP_CODE_SENT: code, flood flag, expected ack (4), estimated timeout in ms (4). For a binary
+ * request the expected ack is the tag its reply carries.
+ */
+export function parseSent(frame: Uint8Array): { estTimeoutMs: number; tag: number } | null {
   if (frame[0] !== Code.Sent || frame.length < 10) return null;
-  return { estTimeoutMs: new DataView(frame.buffer, frame.byteOffset, frame.byteLength).getUint32(6, true) };
+  const view = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
+  return { estTimeoutMs: view.getUint32(6, true), tag: view.getUint32(2, true) };
+}
+
+/**
+ * REQ_TYPE_GET_NEIGHBOURS: type, version 0, count, offset u16 LE, order (0: newest first), prefix
+ * length, 4 random bytes (so a repeated request is not taken for a replay).
+ */
+export function neighboursRequest(
+  count: number,
+  offset: number,
+  prefixBytes: number,
+  salt: number,
+): Uint8Array {
+  const out = new Uint8Array(11);
+  const view = new DataView(out.buffer);
+  out[0] = BinaryReq.GetNeighbours;
+  out[1] = 0;
+  out[2] = count;
+  view.setUint16(3, offset, true);
+  out[5] = 0;
+  out[6] = prefixBytes;
+  view.setUint32(7, salt >>> 0, true);
+  return out;
+}
+
+/** PUSH_CODE_BINARY_RESPONSE: code, reserved, tag u32 LE, the response data. */
+export function parseBinaryResponse(frame: Uint8Array): { tag: number; data: Uint8Array } | null {
+  if (frame[0] !== Code.PushBinaryResponse || frame.length < 6) return null;
+  const tag = new DataView(frame.buffer, frame.byteOffset, frame.byteLength).getUint32(2, true);
+  return { tag, data: frame.subarray(6) };
+}
+
+export interface NeighboursPage {
+  total: number;
+  rows: { prefix: string; heardSecsAgo: number; snr: number }[];
+}
+
+/**
+ * A neighbors reply: total u16 LE, count u16 LE, then per row the key prefix, seconds since
+ * heard (u32 LE) and SNR × 4 (int8). Null when the data is shorter than its count says.
+ */
+export function parseNeighbours(data: Uint8Array, prefixBytes: number): NeighboursPage | null {
+  if (data.length < 4) return null;
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const total = view.getUint16(0, true);
+  const count = view.getUint16(2, true);
+  const size = prefixBytes + 5;
+  if (data.length < 4 + count * size) return null;
+  const rows: NeighboursPage["rows"] = [];
+  for (let i = 0; i < count; i++) {
+    const at = 4 + i * size;
+    rows.push({
+      prefix: hex(data.subarray(at, at + prefixBytes)),
+      heardSecsAgo: view.getUint32(at + prefixBytes, true),
+      snr: view.getInt8(at + prefixBytes + 4) / 4,
+    });
+  }
+  return { total, rows };
 }
 
 export const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");

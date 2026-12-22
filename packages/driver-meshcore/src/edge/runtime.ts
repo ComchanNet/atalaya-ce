@@ -5,6 +5,7 @@ import {
   abortable,
   OperationError,
   ProbeError,
+  STEP_RETRY,
   type ExecuteOptions,
   type RadioRuntime,
   type RuntimeEvents,
@@ -12,6 +13,8 @@ import {
 } from "@atalaya/driver-core";
 import type {
   DiscoveredNode,
+  NeighbourRow,
+  NeighboursResult,
   Operation,
   PathHashSize,
   RadioContacts,
@@ -33,15 +36,19 @@ import {
   encodeRoute,
   fromHex,
   hex,
+  neighboursRequest,
+  parseBinaryResponse,
   parseContact,
   parseDeviceInfo,
   parseLogin,
+  parseNeighbours,
   parseSent,
   routeOf,
   TXT_CLI,
   withRoute,
   type DeviceInfo,
   type LoginReply,
+  type NeighboursPage,
 } from "./frames";
 import { TRANSPORT_ERROR, TRANSPORT_OPEN } from "./transports";
 
@@ -59,7 +66,16 @@ export interface MeshcoreOptions {
    * Some companions take several seconds: an openHop companion over Wi-Fi took about 4.4 s.
    */
   sendConfirmMs?: number;
+  /** The wait before asking again for a neighbors page that got no reply. */
+  pageRetryDelayMs?: number;
 }
+
+/** Tries of one neighbors page: the first and STEP_RETRY's. */
+const PAGE_TRIES = 1 + STEP_RETRY.times;
+/** The most neighbors one walk returns: well inside the edge's result limit. */
+export const MAX_NEIGHBOURS = 200;
+/** Requests one walk may make, whatever the repeater says its total is. */
+const MAX_PAGES = 40;
 
 const NODE_TYPES: Record<number, DiscoveredNode["type"]> = {
   1: "companion",
@@ -877,7 +893,7 @@ class MeshcoreRadio implements RadioRuntime {
         };
       }
       case "neighbours":
-        throw new OperationError("unsupported", "Neighbor lists arrive with telemetry collection.");
+        return this.#neighbours(key, op, signal);
       case "reboot":
         await this.#session(key, signal);
         await this.#cliOnce(key, "reboot", signal, 0, false);
@@ -886,6 +902,171 @@ class MeshcoreRadio implements RadioRuntime {
       case "enrol":
         return this.#enrol(key, opts?.secret, signal);
     }
+  }
+
+  // ---- neighbors ------------------------------------------------------------------------
+
+  /**
+   * Keeps every binary response the radio pushes while a page is asked for, so a late reply to an
+   * earlier try still answers it (LoRa replies can arrive after the wait for them ended), and one
+   * that arrives in the same chunk as its SENT is not missed.
+   */
+  #binaryReplies(conn: Connection) {
+    const seen = new Map<number, Uint8Array>();
+    let wake: (() => void) | undefined;
+    const onRx = (raw: Frame | number[]) => {
+      const r = parseBinaryResponse(raw instanceof Uint8Array ? raw : Uint8Array.from(raw));
+      if (!r) return;
+      seen.set(r.tag, Uint8Array.from(r.data));
+      wake?.();
+    };
+    conn.on("rx", onRx);
+    const take = (tags: Set<number>) => {
+      for (const t of tags) {
+        const d = seen.get(t);
+        if (d) return d;
+      }
+      return undefined;
+    };
+    return {
+      /** Resolves with the reply to any of `tags`, which may grow while it waits. */
+      wait(tags: Set<number>, ms: number, signal: AbortSignal): Promise<Uint8Array> {
+        const found = new Promise<Uint8Array>((resolve) => {
+          const check = () => {
+            const d = take(tags);
+            if (d) {
+              wake = undefined;
+              resolve(d);
+            }
+          };
+          wake = check;
+          check();
+        });
+        return within(
+          found,
+          ms,
+          () => new OperationError("timeout", "No reply to the neighbors request."),
+          signal,
+        );
+      },
+      close() {
+        wake = undefined;
+        conn.off("rx", onRx);
+      },
+    };
+  }
+
+  /**
+   * One page of the neighbor table, tried up to PAGE_TRIES times after no reply. Before a try
+   * again the login is renewed: a lost reply and an expired session look the same.
+   */
+  async #neighboursPage(
+    key: Uint8Array,
+    offset: number,
+    count: number,
+    prefixBytes: number,
+    signal: AbortSignal,
+  ): Promise<NeighboursPage> {
+    const conn = this.#link();
+    const replies = this.#binaryReplies(conn);
+    const tags = new Set<number>();
+    const read = (data: Uint8Array) => {
+      const page = parseNeighbours(data, prefixBytes);
+      if (!page)
+        throw new OperationError("error", "The repeater sent a neighbors reply that could not be read.");
+      return page;
+    };
+    try {
+      for (let attempt = 0; ; attempt++) {
+        try {
+          if (attempt > 0) await this.#session(key, signal, true);
+          const req = neighboursRequest(count, offset, prefixBytes, Math.floor(Math.random() * 2 ** 32));
+          const s = await this.#sendConfirmed(conn, () => conn.sendCommandSendBinaryReq(key, req), signal);
+          if (s.err)
+            throw new OperationError("unreachable", "The radio refused to send the neighbors request.");
+          tags.add(s.tag);
+          return read(await replies.wait(tags, this.#replyWindow(s.estTimeoutMs), signal));
+        } catch (err) {
+          const again =
+            !signal.aborted &&
+            attempt + 1 < PAGE_TRIES &&
+            err instanceof OperationError &&
+            (err.code === "timeout" || err.code === "unreachable");
+          if (!again) throw err;
+          // A reply to an earlier try may still arrive while we wait to ask again.
+          const late = await replies.wait(tags, this.opts.pageRetryDelayMs, signal).catch(() => undefined);
+          if (late) return read(late);
+        }
+      }
+    } finally {
+      replies.close();
+    }
+  }
+
+  /**
+   * Reads the neighbor table page by page, newest first. A page that gets no reply after its tries
+   * ends the walk with what was read (`complete: false`), so the server can resume from there; the
+   * step fails only when nothing was read. A neighbor heard again during the walk moves to the
+   * front and shifts the rest, so a walk from the start that comes out short reads once more.
+   */
+  async #neighbours(
+    key: Uint8Array,
+    op: Extract<Operation, { kind: "neighbours" }>,
+    signal: AbortSignal,
+  ): Promise<NeighboursResult> {
+    const pageSize = op.pageSize ?? 8;
+    const prefixBytes = op.prefixBytes ?? 4;
+    const start = op.offset ?? 0;
+    await this.#session(key, signal);
+    const rows = new Map<string, NeighbourRow>();
+    const merge = (page: NeighbourRow[]) => {
+      for (const r of page) {
+        const had = rows.get(r.prefix);
+        if (!had || r.heardSecsAgo < had.heardSecsAgo) rows.set(r.prefix, r);
+      }
+    };
+    let total = 0;
+    let pages = 0;
+    let offset = start;
+    let reread = false;
+    const result = (extra: Partial<NeighboursResult> = {}): NeighboursResult => ({
+      total,
+      offset: start,
+      rows: [...rows.values()].slice(0, MAX_NEIGHBOURS),
+      complete: true,
+      pages,
+      source: "binary",
+      ...extra,
+    });
+    while (pages < MAX_PAGES && rows.size < MAX_NEIGHBOURS) {
+      let page;
+      try {
+        page = await this.#neighboursPage(key, offset, pageSize, prefixBytes, signal);
+      } catch (err) {
+        if (pages === 0) throw err;
+        // Out of time (or canceled) part-way: the pages read still go back, to be resumed.
+        if (signal.aborted)
+          return result({
+            complete: false,
+            stoppedCode: "timeout",
+            stoppedError: "The read ran out of time.",
+          });
+        if (!(err instanceof OperationError)) throw err;
+        return result({ complete: false, stoppedCode: err.code, stoppedError: err.message.slice(0, 200) });
+      }
+      pages++;
+      total = page.total;
+      merge(page.rows);
+      offset += page.rows.length;
+      if (page.rows.length > 0 && offset < page.total) continue;
+      if (start === 0 && !reread && rows.size < page.total) {
+        reread = true;
+        offset = 0;
+        continue;
+      }
+      break;
+    }
+    return result();
   }
 
   /**
@@ -1006,6 +1187,7 @@ export function createMeshcoreFactory(options: MeshcoreOptions): RuntimeFactory 
     minReplyMs: 8000,
     maxReplyMs: 30_000,
     sendConfirmMs: 15_000,
+    pageRetryDelayMs: STEP_RETRY.delayMs,
     ...options,
   };
   return {

@@ -81,6 +81,7 @@ declare module "@liamcottle/meshcore.js" {
       text: string,
     ): Promise<void>;
     sendCommandSendLogin(publicKey: Uint8Array, password: string): Promise<void>;
+    sendCommandSendBinaryReq(publicKey: Uint8Array, requestCodeAndParams: Uint8Array): Promise<void>;
     getSelfInfo(timeoutMillis?: number | null): Promise<SelfInfo>;
     getContacts(): Promise<Contact[]>;
     setDeviceTime(epochSecs: number): Promise<unknown>;

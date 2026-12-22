@@ -32,7 +32,7 @@ export const meshcoreFactory: RuntimeFactory = (() => {
   };
 })();
 
-export { createMeshcoreFactory, type MeshcoreOptions } from "./runtime";
+export { createMeshcoreFactory, MAX_NEIGHBOURS, type MeshcoreOptions } from "./runtime";
 export {
   authToken,
   observerTopic,
@@ -49,6 +49,7 @@ export {
   SIM_ADMIN_PASSWORD,
   SimulatedCompanion,
   simulateAdvert,
+  simulateNeighbourHeard,
   simulatedSigningKey,
   simulateRadio,
   simulateSigning,
