@@ -119,7 +119,7 @@ function world(t: Sim): World {
     const name = `${PLACES[i % PLACES.length]}${i >= PLACES.length ? ` ${Math.floor(i / PLACES.length) + 1}` : ""}`;
     const old = t.repeaters >= 3 && i === t.repeaters - 1;
     const keep = saved[key.toString("hex")];
-    // Every other repeater is a neighbour; the rest are one relay away.
+    // Every other repeater is a neighbor; the rest are one relay away.
     const floodPath = i % 2 === 0 ? "" : digest(`relay:${t.seed}:${i}`).subarray(0, 1).toString("hex");
     // The first is a Heltec V4.3, whose RF front end has a switchable LNA.
     const heltec = i === 0;

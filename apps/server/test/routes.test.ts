@@ -88,7 +88,7 @@ describe("typed paths", () => {
     expect(() => parsePath(Array(64).fill("aa").join(" "))).toThrow(/63 hops/);
     expect(() => parsePath(Array(22).fill("aabbcc").join(" "))).toThrow(/longer/);
   });
-  it("keeps each hash size of a relay apart, but one route for a neighbour", () => {
+  it("keeps each hash size of a relay apart, but one route for a neighbor", () => {
     // The same relay at 1- and 2-byte hashes: two routes, each with its own record.
     expect(routeKey(parsePath("a1"))).toBe("1:a1");
     expect(routeKey(parsePath("a1b2"))).toBe("2:a1b2");

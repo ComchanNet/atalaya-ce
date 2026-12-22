@@ -7,19 +7,19 @@ import {
 } from "@/app/(app)/repeaters/[id]/location-map";
 
 describe("the location map", () => {
-  it("measures neighbours in metres east and north", () => {
+  it("measures neighbors in meters east and north", () => {
     const o = offsetOf({ lat: 0, lon: 0 }, { lat: 0.01, lon: 0.01 });
     expect(o.north).toBeCloseTo(1105.4, 0);
     expect(o.east).toBeCloseTo(1113.2, 0);
     // A degree of longitude shrinks toward the poles.
     expect(offsetOf({ lat: 60, lon: 0 }, { lat: 60, lon: 0.01 }).east).toBeCloseTo(556.6, 0);
   });
-  it("starts zoomed to fit every neighbour within reach, at 500 m or wider", () => {
+  it("starts zoomed to fit every neighbor within reach, at 500 m or wider", () => {
     expect(fittingSpan([])).toBe(2_000);
     expect(fittingSpan([{ east: 10, north: 0 }])).toBe(500);
     expect(fittingSpan([{ east: 3_000, north: 0 }])).toBe(10_000);
     expect(fittingSpan([{ east: 0, north: 3_000 }])).toBe(10_000);
-    // A neighbour too far for the widest view does not set the zoom.
+    // A neighbor too far for the widest view does not set the zoom.
     expect(fittingSpan([{ east: 9e6, north: 0 }])).toBe(2_000);
     expect(
       fittingSpan([

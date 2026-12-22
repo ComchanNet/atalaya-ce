@@ -1,6 +1,6 @@
 // Noise control (docs/notifications-plan.md §7): mutes, quiet hours and per-user limits. Mutes
 // drop a notification for that user on every channel. Quiet hours and the limits only hold it
-// back: push is summarised when they end, and email beyond the hourly limit goes in one digest.
+// back: push is summarized when they end, and email beyond the hourly limit goes in one digest.
 import {
   appendAuditEvent,
   notificationMutes,

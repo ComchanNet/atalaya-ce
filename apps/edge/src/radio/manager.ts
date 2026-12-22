@@ -1,7 +1,7 @@
 // Holds one link and one queue per confirmed radio, applies radio.sync, runs radio tests and
 // executes commands. Radios work in parallel; each radio runs one command at a time. A radio set
 // up as an observer also publishes what it hears to MQTT brokers while it is connected.
-// Repeater admin passwords (credential.set) stay in memory for one enrol command and are dropped.
+// Repeater admin passwords (credential.set) stay in memory for one enroll command and are dropped.
 import { randomUUID } from "node:crypto";
 import {
   RADIO_TEST_TIMEOUT_MS,
@@ -46,7 +46,7 @@ export function factoryFor(technology: TechnologyId): RuntimeFactory {
 
 const MAX_RESULT_BYTES = 16 * 1024;
 const COMPLETED_CACHE = 500;
-/** A password waits this long for its enrol command, then is dropped. */
+/** A password waits this long for its enroll command, then is dropped. */
 const CREDENTIAL_TTL_MS = 2 * 60_000;
 /** Failures a step with `retry` is tried again after: no reply, or a radio that could not send. */
 const RETRIED: readonly string[] = ["timeout", "unreachable"];
@@ -349,7 +349,7 @@ export class RadioManager {
   version = 0;
   readonly #completed = new Map<string, Payload<"cmd.result">>();
   readonly #testing = new Set<string>();
-  /** commandId → admin password, for enrol commands only. Memory only; dropped after use. */
+  /** commandId → admin password, for enroll commands only. Memory only; dropped after use. */
   readonly #credentials = new Map<string, { secret: string; timer: NodeJS.Timeout }>();
   readonly #check: RadioCheck;
   readonly #checkTimer: NodeJS.Timeout;
@@ -459,7 +459,7 @@ export class RadioManager {
     }
   }
 
-  /** Holds a repeater password for the enrol command that follows. Never logged or written. */
+  /** Holds a repeater password for the enroll command that follows. Never logged or written. */
   setCredential(commandId: string, secret: string): void {
     this.#dropCredential(commandId);
     const timer = setTimeout(() => this.#credentials.delete(commandId), CREDENTIAL_TTL_MS);
@@ -549,7 +549,7 @@ export class RadioManager {
         ? ({ status: "timeout", error: "The command did not finish in time." } as const)
         : ({
             status: "cancelled",
-            error: reason?.type === "removed" ? "The radio was removed." : "Cancelled.",
+            error: reason?.type === "removed" ? "The radio was removed." : "Canceled.",
           } as const);
     };
     for (const [index, op] of req.operations.entries()) {

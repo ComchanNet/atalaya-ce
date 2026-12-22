@@ -11,7 +11,7 @@ const OPTIONS: { value: ThemePreference; label: string; hint: string }[] = [
   { value: "system", label: "Match system", hint: "Follows this device's setting" },
 ];
 
-/** A miniature of the app in light or dark colours; `system` shows both halves. */
+/** A miniature of the app in light or dark colors; `system` shows both halves. */
 function Preview({ value }: { value: ThemePreference }) {
   const pane = (scheme: "light" | "dark", extra?: string) => (
     <div

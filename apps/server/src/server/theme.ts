@@ -1,4 +1,4 @@
-// A user's colour theme: stored on the user, applied by the root layout as <html data-theme>.
+// A user's color theme: stored on the user, applied by the root layout as <html data-theme>.
 import { themePreference, users, type Database, type ThemePreference } from "@atalaya/db";
 import { eq } from "drizzle-orm";
 

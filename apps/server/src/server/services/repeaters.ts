@@ -1,4 +1,4 @@
-// Repeaters: adding one (enrol the radio, then read its settings), re-reading, simple actions, and
+// Repeaters: adding one (enroll the radio, then read its settings), re-reading, simple actions, and
 // the queries the pages use. Each action names the capability it needs and the data access layer
 // checks the actor's role; commands always run on the owner's radio. Admin passwords pass through
 // once and are never stored.
@@ -46,7 +46,7 @@ import { dropGrants } from "./sharing";
 
 export type { RepeaterStatus, SnapshotConfig } from "./repeater-core";
 
-/** Room for each of the four enrol steps to be retried once on a busy link (each try ~20 s). */
+/** Room for each of the four enroll steps to be retried once on a busy link (each try ~20 s). */
 /**
  * A wrong password gets no reply, like a lost one, so it is tried again too (see STEP_RETRY): room
  * for all four tries.
@@ -114,7 +114,7 @@ export interface AddRepeaterInput {
   propertyId?: string | null;
 }
 
-/** Creates the repeater and starts enrolment; the settings read follows when it succeeds. */
+/** Creates the repeater and starts enrollment; the settings read follows when it succeeds. */
 export async function addRepeater(ctx: Ctx, input: AddRepeaterInput) {
   const { radio } = await readyRadio(ctx, input.radioId);
   const publicKey = input.publicKey.toLowerCase();
@@ -164,7 +164,7 @@ export async function addRepeater(ctx: Ctx, input: AddRepeaterInput) {
 export async function enrolAgain(ctx: Ctx, repeaterId: string, password: string) {
   const { repeater: rep } = await requireRepeater(ctx, repeaterId, "repeater:enrol");
   await assertNotApplying(ctx.redis, repeaterId);
-  if (rep.status === "pending") throw new ConflictError("Enrolment is already running.");
+  if (rep.status === "pending") throw new ConflictError("Enrollment is already running.");
   await readyRadio(ctx, rep.radioId);
   await ctx.db
     .update(repeaters)
@@ -178,7 +178,7 @@ export async function readConfig(ctx: Ctx, repeaterId: string, opts: { onlyMissi
   const { repeater: rep } = await requireRepeater(ctx, repeaterId, "config:read");
   await assertNotApplying(ctx.redis, repeaterId);
   if (!TRUSTED.includes(rep.status as RepeaterStatus))
-    throw new ConflictError("Enrol the radio with this repeater before reading its settings.");
+    throw new ConflictError("Enroll the radio with this repeater before reading its settings.");
   if (rep.status === "reading") throw new ConflictError("A read is already running.");
   let fields: string[] | undefined;
   if (opts.onlyMissing && rep.currentSnapshotId) {
@@ -223,7 +223,7 @@ export async function readConfig(ctx: Ctx, repeaterId: string, opts: { onlyMissi
 /** A telemetry reading now, outside the schedule. Recorded like a scheduled one. */
 export async function requestTelemetry(ctx: Ctx, repeaterId: string) {
   const { repeater: rep } = await requireRepeater(ctx, repeaterId, "telemetry:request");
-  if (!TRUSTED.includes(rep.status as RepeaterStatus)) throw new ConflictError("Enrol the radio first.");
+  if (!TRUSTED.includes(rep.status as RepeaterStatus)) throw new ConflictError("Enroll the radio first.");
   if (await telemetryInFlight(ctx.db, rep.id))
     throw new ConflictError("A telemetry reading is already on its way.");
   await startCooldown(ctx.redis, "telemetry", rep.id);
@@ -246,7 +246,7 @@ export async function requestTelemetry(ctx: Ctx, repeaterId: string) {
 /** Asks the repeater to advertise itself now. */
 export async function sendAdvert(ctx: Ctx, repeaterId: string) {
   const { repeater: rep } = await requireRepeater(ctx, repeaterId, "repeater:advert");
-  if (!TRUSTED.includes(rep.status as RepeaterStatus)) throw new ConflictError("Enrol the radio first.");
+  if (!TRUSTED.includes(rep.status as RepeaterStatus)) throw new ConflictError("Enroll the radio first.");
   return commandRepeater(ctx, rep, {
     kind: "cli",
     operations: [
@@ -261,7 +261,7 @@ export async function sendAdvert(ctx: Ctx, repeaterId: string) {
 export async function rebootRepeater(ctx: Ctx, repeaterId: string) {
   const { repeater: rep } = await requireRepeater(ctx, repeaterId, "repeater:reboot");
   await assertNotApplying(ctx.redis, repeaterId);
-  if (!TRUSTED.includes(rep.status as RepeaterStatus)) throw new ConflictError("Enrol the radio first.");
+  if (!TRUSTED.includes(rep.status as RepeaterStatus)) throw new ConflictError("Enroll the radio first.");
   return commandRepeater(ctx, rep, {
     kind: "reboot",
     operations: [{ kind: "reboot" }],
@@ -305,7 +305,7 @@ export async function discoverOnRadio(ctx: Ctx, radioId: string) {
 
 type Results = { index: number; ok: boolean; data?: unknown; error?: string; code?: string }[];
 
-/** Moves a repeater along when one of its commands finishes: enrolment → read → snapshot. */
+/** Moves a repeater along when one of its commands finishes: enrollment → read → snapshot. */
 export async function onRepeaterCommandFinished(db: Database, redis: Ctx["redis"], commandId: string) {
   const [cmd] = await db.select().from(commands).where(eq(commands.id, commandId)).limit(1);
   if (!cmd?.repeaterId || ["queued", "sent", "acked"].includes(cmd.status)) return;
@@ -362,7 +362,7 @@ export async function onRepeaterCommandFinished(db: Database, redis: Ctx["redis"
         origin: "system",
       }).catch(async (err: Error) => set({ status: "read_failed", statusDetail: err.message }));
     } else {
-      const reason = failure?.error ?? cmd.error ?? "Enrolment did not finish.";
+      const reason = failure?.error ?? cmd.error ?? "Enrollment did not finish.";
       await set({
         status: failure?.code === "unsupported" ? "unsupported" : "untrusted",
         statusDetail: reason,
@@ -466,7 +466,7 @@ export async function onTrustReport(
             }
           : {
               trustStatus: { trusted: false, at, reason: report.reason ?? null },
-              // During enrolment the enrol result decides; otherwise the owner must enrol again.
+              // During enrollment the enroll result decides; otherwise the owner must enroll again.
               ...(r.status === "pending"
                 ? {}
                 : {

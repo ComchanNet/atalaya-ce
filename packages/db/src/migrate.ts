@@ -5,7 +5,7 @@ import { createDatabase } from "./client";
 export async function runMigrations(url: string, migrationsFolder: string): Promise<void> {
   const db = createDatabase({ url, max: 1, applicationName: "atalaya-migrate" });
   try {
-    // Serialise concurrent runs; drizzle's migrator is not safe to run in parallel.
+    // Serialize concurrent runs; drizzle's migrator is not safe to run in parallel.
     await db.$client.query("SELECT pg_advisory_lock(727001)");
     await migrate(db, { migrationsFolder });
   } finally {

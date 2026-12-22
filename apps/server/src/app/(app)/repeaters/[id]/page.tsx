@@ -662,7 +662,7 @@ export default async function RepeaterPage({
               keyPrefix={rep.publicKey.slice(0, 8).toUpperCase()}
               radioName={radio.name}
               log={(await cliLog(ctx, rep.id)).map(({ at, ...l }) => ({ ...l, time: timeFmt.format(at) }))}
-              {...(trusted ? {} : { disabled: "Enrol the radio first" })}
+              {...(trusted ? {} : { disabled: "Enroll the radio first" })}
             />
           ) : (
             <div className="grid gap-5">

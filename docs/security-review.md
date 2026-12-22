@@ -70,7 +70,7 @@ had none.
 
 ### 4. No Content Security Policy (fixed, low)
 
-The app sent security headers but no CSP, so an XSS bug would have had no second line of defence.
+The app sent security headers but no CSP, so an XSS bug would have had no second line of defense.
 
 **Fix.** A per-request nonce CSP is set in `src/proxy.ts` (see the table above). Checked in the
 browser: every script carries the nonce and the console shows no violations.

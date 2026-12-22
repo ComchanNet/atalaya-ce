@@ -9,9 +9,9 @@ The v1 target (plan §14) is 500 edges and 5,000 repeaters on a small deployment
   radio straight into the database. They are owned by a `loadtest` user that has no password and
   cannot sign in. The edge keys go to a file with mode 0600.
 - `run` opens one WebSocket per key, alternating between the replicas, and speaks the real edge
-  protocol: hello, the radio sync and its acknowledgement, heartbeats, and `cmd.ack` and
+  protocol: hello, the radio sync and its acknowledgment, heartbeats, and `cmd.ack` and
   `cmd.result` for every command. Each fake radio works through one command at a time, taking
-  about `--op-ms` (default 250 ms, randomised ±50 %) per operation, as a real companion radio does.
+  about `--op-ms` (default 250 ms, randomized ±50 %) per operation, as a real companion radio does.
 - With `--burst` it asks for telemetry from all 5,000 repeaters at the same moment. Each
   collection is a login, a status and a telemetry operation. This is the worst case: normally each
   repeater is collected at its own fixed offset within its interval. The script waits until every

@@ -72,7 +72,7 @@ export const Cmd = {
 
 /** The companion's auto-add bits: which node types it adds to its contacts by itself, and when full. */
 export const AutoAdd = {
-  /** When the contact list is full, replace the contact changed longest ago (never a favourite). */
+  /** When the contact list is full, replace the contact changed longest ago (never a favorite). */
   OverwriteOldest: 1 << 0,
   Chat: 1 << 1,
   Repeater: 1 << 2,
@@ -98,7 +98,7 @@ export function routeOf(pathLen: number, path: Uint8Array): Route | undefined {
   const len = pathLen & 0xff;
   if (len === OUT_PATH_UNKNOWN) return { kind: "flood" };
   const hashSize = (len >> 6) + 1;
-  // No hops: a neighbour. The size bits mean nothing then, so it is one route whatever they say.
+  // No hops: a neighbor. The size bits mean nothing then, so it is one route whatever they say.
   if ((len & 63) === 0 && hashSize < 4) return { kind: "direct", path: "", hashSize: 1 };
   const bytes = (len & 63) * hashSize;
   if (hashSize > 3 || bytes > MAX_PATH_BYTES || bytes > path.length) return undefined;

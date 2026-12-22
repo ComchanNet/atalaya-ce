@@ -46,7 +46,7 @@ export function planContext(rep: { firmwareVersion: string | null; board: string
   };
 }
 
-/** The radio must be active, its edge online and new enough to enrol. */
+/** The radio must be active, its edge online and new enough to enroll. */
 /** Fields this read did not address keep the values of the current snapshot. */
 export async function mergeWithCurrent(
   db: Database,

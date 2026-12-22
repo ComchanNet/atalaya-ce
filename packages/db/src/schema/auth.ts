@@ -2,7 +2,7 @@
 // Better Auth's field names, because the Drizzle adapter maps by them.
 import { boolean, index, pgEnum, pgTable, text, timestamp } from "drizzle-orm/pg-core";
 
-/** The colour theme a user picked in their account settings. `system` follows the device. */
+/** The color theme a user picked in their account settings. `system` follows the device. */
 export const themePreference = pgEnum("theme_preference", ["light", "dark", "system"]);
 export type ThemePreference = (typeof themePreference.enumValues)[number];
 /** How a user sees measurements, such as temperature: metric (°C) or imperial (°F). */

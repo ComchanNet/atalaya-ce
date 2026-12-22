@@ -37,7 +37,7 @@ export const radioContactsSchema = z.object({
   max: z.number().int().positive().optional(),
   /** Node types the radio adds to its contacts by itself when it hears them. */
   autoAdd: z.array(nodeTypeSchema).max(5),
-  /** When full, the radio replaces its oldest contact (favourites excepted). Absent: unknown. */
+  /** When full, the radio replaces its oldest contact (favorites excepted). Absent: unknown. */
   overwriteOldest: z.boolean().optional(),
   /** Whether the radio now follows the policy, cannot (older firmware), or could not be set. */
   policy: z.enum(["applied", "unsupported", "failed"]),
@@ -82,7 +82,7 @@ export type RadioInfo = z.infer<typeof radioInfoSchema>;
 /**
  * How a radio reaches a node. `flood`: every repeater passes the message on, and the reply teaches
  * the radio a path. `direct`: the message follows `path`, the hops' hashes in order (each
- * `hashSize` bytes of the hop's public key, as hex). An empty path is a neighbour heard directly.
+ * `hashSize` bytes of the hop's public key, as hex). An empty path is a neighbor heard directly.
  */
 export const routeSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("flood") }),
@@ -146,7 +146,7 @@ export const operationSchema = z.discriminatedUnion("kind", [
     retry,
   }),
   /**
-   * One-time enrolment: log in with the admin password from `credential.set`, record this radio as
+   * One-time enrollment: log in with the admin password from `credential.set`, record this radio as
    * an admin client on the repeater, then check that a blank-password login gets admin rights.
    */
   z.object({ kind: z.literal("enrol"), retry }),
@@ -163,9 +163,9 @@ export type Operation = z.infer<typeof operationSchema>;
 export const operationErrorCodeSchema = z.enum([
   /** The repeater did not answer in time. */
   "timeout",
-  /** The repeater no longer gives this radio admin rights: enrol it again. */
+  /** The repeater no longer gives this radio admin rights: enroll it again. */
   "untrusted",
-  /** The password was refused during enrolment. */
+  /** The password was refused during enrollment. */
   "auth",
   /** The firmware is too old, or lacks the command. */
   "unsupported",

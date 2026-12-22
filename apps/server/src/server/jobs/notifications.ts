@@ -166,7 +166,7 @@ export async function fanOut(deps: NotifyDeps, job: NotificationJob, now = new D
       .returning({ id: notifications.id });
     if (inserted.length) {
       sent++;
-      // Held back, once per notification: push in quiet hours or past the limit is summarised when
+      // Held back, once per notification: push in quiet hours or past the limit is summarized when
       // they end; email past the hourly limit goes in a digest at the end of the hour.
       const hold: { emailStatus?: "held"; pushStatus?: "held" } = {};
       if (push) {

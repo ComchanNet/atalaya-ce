@@ -57,7 +57,7 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
         run: |
           version=$(scripts/version.sh)
-          # Pull requests are not published; their builds are labelled with the PR number.
+          # Pull requests are not published; their builds are labeled with the PR number.
           [ -n "$PR" ] && version="${version}-pr${PR}"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "month=$(scripts/version.sh --month)" >> "$GITHUB_OUTPUT"

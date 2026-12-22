@@ -154,7 +154,7 @@ describe("roles on a shared repeater", () => {
     );
   });
 
-  it("an editor reads settings and adverts, but cannot reboot, share, enrol or remove", async () => {
+  it("an editor reads settings and adverts, but cannot reboot, share, enroll or remove", async () => {
     const e = as("editor");
     const read = await reps.readConfig(e, repA);
     expect(read.command.requestedBy).toBe(ids.editor);
@@ -410,7 +410,7 @@ describe("notifications", () => {
 });
 
 describe("the location map", () => {
-  it("plots only the neighbours in the property whose settings the person may read", async () => {
+  it("plots only the neighbors in the property whose settings the person may read", async () => {
     const [radio] = await db.select({ id: radios.id }).from(radios).limit(1);
     const locate = async (repeaterId: string, lat: number, lon: number) => {
       const [snap] = await db

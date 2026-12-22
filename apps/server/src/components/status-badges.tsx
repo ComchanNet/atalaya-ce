@@ -54,7 +54,7 @@ export function CommandStatusBadge({ status }: { status: string }) {
   if (status === "succeeded") return <Badge variant="success">OK</Badge>;
   if (status === "timeout") return <Badge variant="destructive">No reply</Badge>;
   if (status === "failed") return <Badge variant="destructive">Failed</Badge>;
-  if (status === "cancelled") return <Badge>Cancelled</Badge>;
+  if (status === "cancelled") return <Badge>Canceled</Badge>;
   return (
     <Badge variant="primary" pulse>
       Waiting

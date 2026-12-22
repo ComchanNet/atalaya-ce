@@ -275,7 +275,7 @@ export function splitHops(path: string, hashSize: number): string[] {
 
 /**
  * Reads a path typed as hop hashes, e.g. "a1 7f" or "a1b2,c3d4". Every hop the same size, 1 to 3
- * bytes. An empty path is a neighbour heard directly.
+ * bytes. An empty path is a neighbor heard directly.
  */
 export function parsePath(text: string): StoredRoute {
   const hops = text
