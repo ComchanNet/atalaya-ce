@@ -252,6 +252,7 @@ export interface SeriesPoint {
   packetsSent: number | null;
   recvFlood: number | null;
   recvDirect: number | null;
+  recvErrors: number | null;
   sentFlood: number | null;
   sentDirect: number | null;
   floodDups: number | null;
@@ -303,6 +304,7 @@ export async function telemetrySeries(
         packetsSent: num(r.packets_sent_max),
         recvFlood: null,
         recvDirect: null,
+        recvErrors: null,
         sentFlood: null,
         sentDirect: null,
         floodDups: null,
@@ -342,6 +344,7 @@ export async function telemetrySeries(
       packetsSent: s.packetsSent,
       recvFlood: num(x.recvFlood),
       recvDirect: num(x.recvDirect),
+      recvErrors: num(x.recvErrors),
       sentFlood: num(x.sentFlood),
       sentDirect: num(x.sentDirect),
       floodDups: num(x.floodDups),

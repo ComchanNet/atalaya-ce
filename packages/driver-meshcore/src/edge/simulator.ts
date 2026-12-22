@@ -722,7 +722,7 @@ export class SimulatedCompanion extends Connection {
       .u16(3)
       .u16(12)
       .u32(Math.round(up / 200))
-      .u32(0)
+      .u32(90 + Math.round(up / 400))
       .done();
     this.#push(
       new Out().u8(Code.PushStatusResponse).u8(0).bytes(r.key.subarray(0, 6)).bytes(data).done(),

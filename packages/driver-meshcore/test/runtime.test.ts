@@ -325,6 +325,7 @@ describe("MeshCore runtime", () => {
     const status = await run(rt, nodes[0]!, ops[0]!);
     const telemetry = (await run(rt, nodes[0]!, ops[1]!)) as { lpp: { type: string }[] };
     expect(status).toMatchObject({ noiseFloor: expect.any(Number), uptimeS: expect.any(Number) });
+    expect((status as { recvErrors?: number }).recvErrors).toBeGreaterThan(0);
     expect(telemetry.lpp.map((s) => s.type)).toEqual(["voltage", "temperature"]);
   });
 

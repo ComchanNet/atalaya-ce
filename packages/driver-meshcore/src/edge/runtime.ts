@@ -855,6 +855,8 @@ class MeshcoreRadio implements RadioRuntime {
           sentDirect: stats.n_sent_direct,
           recvFlood: stats.n_recv_flood,
           recvDirect: stats.n_recv_direct,
+          // Older firmware leaves it out of the reply.
+          recvErrors: stats.n_recv_errors ?? undefined,
           errEvents: stats.err_events,
           directDups: stats.n_direct_dups,
           floodDups: stats.n_flood_dups,

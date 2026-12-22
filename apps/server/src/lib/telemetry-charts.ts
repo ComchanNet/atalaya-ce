@@ -97,6 +97,12 @@ export const CHARTS: ChartSpec[] = [
     s2: { label: "Direct", unit: "", decimals: 0, value: (p) => p.recvDirect },
   },
   {
+    key: "recvErrors",
+    zeroFloor: true,
+    title: "Receive errors",
+    s1: { label: "Failed packets", unit: "", decimals: 0, value: (p) => p.recvErrors },
+  },
+  {
     key: "sent",
     zeroFloor: true,
     title: "Sent",
