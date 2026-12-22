@@ -42,7 +42,14 @@ if [[ "$kind" == "edge" ]]; then
     -e ATALAYA_URL=http://127.0.0.1:9 -e ATALAYA_ALLOW_INSECURE=true \
     -e ATALAYA_API_KEY=atl_edge_00000000_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA \
     "$image" >/dev/null
-  sleep 8
+  # Under QEMU (CI without a runner of this architecture) the client takes 15 seconds or more to
+  # start, so wait for its first try, then see that it keeps running after it.
+  for _ in $(seq 120); do
+    grep -q '"connection' <<<"$(docker logs "$run-app" 2>&1)" && break
+    [[ "$(docker inspect -f '{{.State.Running}}' "$run-app")" == "true" ]] || break
+    sleep 1
+  done
+  sleep 5
   if [[ "$(docker inspect -f '{{.State.Running}}' "$run-app")" != "true" ]]; then
     docker logs "$run-app"
     echo "edge exited" >&2
