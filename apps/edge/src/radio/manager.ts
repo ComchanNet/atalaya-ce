@@ -62,8 +62,11 @@ const ROUTE_READ_MS = 8000;
 /** How long signing an observer's token may wait for the radio, queue included. */
 const SIGN_TIMEOUT_MS = 60_000;
 
-/** A radio's settings without its observer: a change to these reconnects the radio. */
-const linkSpec = ({ observer: _, ...rest }: SyncedRadio) => JSON.stringify(rest);
+/** A radio's settings without its observer and reporting: a change to these reconnects the radio. */
+const linkSpec = ({ observer: _, reportNodes: __, ...rest }: SyncedRadio) => JSON.stringify(rest);
+
+/** Whether the server wants the nodes the radio hears. Absent (older servers): yes. */
+const reportsNodes = (spec: SyncedRadio) => spec.reportNodes !== false;
 
 /** The route a command to a node started on, and why the route the server asked for was not set. */
 type RouteBefore = { used?: Route; error?: string } | undefined;
@@ -153,10 +156,11 @@ class RadioLink {
     });
   }
 
-  /** The server changed only the observer: no need to reconnect the radio. */
-  setObserver(spec: SyncedRadio) {
+  /** The server changed only the observer or reporting: no need to reconnect the radio. */
+  updateSpec(spec: SyncedRadio) {
+    const observerChanged = JSON.stringify(spec.observer) !== JSON.stringify(this.spec.observer);
     this.spec = spec;
-    if (this.state === "connected") void this.observer.update(spec.observer, this.info);
+    if (observerChanged && this.state === "connected") void this.observer.update(spec.observer, this.info);
   }
 
   start(): void {
@@ -184,8 +188,13 @@ class RadioLink {
       rt.on("disconnected", (err) => {
         if (this.#current === rt) this.#lost(rt, err);
       });
-      rt.on("advert", (node) => this.mgr.send("node.advert", { radioId: this.spec.radioId, node }));
-      rt.on("nodes", (nodes) => this.#reportNodes(nodes));
+      // An observer-only radio keeps what it hears for its brokers: the server has no use for it.
+      rt.on("advert", (node) => {
+        if (reportsNodes(this.spec)) this.mgr.send("node.advert", { radioId: this.spec.radioId, node });
+      });
+      rt.on("nodes", (nodes) => {
+        if (reportsNodes(this.spec)) this.#reportNodes(nodes);
+      });
       rt.on("heard", (packet) => this.observer.heard(packet));
       rt.on("trust", (t) =>
         this.mgr.send(
@@ -217,8 +226,9 @@ class RadioLink {
       this.#setState("connected");
       this.queue.resume();
       void this.observer.update(this.spec.observer, info);
+      if (!reportsNodes(this.spec)) return;
       const nodes = await rt.discoverNodes(AbortSignal.timeout(30_000)).catch(() => [] as DiscoveredNode[]);
-      if (this.#current === rt) this.#reportNodes(nodes);
+      if (this.#current === rt && reportsNodes(this.spec)) this.#reportNodes(nodes);
     } catch (err) {
       // Close what this try opened: a link left open would hold the radio (some companions serve
       // one client and drop the older one) while the next try opens another.
@@ -392,7 +402,7 @@ export class RadioManager {
     for (const [id, link] of this.links) {
       const next = wanted.get(id);
       if (next && linkSpec(next) === linkSpec(link.spec)) {
-        if (JSON.stringify(next.observer) !== JSON.stringify(link.spec.observer)) link.setObserver(next);
+        if (JSON.stringify(next) !== JSON.stringify(link.spec)) link.updateSpec(next);
         continue;
       }
       this.links.delete(id);

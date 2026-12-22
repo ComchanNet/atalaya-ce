@@ -152,7 +152,20 @@ export const operationSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("enrol"), retry }),
   z.object({ kind: z.literal("status"), retry }),
   z.object({ kind: z.literal("telemetry"), retry }),
-  z.object({ kind: z.literal("neighbours"), count: z.number().int().min(1).max(100).optional(), retry }),
+  /**
+   * Reads the repeater's neighbor table (the nodes it hears directly) in pages, each asked again
+   * after no reply. Carries no `retry` of its own: a step retry would start the walk over.
+   */
+  z.object({
+    kind: z.literal("neighbours"),
+    /** Rows a request asks for. The repeater may send fewer: as many as fit in one packet. */
+    pageSize: z.number().int().min(1).max(20).optional(),
+    /** The row to start at, to resume a walk that stopped part-way. */
+    offset: z.number().int().min(0).max(65_535).optional(),
+    /** Bytes of each neighbor's public key the repeater sends. */
+    prefixBytes: z.union([z.literal(4), z.literal(6), z.literal(8)]).optional(),
+    retry,
+  }),
   z.object({ kind: z.literal("reboot"), retry }),
   /** Radio-level: refresh the radio's contact list. Needs no target. */
   z.object({ kind: z.literal("discover"), retry }),
@@ -184,3 +197,45 @@ export const operationResultSchema = z.object({
   durationMs: z.number().int().min(0),
 });
 export type OperationResult = z.infer<typeof operationResultSchema>;
+
+/** One row of a repeater's neighbor table. */
+export const neighbourRowSchema = z.object({
+  /** The first bytes of the neighbor's public key, as hex. */
+  prefix: z.string().regex(/^[0-9a-f]{8,16}$/),
+  /** Seconds since the repeater last heard it. */
+  heardSecsAgo: z.number().int().min(0),
+  /** Signal-to-noise ratio of what it heard, in dB. */
+  snr: z.number(),
+});
+export type NeighbourRow = z.infer<typeof neighbourRowSchema>;
+
+/** The result of a `neighbours` operation. */
+export const neighboursResultSchema = z.object({
+  /** How many neighbors the repeater has in all. */
+  total: z.number().int().min(0),
+  /** The row this walk started at. */
+  offset: z.number().int().min(0),
+  rows: z.array(neighbourRowSchema).max(500),
+  /** False when a page got no reply after its tries: `rows` holds the pages read before it. */
+  complete: z.boolean(),
+  stoppedCode: operationErrorCodeSchema.optional(),
+  stoppedError: z.string().max(200).optional(),
+  /** Requests answered, for logs. */
+  pages: z.number().int().min(0),
+  /** `cli`: firmware without the paged request; only what fits in one reply. */
+  source: z.enum(["binary", "cli"]),
+});
+export type NeighboursResult = z.infer<typeof neighboursResultSchema>;
+
+/**
+ * Parses the reply to the CLI `neighbors` command: one `PREFIX:secs_ago:snr×4` line per
+ * neighbor, or "-none-". Lines that do not fit are skipped.
+ */
+export function parseNeighboursCli(text: string): NeighbourRow[] {
+  const rows: NeighbourRow[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const m = line.trim().match(/^([0-9a-fA-F]{8,16}):(\d+):(-?\d+)$/);
+    if (m) rows.push({ prefix: m[1]!.toLowerCase(), heardSecsAgo: Number(m[2]), snr: Number(m[3]) / 4 });
+  }
+  return rows;
+}

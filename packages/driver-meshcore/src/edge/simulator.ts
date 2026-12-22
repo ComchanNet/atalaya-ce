@@ -10,7 +10,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Connection } from "@liamcottle/meshcore.js";
 import type { Route, TransportConfig } from "@atalaya/protocol";
-import { Cmd, Code, CONTACT, encodeRoute, hex, routeOf, TXT_CLI } from "./frames";
+import { BinaryReq, Cmd, Code, CONTACT, encodeRoute, hex, routeOf, TXT_CLI } from "./frames";
 import { cloneRegions, regionCli, seedRegions, type SimRegions } from "./sim-regions";
 import { OWN_FRAMES, TRANSPORT_ERROR, TRANSPORT_OPEN } from "./transports";
 
@@ -51,7 +51,20 @@ interface SimRepeater {
   /** Region scopes as they are now, and as `region save` last stored them (what a reboot loads). */
   regions: SimRegions;
   regionsSaved: SimRegions;
+  /** Nodes it hears directly, as its neighbor table holds them. */
+  neighbours: SimNeighbour[];
 }
+
+interface SimNeighbour {
+  key: Buffer;
+  /** When it was last heard (ms). */
+  heardAt: number;
+  /** SNR × 4, as the firmware keeps it. */
+  snr4: number;
+}
+
+/** The data a neighbors reply may carry: what fits in one packet (14 rows of 4-byte prefixes). */
+const NEIGHBOURS_REPLY_BYTES = 130;
 
 /**
  * The mesh between the companion and one repeater. Paths are hex, one byte per hop: a relay's
@@ -155,7 +168,22 @@ function world(t: Sim): World {
       net: { floodPath, working: [floodPath] },
       regions: cloneRegions(keep?.regions ?? seedRegions()),
       regionsSaved: cloneRegions(keep?.regions ?? seedRegions()),
+      neighbours: [],
     };
+  });
+  // Each repeater hears the others, and some nodes the radio has no contact for: the first hears
+  // enough of them that its table takes several pages.
+  const now = Date.now();
+  repeaters.forEach((r, i) => {
+    const heard = (key: Buffer, tag: string): SimNeighbour => {
+      const d = digest(`heard:${t.seed}:${i}:${tag}`);
+      return { key, heardAt: now - (60 + (d.readUInt32BE(0) % 172_800)) * 1000, snr4: (d[4]! % 88) - 40 };
+    };
+    const others = repeaters.filter((o) => o !== r).map((o, k) => heard(o.key, `r${k}`));
+    const unknown = Array.from({ length: i === 0 ? 16 : 2 }, (_, k) =>
+      heard(digest(`neighbour:${t.seed}:${i}:${k}`), `u${k}`),
+    );
+    r.neighbours = [...others, ...unknown];
   });
   const w: World = {
     radioKey: digest(`radio:${t.seed}`),
@@ -313,7 +341,15 @@ export class SimulatedCompanion extends Connection {
      * "sent", a send the radio makes but never confirms; and firmware without the auto-add config
      * (legacyContacts).
      */
-    private readonly timing: { sentDelayMs?: number; lose?: string[]; legacyContacts?: boolean } = {},
+    private readonly timing: {
+      sentDelayMs?: number;
+      lose?: string[];
+      legacyContacts?: boolean;
+      /** How late a "neighbours-late" reply arrives. */
+      lateMs?: number;
+      /** Called for each neighbors request that reaches a repeater. */
+      onNeighbours?: (repeater: string, offset: number) => void;
+    } = {},
   ) {
     super();
     this.#world = world(t);
@@ -384,13 +420,17 @@ export class SimulatedCompanion extends Connection {
     return 150 + Math.round(Math.random() * 350);
   }
 
+  /** The expected ack of the last send: a binary request's reply carries it as its tag. */
+  #tag = 0;
+
   #sent(flood = true, estTimeoutMs = 2500) {
+    this.#tag = (this.#tag + 0x9e3779b1) >>> 0;
     if (this.#lost("sent")) return;
     this.#push(
       new Out()
         .u8(Code.Sent)
         .u8(flood ? 1 : 0)
-        .u32(0)
+        .u32(this.#tag)
         .u32(estTimeoutMs)
         .done(),
       this.timing.sentDelayMs,
@@ -540,6 +580,8 @@ export class SimulatedCompanion extends Connection {
         return this.#status(f.subarray(1, 33));
       case Cmd.SendTelemetryReq:
         return this.#telemetry(f.subarray(4, 36));
+      case Cmd.SendBinaryReq:
+        return this.#binary(f.subarray(1, 33), f.subarray(33));
       case Cmd.SignStart:
         w.signStarts++;
         this.#signing = [];
@@ -684,8 +726,16 @@ export class SimulatedCompanion extends Connection {
           direct_rx: 432,
         });
       case "neighbors":
-      case "neighbours":
-        return "-none-";
+      case "neighbours": {
+        // One reply: the firmware stops at what fits, newest first.
+        const lines = sortedNeighbours(r).map(
+          (n) =>
+            `${n.key.subarray(0, 4).toString("hex").toUpperCase()}:${Math.floor((Date.now() - n.heardAt) / 1000)}:${n.snr4}`,
+        );
+        const out: string[] = [];
+        for (const l of lines) if ([...out, l].join("\n").length <= 140) out.push(l);
+        return out.length ? out.join("\n") : "-none-";
+      }
       default:
         // The firmware matches the first six letters, so "regions" works too. From v1.10.
         if (verb.toLowerCase().startsWith("region") && !/^v1\.[0-9]\./.test(r.firmware))
@@ -728,6 +778,37 @@ export class SimulatedCompanion extends Connection {
       new Out().u8(Code.PushStatusResponse).u8(0).bytes(r.key.subarray(0, 6)).bytes(data).done(),
       this.#air(),
     );
+  }
+
+  /**
+   * A binary request (v1.9 on): only GET_NEIGHBOURS is simulated. Logged-in clients only. The
+   * reply holds as many rows as fit in one packet, whatever count was asked for.
+   */
+  #binary(key: Uint8Array, req: Uint8Array) {
+    const r = this.#repeater(key);
+    const via = this.#route(r);
+    const tag = this.#tag;
+    const me = this.#world.radioKey.toString("hex");
+    if (!r || !via.arrives || !r.sessions.has(me)) return;
+    if (/^v1\.[0-8]\./.test(r.firmware) || req[0] !== BinaryReq.GetNeighbours || req.length < 7) return;
+    const view = Buffer.from(req);
+    const count = view[2]!;
+    const offset = view.readUInt16LE(3);
+    const prefix = view[6]!;
+    const all = sortedNeighbours(r);
+    const fit = Math.floor((NEIGHBOURS_REPLY_BYTES - 4) / (prefix + 5));
+    const rows = all.slice(offset, offset + Math.min(count, fit));
+    this.timing.onNeighbours?.(r.key.toString("hex"), offset);
+    if (this.#lost("neighbours")) return;
+    via.learn();
+    const out = new Out().u8(Code.PushBinaryResponse).u8(0).u32(tag).u16(all.length).u16(rows.length);
+    for (const n of rows)
+      out
+        .bytes(n.key.subarray(0, prefix))
+        .u32(Math.floor((Date.now() - n.heardAt) / 1000))
+        .i8(n.snr4);
+    const late = this.#lost("neighbours-late");
+    this.#push(out.done(), late ? (this.timing.lateMs ?? 10_000) : this.#air());
   }
 
   #telemetry(key: Uint8Array) {
@@ -811,6 +892,22 @@ export function simulateSigning(t: Sim, mode?: "ok" | "quiet"): number {
 /** Makes a simulated radio go quiet or refuse new contacts, for tests. */
 export function simulateRadio(t: Sim, state: { mute?: boolean; contactsFull?: boolean }) {
   Object.assign(world(t), state);
+}
+
+/** A repeater's neighbor table, newest first, as the firmware sorts it by default. */
+function sortedNeighbours(r: SimRepeater): SimNeighbour[] {
+  return [...r.neighbours].sort((a, b) => b.heardAt - a.heardAt);
+}
+
+/** A simulated repeater (hex key) hears a new node now, for tests: it goes to the front of its table. */
+export function simulateNeighbourHeard(t: Sim, publicKey: string, snr = 5) {
+  const r = world(t).repeaters.find((x) => x.key.toString("hex") === publicKey);
+  if (!r) throw new Error(`no simulated repeater ${publicKey}`);
+  r.neighbours.push({
+    key: digest(`new:${publicKey}:${r.neighbours.length}`),
+    heardAt: Date.now(),
+    snr4: snr * 4,
+  });
 }
 
 export function simulateAdvert(t: Sim, publicKey: string) {

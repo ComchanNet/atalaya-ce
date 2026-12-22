@@ -31,6 +31,12 @@ export const syncedRadioSchema = z.object({
   settings: radioSettingsSchema.optional(),
   /** Publish what the radio hears to MQTT brokers. Absent: it is no observer. */
   observer: radioObserverSchema.optional(),
+  /**
+   * Report the nodes the radio hears (adverts, and its contacts after connecting). False for a
+   * radio that is only an observer, with no repeaters: Atalaya has no use for them. Absent: true.
+   * A `discover` command still reports them.
+   */
+  reportNodes: z.boolean().optional(),
 });
 export type SyncedRadio = z.infer<typeof syncedRadioSchema>;
 

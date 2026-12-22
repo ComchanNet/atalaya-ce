@@ -65,7 +65,11 @@ afterEach(async () => {
   for (const c of cleanups.splice(0).reverse()) await c();
 });
 
-async function observerRadio(seed: string, observer: (publicKey: string) => RadioObserver) {
+async function observerRadio(
+  seed: string,
+  observer: (publicKey: string) => RadioObserver,
+  extra: { reportNodes?: boolean } = {},
+) {
   const sent: { type: MessageType; payload: unknown }[] = [];
   const mgr = new RadioManager({
     allowedHosts: null,
@@ -87,6 +91,7 @@ async function observerRadio(seed: string, observer: (publicKey: string) => Radi
         transport: sim,
         publicKey: info.publicKey,
         observer: observer(info.publicKey),
+        ...extra,
       },
     ],
   });
@@ -206,4 +211,48 @@ describe("observer", () => {
     // The radio stayed connected: only the observer changed.
     expect(mgr.links.get(radioId)?.state).toBe("connected");
   });
+
+  it("keeps what an observer-only radio hears from the server, but still discovers on request", async () => {
+    const b = await broker(() => true);
+    const brokerId = randomUUID();
+    const observer = { region: "TEST", brokers: [{ brokerId, url: b.url, auth: { kind: "none" as const } }] };
+    const { mgr, sim, radioId, publicKey, sent } = await observerRadio("obs4", () => observer, {
+      reportNodes: false,
+    });
+    const KEY = publicKey.toUpperCase();
+    await waitFor(() => b.published.find((p) => p.topic === `meshcore/TEST/${KEY}/status`));
+    expect(mgr.links.get(radioId)?.state).toBe("connected");
+
+    // Heard and published to the broker, but nothing about it goes to the server.
+    const repeater = simulatedRepeaterKeys(sim)[0]!;
+    simulateAdvert(sim, repeater);
+    await waitFor(() => b.published.find((p) => p.topic === `meshcore/TEST/${KEY}/packets`));
+    await new Promise((r) => setTimeout(r, 2500)); // past the contact refresh an unknown advert starts
+    const nodeReports = () => sent.filter((m) => m.type === "node.advert" || m.type === "node.discovered");
+    expect(nodeReports()).toEqual([]);
+    expect(sent.some((m) => m.type === "radio.status")).toBe(true);
+
+    // A discover command still reports the contacts: the add-repeater dialog asks for them.
+    const commandId = randomUUID();
+    mgr.command({
+      commandId,
+      radioId,
+      operations: [{ kind: "discover" }],
+      priority: "interactive",
+      timeoutMs: 20_000,
+    });
+    await waitFor(() => sent.find((m) => m.type === "cmd.result"));
+    expect(sent.filter((m) => m.type === "node.discovered").length).toBeGreaterThan(0);
+
+    // With a repeater added the server asks for nodes again; the radio stays connected.
+    const before = nodeReports().length;
+    await mgr.applySync({
+      version: 2,
+      radios: [{ radioId, technology: "meshcore", transport: sim, publicKey, observer }],
+    });
+    expect(mgr.links.get(radioId)?.state).toBe("connected");
+    simulateAdvert(sim, repeater);
+    await waitFor(() => (sent.filter((m) => m.type === "node.advert").length ? true : undefined));
+    expect(nodeReports().length).toBeGreaterThan(before);
+  }, 30_000);
 });
