@@ -20,7 +20,7 @@ export const channels = {
 };
 
 export type InstanceMessage =
-  /** `sealed`: the admin password for an enrol command, sealed for this command (see secrets.ts). */
+  /** `sealed`: the admin password for an enroll command, sealed for this command (see secrets.ts). */
   | { type: "command"; commandId: string; sealed?: string }
   | { type: "radio.test"; radioId: string }
   | { type: "radio.sync"; edgeId: string };

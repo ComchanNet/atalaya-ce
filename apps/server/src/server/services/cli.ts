@@ -57,7 +57,7 @@ export async function runCli(
 ): Promise<CliResult> {
   const { repeater: rep } = await requireRepeater(ctx, repeaterId, "cli:use");
   const command = cleanCliLine(line);
-  if (!TRUSTED.includes(rep.status as RepeaterStatus)) throw new ConflictError("Enrol the radio first.");
+  if (!TRUSTED.includes(rep.status as RepeaterStatus)) throw new ConflictError("Enroll the radio first.");
   const driver = definitions.get(rep.technology);
   const classification = driver.classifyCli(command);
   const op: Operation = /^reboot$/i.test(command) ? { kind: "reboot" } : { kind: "cli", command };

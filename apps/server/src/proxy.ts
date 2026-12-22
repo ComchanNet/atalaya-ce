@@ -21,7 +21,7 @@ const PUBLIC_PREFIXES = [
 /**
  * Sets a per-request Content Security Policy (Next reads the nonce from the request's header and
  * puts it on its scripts), and sends signed-out visitors to /sign-in. Only the presence of a
- * session cookie is checked here: real authorisation happens in pages, actions and route handlers.
+ * session cookie is checked here: real authorization happens in pages, actions and route handlers.
  */
 export function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;

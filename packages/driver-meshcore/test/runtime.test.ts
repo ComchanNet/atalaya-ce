@@ -130,7 +130,7 @@ describe("MeshCore runtime", () => {
     });
   });
 
-  it("enrols though a reply to every step is lost on the air once", async () => {
+  it("enrolls though a reply to every step is lost on the air once", async () => {
     const lossy = createMeshcoreFactory({
       createConnection: (t) => {
         if (t.kind !== "simulated") throw new Error("simulated only");
@@ -169,7 +169,7 @@ describe("MeshCore runtime", () => {
     await expect(run(lossy, nodes[0]!, { kind: "login", role: "admin" })).resolves.toEqual({ role: "admin" });
   });
 
-  it("enrols the radio with the admin password, then works with blank-password logins", async () => {
+  it("enrolls the radio with the admin password, then works with blank-password logins", async () => {
     const { rt, nodes, trust, info } = await radio();
     const node = nodes[0]!;
     const result = await run(rt, node, { kind: "enrol" }, SIM_ADMIN_PASSWORD);

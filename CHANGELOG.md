@@ -43,7 +43,7 @@ commits; its notes start with the section here headed with that version.
 - **Quiet hours:** push notifications wait until they end, then arrive as one summary. Email is
   still sent at once. Set them on your own clock.
 - **Limits:** at most 20 push notifications in 10 minutes and 30 emails an hour. Push beyond
-  the limit is summarised when the 10 minutes end; email beyond it arrives as one digest at the
+  the limit is summarized when the 10 minutes end; email beyond it arrives as one digest at the
   end of the hour.
 - Notifications older than 90 days, and push devices not seen for 60 days, are removed nightly.
 
@@ -84,15 +84,15 @@ some boards have, retries for every command over LoRa, and times on each viewer'
 - A map beside the current state shows where the repeater is, with the other repeaters of its
   property around it to scale. It is drawn from the coordinates alone, with no map service, so no
   one else learns where the repeaters are. It shows only to people who can read the settings, and
-  plots only the neighbours whose settings they can read too. Farther neighbours are named with
+  plots only the neighbors whose settings they can read too. Farther neighbors are named with
   their distance and direction. Distances are measured on the globe, so they read the same from
   either repeater.
 - Every command to a repeater tries each step again when it gets no reply: after 5 seconds, up to
-  3 more times. This covers reading and changing settings, logins, enrolment, status checks,
+  3 more times. This covers reading and changing settings, logins, enrollment, status checks,
   telemetry, adverts and CLI lines. Over LoRa one lost packet was enough to fail a command. A step
   the repeater answers with an error is not tried again, and neither is a reboot, `erase` or
   `start ota`: a repeater doing those does not reply, so sending them again could repeat them.
-  Commands have more time to allow for the retries (a CLI line 150 seconds, enrolment 5 minutes).
+  Commands have more time to allow for the retries (a CLI line 150 seconds, enrollment 5 minutes).
   When a command runs out of time while trying again, it reports why the last try failed.
 - Enrolling with a wrong admin password takes longer to report: the repeater ignores it, which
   looks like a lost reply, so it is tried again first.
@@ -215,7 +215,7 @@ The first release: configuration management and telemetry history for MeshCore r
   queue while it is offline and replay when it returns.
 - Radios over USB or TCP, tested and confirmed before use. Simulated radios are available for
   demos.
-- Repeater enrolment. The admin password is used once and never stored, and the radio is added to
+- Repeater enrollment. The admin password is used once and never stored, and the radio is added to
   the repeater's access list, so later logins need no password.
 - Device settings read into versioned snapshots, changes applied field by field with read-back
   verification, conflict detection, and a settings history with comparison.
@@ -240,7 +240,7 @@ The first release: configuration management and telemetry history for MeshCore r
 - Multi-arch image (amd64, arm64) that runs read-only. See the
   [Raspberry Pi guide](docs/edge-raspberry-pi.md).
 - Copes with slow, busy companions: it waits up to 15 s for the radio to confirm each send, and
-  retries an enrol or login step once when its reply is lost on the air. Tested against an
+  retries an enroll or login step once when its reply is lost on the air. Tested against an
   openHop repeater-companion over TCP.
 
 ### Operations

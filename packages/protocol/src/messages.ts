@@ -89,7 +89,7 @@ export const payloads = {
   }),
   "node.discovered": z.object({ radioId: uuid, nodes: z.array(discoveredNodeSchema).max(500) }),
   "node.advert": z.object({ radioId: uuid, node: discoveredNodeSchema }),
-  /** Whether a repeater trusts this radio as an admin, after enrolment or when a login shows it changed. */
+  /** Whether a repeater trusts this radio as an admin, after enrollment or when a login shows it changed. */
   "credential.status": z.object({
     radioId: uuid,
     publicKey: pubKey,
@@ -130,7 +130,7 @@ export const payloads = {
   }),
   "cmd.cancel": z.object({ commandId: uuid }),
   /**
-   * A repeater admin password for one enrol command. Sent just before its `cmd.request`, held in
+   * A repeater admin password for one enroll command. Sent just before its `cmd.request`, held in
    * memory only, used once and then dropped. Never logged, stored or replayed.
    */
   "credential.set": z.object({ commandId: uuid, secret: z.string().min(1).max(64) }),

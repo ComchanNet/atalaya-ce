@@ -152,7 +152,7 @@ export async function PathsPanel({ db, repeater: rep, radioName, radioHashSize, 
                 action={testRouteAction}
                 fields={fields}
                 disabled={!canTest}
-                title={canTest ? undefined : "Enrol the radio first"}
+                title={canTest ? undefined : "Enroll the radio first"}
               >
                 Test now
               </ActionButton>

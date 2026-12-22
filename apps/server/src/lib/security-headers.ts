@@ -15,7 +15,7 @@ export function contentSecurityPolicy(
     ["default-src", "'self'"],
     // Next's scripts carry the nonce; 'strict-dynamic' lets them load their own chunks.
     ["script-src", "'self'", `'nonce-${nonce}'`, "'strict-dynamic'", ...(opts.dev ? ["'unsafe-eval'"] : [])],
-    // Style attributes (chart colours) need inline styles; no script can run from them.
+    // Style attributes (chart colors) need inline styles; no script can run from them.
     ["style-src", "'self'", "'unsafe-inline'"],
     ["img-src", "'self'", "data:", "blob:"],
     ["font-src", "'self'"],

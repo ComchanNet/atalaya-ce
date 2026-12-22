@@ -212,7 +212,7 @@ describe("radio manager with a simulated radio", () => {
     expect((usb as { step: string }).step).toMatch(/open|self_info|timeout/);
   }, 30_000);
 
-  it("enrols a repeater with a password held in memory, then reads it with optional steps", async () => {
+  it("enrolls a repeater with a password held in memory, then reads it with optional steps", async () => {
     const { mgr, sent } = await manager();
     const radioId = randomUUID();
     const transport = { kind: "simulated" as const, seed: `enrol-${process.pid}`, repeaters: 2 };
@@ -230,7 +230,7 @@ describe("radio manager with a simulated radio", () => {
       sent.find((m) => m.type === "cmd.result" && (m.payload as Payload<"cmd.result">).commandId === id)
         ?.payload as Payload<"cmd.result"> | undefined;
 
-    // Without the password the enrol fails at once.
+    // Without the password the enroll fails at once.
     const bare = randomUUID();
     mgr.command({
       commandId: bare,

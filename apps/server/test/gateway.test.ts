@@ -1,7 +1,7 @@
 // Milestone 1 exit criteria, against real Postgres and Redis and the real edge code:
 // an edge connects through either of two server replicas, commands round-trip across replicas,
 // and revocation disconnects the edge within a second.
-// Milestone 2: adding a repeater enrols the radio (the password is relayed once, never stored)
+// Milestone 2: adding a repeater enrolls the radio (the password is relayed once, never stored)
 // and reads the repeater's settings into a snapshot, through the real MeshCore runtime and the
 // simulated companion radio.
 import { randomUUID } from "node:crypto";
@@ -393,7 +393,7 @@ describe("adding repeaters", () => {
     expect(info.publicKey).toBe((await radioRow(radio.id)).selfPublicKey);
   });
 
-  it("enrols the radio with the password once, then reads every setting into a snapshot", async () => {
+  it("enrolls the radio with the password once, then reads every setting into a snapshot", async () => {
     const { edge, key } = await svc.createEdge(ctx, "repeater edge");
     // Through replica B: the web request (this test) seals the password for whichever replica holds the edge.
     await startEdge(replicas[1]!.url, key);
@@ -518,7 +518,7 @@ describe("adding repeaters", () => {
       return r.status === "untrusted" ? r : null;
     }, 60_000);
     expect(untrusted.statusDetail).toMatch(/Check the password/);
-    await expect(reps.readConfig(ctx, repeater.id)).rejects.toThrow(/Enrol/);
+    await expect(reps.readConfig(ctx, repeater.id)).rejects.toThrow(/Enroll/);
 
     await reps.enrolAgain(ctx, repeater.id, SIM_ADMIN_PASSWORD);
     await waitFor(async () => (await repeaterRow(repeater.id)).status === "ready", 45_000);

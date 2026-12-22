@@ -249,7 +249,7 @@ export const repeaters = pgTable(
     currentSnapshotId: uuid().references((): AnyPgColumn => configSnapshots.id, { onDelete: "set null" }),
     // pending | untrusted | unsupported | reading | ready | partial | read_failed
     status: text().notNull().default("pending"),
-    /** Why the repeater is in its status, in words for the owner (e.g. the enrolment error). */
+    /** Why the repeater is in its status, in words for the owner (e.g. the enrollment error). */
     statusDetail: text(),
     lastSeenAt: tstz(),
     /**
@@ -336,7 +336,7 @@ export const emailDeliveries = pgTable(
 );
 
 /**
- * A user's choice of channels for one notification event (see the server's catalogue). A missing
+ * A user's choice of channels for one notification event (see the server's catalog). A missing
  * row means the event's defaults; rows are written only when the user changes something.
  */
 export const notificationPreferences = pgTable(

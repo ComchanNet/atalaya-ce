@@ -654,7 +654,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
         return failCommand(
           c,
           cmd.id,
-          "This edge runs an older release that cannot enrol repeaters. Update it.",
+          "This edge runs an older release that cannot enroll repeaters. Update it.",
         );
       // Just before the command, in memory on both ends; never stored or logged.
       send(c, "credential.set", { commandId: cmd.id, secret: sealed.secret });

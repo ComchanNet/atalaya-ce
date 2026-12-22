@@ -9,21 +9,21 @@ interface Place {
   lon: number;
 }
 
-/** View widths, in metres, the zoom buttons step through. */
+/** View widths, in meters, the zoom buttons step through. */
 const SPANS = [250, 500, 1_000, 2_000, 5_000, 10_000, 20_000, 50_000, 100_000, 200_000, 500_000];
 const W = 300;
 const H = 260;
 /** Keep pins this far inside the edge (in view units). */
 const EDGE = 14;
 
-/** Metres east and north of `from`: flat-earth, which is close enough across a property. */
+/** Meters east and north of `from`: flat-earth, which is close enough across a property. */
 export function offsetOf(from: { lat: number; lon: number }, to: { lat: number; lon: number }) {
   const east = (to.lon - from.lon) * 111_320 * Math.cos((from.lat * Math.PI) / 180);
   const north = (to.lat - from.lat) * 110_540;
   return { east, north };
 }
 
-/** Great-circle distance in metres: the same from either end, at any range. */
+/** Great-circle distance in meters: the same from either end, at any range. */
 export function distanceBetween(a: { lat: number; lon: number }, b: { lat: number; lon: number }): number {
   const rad = Math.PI / 180;
   const dLat = (b.lat - a.lat) * rad;
@@ -42,15 +42,15 @@ function direction(east: number, north: number): string {
   return COMPASS[Math.round(deg / 45) % 8]!;
 }
 
-/** Whether a point `offset` metres away shows in a view `span` metres wide. */
+/** Whether a point `offset` meters away shows in a view `span` meters wide. */
 function inView(o: { east: number; north: number }, span: number): boolean {
   const margin = (EDGE * span) / W;
   return Math.abs(o.east) <= span / 2 - margin && Math.abs(o.north) <= (span * H) / W / 2 - margin;
 }
 
 /**
- * The smallest view, 500 m or wider, that shows every neighbour within reach of the widest one.
- * Neighbours farther away than that do not set the zoom; 2 km when none is near.
+ * The smallest view, 500 m or wider, that shows every neighbor within reach of the widest one.
+ * Neighbors farther away than that do not set the zoom; 2 km when none is near.
  */
 export function fittingSpan(offsets: { east: number; north: number }[]): number {
   const near = offsets.filter((o) => inView(o, SPANS.at(-1)!));
@@ -73,7 +73,7 @@ function step(span: number): number {
 export function LocationMap({ here, others }: { here: Place; others: (Place & { id: string })[] }) {
   const offsets = others.map((o) => ({ ...o, ...offsetOf(here, o) }));
   const [span, setSpan] = useState(() => fittingSpan(offsets));
-  const scale = W / span; // view units per metre
+  const scale = W / span; // view units per meter
   const grid = step(span);
   const at = (east: number, north: number) => ({ x: W / 2 + east * scale, y: H / 2 - north * scale });
   const zoom = (by: number) =>

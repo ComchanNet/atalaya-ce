@@ -1,6 +1,6 @@
 // MeshCore, edge half: one companion radio over USB, TCP or the simulator. Logs in to repeaters with
 // a blank password (the repeater answers with the rights it saved for this radio), sends CLI
-// commands and matches their replies, and enrols the radio as a trusted admin client.
+// commands and matches their replies, and enrolls the radio as a trusted admin client.
 import {
   abortable,
   OperationError,
@@ -730,8 +730,8 @@ class MeshcoreRadio implements RadioRuntime {
     }
     if (!reply.ok || !reply.admin) {
       const reason = reply.ok
-        ? "The repeater gives this radio guest access only. Enrol the radio again with the admin password."
-        : "The repeater refused this radio's login. Enrol the radio again with the admin password.";
+        ? "The repeater gives this radio guest access only. Enroll the radio again with the admin password."
+        : "The repeater refused this radio's login. Enroll the radio again with the admin password.";
       this.#events.emit("trust", { publicKey: id, trusted: false, reason });
       throw new OperationError("untrusted", reason);
     }
@@ -782,7 +782,7 @@ class MeshcoreRadio implements RadioRuntime {
 
   /**
    * One more try when a reply was lost on the air (a timeout). LoRa drops packets: on a real link
-   * an enrol lost the reply to setperm or to the check login, and failed though the repeater had
+   * an enroll lost the reply to setperm or to the check login, and failed though the repeater had
    * done its part. Each step is safe to repeat; a retried message gets a fresh timestamp.
    */
   async #again<T>(run: (attempt: number) => Promise<T>): Promise<T> {
@@ -875,7 +875,7 @@ class MeshcoreRadio implements RadioRuntime {
         };
       }
       case "neighbours":
-        throw new OperationError("unsupported", "Neighbour lists arrive with telemetry collection.");
+        throw new OperationError("unsupported", "Neighbor lists arrive with telemetry collection.");
       case "reboot":
         await this.#session(key, signal);
         await this.#cliOnce(key, "reboot", signal, 0, false);

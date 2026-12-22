@@ -5,7 +5,7 @@
 export const PROTOCOL_VERSION = 3;
 /** The server accepts this version and the one before it. */
 export const MIN_PROTOCOL_VERSION = 2;
-/** The first version whose edges can enrol repeaters. */
+/** The first version whose edges can enroll repeaters. */
 export const ENROL_PROTOCOL_VERSION = 2;
 /** The first version whose edges can run MQTT observers. */
 export const OBSERVER_PROTOCOL_VERSION = 3;

@@ -1,7 +1,7 @@
 @import "tailwindcss";
 
 /*
- * Design tokens. Each colour is light-dark(light, dark): the `color-scheme` set on <html> from the
+ * Design tokens. Each color is light-dark(light, dark): the `color-scheme` set on <html> from the
  * user's theme (data-theme light, dark or system) picks the side. Utilities read the variables, so
  * a theme change needs no new classes.
  */

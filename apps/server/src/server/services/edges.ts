@@ -27,7 +27,7 @@ export interface Ctx {
   db: Database;
   redis: Redis;
   userId: string;
-  /** Seals repeater passwords on their way to the edge. Needed only to enrol repeaters. */
+  /** Seals repeater passwords on their way to the edge. Needed only to enroll repeaters. */
   sealKey?: SealKey;
   /** Where the request came from, for audit entries services write themselves. */
   request?: { ip: string | null; userAgent: string | null };
@@ -241,7 +241,7 @@ export interface CommandInput {
   timeoutMs?: number;
   origin?: "user" | "scheduler" | "system";
   /**
-   * A repeater admin password for an enrol command. It is sealed and relayed once, never stored,
+   * A repeater admin password for an enroll command. It is sealed and relayed once, never stored,
    * and never queued: if the edge is offline the command fails at once.
    */
   secret?: string;
