@@ -65,8 +65,10 @@ fi
 [[ "$kind" == "server" ]] || { echo "unknown kind: $kind" >&2; exit 2; }
 
 docker network create "$run" >/dev/null
+# NO_TS_TUNE: the image sizes the database to the memory it may use, and exits at its first start on
+# a host whose kernel has no memory cgroup, such as a Raspberry Pi with its default settings.
 docker run -d --name "$run-pg" --network "$run" \
-  -e POSTGRES_USER=atalaya -e POSTGRES_PASSWORD=atalaya -e POSTGRES_DB=atalaya \
+  -e POSTGRES_USER=atalaya -e POSTGRES_PASSWORD=atalaya -e POSTGRES_DB=atalaya -e NO_TS_TUNE=true \
   timescale/timescaledb:latest-pg17 >/dev/null
 docker run -d --name "$run-redis" --network "$run" redis:7-alpine >/dev/null
 pg_ready=false
