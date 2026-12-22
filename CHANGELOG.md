@@ -47,6 +47,13 @@ commits; its notes start with the section here headed with that version.
   end of the hour.
 - Notifications older than 90 days, and push devices not seen for 60 days, are removed nightly.
 
+### Repeater page
+
+- The Telemetry tab charts receive errors: packets the repeater's radio heard but could not read.
+  The edge dropped the count from the repeater's status reply, so it was never stored. It is
+  recorded from the first reading after the edge is updated, on firmware that reports it. The
+  Errors chart is unchanged: it shows the firmware's fault flags, not packets.
+
 ## 26.12.35
 
 The second release: how radios reach each repeater, region scopes, MQTT observers, settings only

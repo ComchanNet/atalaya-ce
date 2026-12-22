@@ -15,6 +15,7 @@ const blank = {
   packetsSent: null,
   recvFlood: null,
   recvDirect: null,
+  recvErrors: null,
   sentFlood: null,
   sentDirect: null,
   floodDups: null,
@@ -83,6 +84,21 @@ describe("telemetry charts", () => {
     expect(battery.s2?.ticks).toHaveLength(4);
     expect(battery.bands).toEqual([{ x: 25, w: 50, label: "radio offline" }]);
     expect(gaps).toHaveLength(1);
+  });
+
+  it("charts receive errors apart from the error flags", () => {
+    const point = (t: number, recvErrors: number | null): SeriesPoint => ({
+      ...ok(t),
+      errEvents: 0,
+      recvErrors,
+    });
+    const chartsOf = (points: SeriesPoint[]) =>
+      buildCharts({ from: 0, to: 2 * HOUR, stepMs: HOUR, points }).charts;
+    const charts = chartsOf([point(0, 141_950), point(HOUR, 142_000)]);
+    expect(charts.find((c) => c.key === "recvErrors")?.s1.latest).toBe("142000");
+    expect(charts.find((c) => c.key === "errors")?.s1.latest).toBe("0");
+    // Firmware that does not count them has no chart, rather than a flat zero.
+    expect(chartsOf([point(0, null)]).map((c) => c.key)).not.toContain("recvErrors");
   });
 
   it("keeps counter axes at zero or above, with distinct whole-number ticks", () => {

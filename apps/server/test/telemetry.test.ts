@@ -306,7 +306,11 @@ describe("collection", () => {
         result: {
           results: [
             { index: 0, ok: true, data: { role: "admin" } },
-            { index: 1, ok: true, data: { batteryMv: 3950, noiseFloor: -112, lastSnr: 7.25, floodDups: 2 } },
+            {
+              index: 1,
+              ok: true,
+              data: { batteryMv: 3950, noiseFloor: -112, lastSnr: 7.25, floodDups: 2, recvErrors: 142_000 },
+            },
             { index: 2, ok: true, data: { lpp: [{ channel: 1, type: "temperature", value: 9.5 }] } },
           ],
         },
@@ -336,7 +340,9 @@ describe("collection", () => {
       .orderBy(telemetrySamples.collectedAt);
     expect(rows.map((r) => r.outcome)).toEqual(["ok", "timeout"]);
     expect(rows[0]).toMatchObject({ batteryMv: 3950, noiseFloor: -112, lastSnr: 7.25, temperatureC: 9.5 });
-    expect(rows[0]!.extra).toMatchObject({ floodDups: 2 });
+    expect(rows[0]!.extra).toMatchObject({ floodDups: 2, recvErrors: 142_000 });
+    const series = await telemetrySeries(db, rep.id, "24h");
+    expect(series.points[0]).toMatchObject({ ok: true, recvErrors: 142_000 });
 
     const latest = (await latestTelemetry(db, [rep.id])).get(rep.id)!;
     expect(latest.lastOk?.batteryMv).toBe(3950);
