@@ -992,7 +992,8 @@ describe("routes to a repeater", () => {
     const { edge, key } = await svc.createEdge(ctx, "route edge");
     await startEdge(replicas[0]!.url, key);
     await waitFor(() => owner(edge.id));
-    const seed = `sim-route-${process.pid}`;
+    // Fixed: the seed picks the relay's one-byte path (a6), which must not be the e5 used below.
+    const seed = "sim-route";
     const { radio, nodes } = await addActiveRadio(edge.id, seed, 2);
     const transport = { kind: "simulated" as const, seed, repeaters: 2 };
     // One relay away: its flooded reply teaches the radio a one-hop path.
@@ -1008,7 +1009,7 @@ describe("routes to a repeater", () => {
     }, 45_000);
     // The first command flooded; the reply taught the radio its path, used ever since.
     const learned = ready.route!;
-    expect(learned).toMatchObject({ kind: "direct", hashSize: 1, path: /^[0-9a-f]{2}$/ });
+    expect(learned).toEqual({ kind: "direct", hashSize: 1, path: "a6" });
     const rows = async () => {
       const { rows: r } = await routes.routesOf(db, { id: repeater.id, radioId: radio.id });
       return new Map(r.map((x) => [x.routeKey, x]));
