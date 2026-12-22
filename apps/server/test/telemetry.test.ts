@@ -1,7 +1,7 @@
 // Milestone 5: the telemetry schedule across replicas and restarts, explicit gaps, and samples.
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
+import type { StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import {
   commands,
   createDatabase,
@@ -13,6 +13,7 @@ import {
   type Database,
 } from "@atalaya/db";
 import { runMigrations } from "@atalaya/db/migrate";
+import { startTestDatabase } from "@atalaya/db/testing";
 import { eq } from "drizzle-orm";
 import { Redis } from "ioredis";
 import pino from "pino";
@@ -65,7 +66,7 @@ async function addRepeater(name: string, status = "ready", telemetryEnabled = tr
 
 beforeAll(async () => {
   [pg, redisC] = await Promise.all([
-    new PostgreSqlContainer("timescale/timescaledb:latest-pg17").start(),
+    startTestDatabase(),
     new GenericContainer("redis:7-alpine").withExposedPorts(6379).start(),
   ]);
   await runMigrations(

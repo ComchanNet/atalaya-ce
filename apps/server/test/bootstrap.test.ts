@@ -1,17 +1,18 @@
 import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
+import type { StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import { GenericContainer, type StartedTestContainer } from "testcontainers";
 import pino from "pino";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { runMigrations } from "@atalaya/db/migrate";
+import { startTestDatabase } from "@atalaya/db/testing";
 
 let pg: StartedPostgreSqlContainer;
 let redisC: StartedTestContainer;
 
 beforeAll(async () => {
   [pg, redisC] = await Promise.all([
-    new PostgreSqlContainer("timescale/timescaledb:latest-pg17").start(),
+    startTestDatabase(),
     new GenericContainer("redis:7-alpine").withExposedPorts(6379).start(),
   ]);
   Object.assign(process.env, {

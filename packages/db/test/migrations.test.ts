@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
+import type { StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import { desc, eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -13,13 +13,14 @@ import {
 } from "../src";
 import { runMigrations } from "../src/migrate";
 import { auditEvents } from "../src/schema";
+import { startTestDatabase } from "./database";
 
 const migrations = fileURLToPath(new URL("../drizzle", import.meta.url));
 let container: StartedPostgreSqlContainer;
 let db: Database;
 
 beforeAll(async () => {
-  container = await new PostgreSqlContainer("timescale/timescaledb:latest-pg17").start();
+  container = await startTestDatabase();
   // Twice, concurrently: replicas may start together.
   await Promise.all([
     runMigrations(container.getConnectionUri(), migrations),
