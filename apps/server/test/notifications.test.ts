@@ -3,7 +3,7 @@
 // repeaters that stop answering against each user's own threshold, and push delivery to devices.
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
+import type { StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import {
   auditEvents,
   createDatabase,
@@ -19,6 +19,7 @@ import {
   type Database,
 } from "@atalaya/db";
 import { runMigrations } from "@atalaya/db/migrate";
+import { startTestDatabase } from "@atalaya/db/testing";
 import type { PushResult, PushSender } from "@atalaya/push";
 import { and, eq } from "drizzle-orm";
 import { Redis } from "ioredis";
@@ -69,7 +70,7 @@ const pending = () => pendingNotifications(redis);
 
 beforeAll(async () => {
   [pg, redisC] = await Promise.all([
-    new PostgreSqlContainer("timescale/timescaledb:latest-pg17").start(),
+    startTestDatabase(),
     new GenericContainer("redis:7-alpine").withExposedPorts(6379).start(),
   ]);
   await runMigrations(

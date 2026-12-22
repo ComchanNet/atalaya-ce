@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { createServer as createNetServer, type AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
-import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
+import type { StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import {
   auditEvents,
   commands,
@@ -30,6 +30,7 @@ import { STEP_RETRY } from "@atalaya/driver-core";
 import type * as DriverCore from "@atalaya/driver-core";
 import { SIM_ADMIN_PASSWORD, setSimulatedNetwork } from "@atalaya/driver-meshcore/edge";
 import { runMigrations } from "@atalaya/db/migrate";
+import { startTestDatabase } from "@atalaya/db/testing";
 import { EDGE_WS_PATH, encode, PROTOCOL_VERSION, type Payload, type RadioInfo } from "@atalaya/protocol";
 import { Aedes } from "aedes";
 import { eq } from "drizzle-orm";
@@ -160,7 +161,7 @@ async function addActiveRadio(edgeId: string, seed: string, count = 2) {
 
 beforeAll(async () => {
   [pg, redisC] = await Promise.all([
-    new PostgreSqlContainer("timescale/timescaledb:latest-pg17").start(),
+    startTestDatabase(),
     new GenericContainer("redis:7-alpine").withExposedPorts(6379).start(),
   ]);
   await runMigrations(

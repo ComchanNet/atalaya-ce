@@ -3,7 +3,7 @@
 // never removable, every grant change audited, and share notices sent as notifications by email.
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
+import type { StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import {
   auditEvents,
   commands,
@@ -17,6 +17,7 @@ import {
   type Database,
 } from "@atalaya/db";
 import { runMigrations } from "@atalaya/db/migrate";
+import { startTestDatabase } from "@atalaya/db/testing";
 import { and, eq } from "drizzle-orm";
 import { Redis } from "ioredis";
 import pino from "pino";
@@ -76,7 +77,7 @@ const auditFor = async (resourceId: string) =>
 
 beforeAll(async () => {
   [pg, redisC] = await Promise.all([
-    new PostgreSqlContainer("timescale/timescaledb:latest-pg17").start(),
+    startTestDatabase(),
     new GenericContainer("redis:7-alpine").withExposedPorts(6379).start(),
   ]);
   await runMigrations(
