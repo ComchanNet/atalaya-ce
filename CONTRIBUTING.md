@@ -26,8 +26,12 @@ You need Node.js 22.12 or later (24 recommended), pnpm 10 and Docker.
   migration must keep the previous release working, since both run side by side during an upgrade.
 - If people will notice the change, add a line under **Unreleased** in the [changelog](CHANGELOG.md),
   and update the guides in `docs/`.
-- Write in plain American English, in the interface, the documentation and commit messages. A commit's
-  subject is a short sentence that says what it does: "Keep results until the server has them".
+- Write in plain American English, in the interface, the documentation and commit messages.
+- Start each commit's subject, and the pull request's title, with a
+  [conventional commit](https://www.conventionalcommits.org) type, then say in a few words what it does:
+  `fix: keep results until the server has them`. The types are `build`, `chore`, `ci`, `docs`, `feat`,
+  `fix`, `perf`, `refactor`, `revert`, `style` and `test`. A scope is optional, as in `fix(edge): …`.
+  `main` refuses other messages.
 
 ## Check it
 
