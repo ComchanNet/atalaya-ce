@@ -17,6 +17,8 @@ commits; its notes start with the section here headed with that version.
 - Edges speak protocol 5. They can read a repeater's neighbor table in pages (repeater firmware
   v1.9 on), and can stop reporting the nodes heard by a radio that is only an observer. This
   server does not ask for either yet.
+- A new edge's key is shown with a choice of ways to start the edge: the `docker run` command, or a
+  Docker Compose file to copy and paste.
 
 ### License
 
