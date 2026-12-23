@@ -1,7 +1,20 @@
 // eslint-disable-next-line @typescript-eslint/triple-slash-reference -- ambient types for the untyped Postal client
 /// <reference path="./postal.d.ts" />
 import Postal from "@atech/postal";
-import type { Mailer, OutgoingEmail, SendOutcome } from "./types";
+import { MailError, type Mailer, type OutgoingEmail, type SendOutcome } from "./types";
+
+/**
+ * Postal's answers about the message itself. The rest (a wrong key, a suspended server, a failure on
+ * its side) can be put right while the email waits.
+ */
+const PERMANENT = new Set([
+  "ValidationError",
+  "NoRecipients",
+  "NoContent",
+  "TooManyToAddresses",
+  "FromAddressMissing",
+  "UnauthenticatedFromAddress",
+]);
 
 export interface PostalMailerOptions {
   /** Postal's base URL, e.g. https://postal.example.com. The client always uses HTTPS. */
@@ -38,8 +51,9 @@ export class PostalMailer implements Mailer {
       // Postal rejects with its error payload ({ code, message }) rather than an Error.
       if (error instanceof Error) throw error;
       const detail = error as { code?: string; message?: string };
-      throw new Error(
+      throw new MailError(
         `Postal rejected the message: ${detail.code ?? "unknown"} ${detail.message ?? ""}`.trim(),
+        PERMANENT.has(detail.code ?? ""),
       );
     }
     const sent = result.recipients()[email.to.toLowerCase()];

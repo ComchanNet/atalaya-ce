@@ -1,5 +1,5 @@
 {
-  "id": "03924b35-7b5b-4f0d-8959-5e454b8de120",
+  "id": "e8b08405-c62c-4ad7-8aa5-b125f2282521",
   "prevId": "7c1b638b-6e72-424b-a829-097de7c7bded",
   "version": "7",
   "dialect": "postgresql",
@@ -2743,6 +2743,14 @@
           "notNull": true,
           "default": 60
         },
+        "battery": {
+          "name": "battery",
+          "type": "battery_type",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'li_ion'"
+        },
         "current_snapshot_id": {
           "name": "current_snapshot_id",
           "type": "uuid",
@@ -3183,6 +3191,15 @@
         "user",
         "system",
         "edge"
+      ]
+    },
+    "public.battery_type": {
+      "name": "battery_type",
+      "schema": "public",
+      "values": [
+        "li_ion",
+        "lifepo4",
+        "none"
       ]
     },
     "public.broker_auth": {

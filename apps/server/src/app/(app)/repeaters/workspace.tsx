@@ -6,7 +6,8 @@ import { db } from "@/server/db";
 import { redis } from "@/server/redis";
 import { ownProperties } from "@/server/services/properties";
 import { addOptions } from "@/server/services/repeaters";
-import { batteryPercent, healthOf, latestTelemetry, LOW_BATTERY_PERCENT } from "@/server/services/telemetry";
+import { batteryPercent, LOW_BATTERY_PERCENT } from "@/lib/battery";
+import { healthOf, latestTelemetry } from "@/server/services/telemetry";
 import { AddRepeaterDialog } from "./add-repeater-dialog";
 import { RepeaterList } from "./repeater-list";
 import { PanelSlide, RepeaterMenu } from "./repeater-menu";
@@ -39,7 +40,7 @@ export async function RepeaterWorkspace({
   );
   const items = list.map((r) => {
     const t = latest.get(r.id);
-    const batteryPct = batteryPercent(t?.lastOk?.batteryMv);
+    const batteryPct = batteryPercent(t?.lastOk?.batteryMv, r.battery);
     return {
       ...r,
       shared: r.ownerId !== user.id,

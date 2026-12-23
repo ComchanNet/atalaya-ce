@@ -1,4 +1,5 @@
 // Audit events in words, and as CSV. Pure, so the wording and the escaping are testable.
+import { batteryLabel, type BatteryType } from "@/lib/battery";
 import { isoInZone } from "@/lib/time-zone";
 
 export interface AuditLike {
@@ -28,6 +29,7 @@ const actionLabel: Record<string, string> = {
   "repeater.advert": "Advert sent",
   "repeater.reboot": "Reboot sent",
   "repeater.property_changed": "Property changed",
+  "repeater.battery_changed": "Battery type changed",
   "repeater.route_test": "Path tested",
   "repeater.route_added": "Path added",
   "repeater.route_chosen": "Path chosen for the next command",
@@ -104,6 +106,8 @@ export function summaryOf(e: AuditLike, names: Map<string, string>): string {
     case "broker.changed":
     case "broker.removed":
       return `${str(d.name)} · ${str(d.url)}${d.passwordChanged ? " · new password" : ""}`;
+    case "repeater.battery_changed":
+      return batteryLabel[d.battery as BatteryType] ?? str(d.battery);
     case "repeater.property_changed":
       return d.propertyId ? "Placed in a property" : "Taken out of its property";
     default:

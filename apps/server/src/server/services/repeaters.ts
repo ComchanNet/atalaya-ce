@@ -24,14 +24,9 @@ import { queueTelemetryFollowUp, scheduleTelemetry, unscheduleTelemetry } from "
 import { assertNotApplying, onApplyFinished } from "./config";
 import { onCliFinished } from "./cli";
 import { clearCooldown, startCooldown } from "./cooldown";
-import {
-  batteryPercent,
-  LOW_BATTERY_PERCENT,
-  recordTelemetry,
-  TELEMETRY_TIMEOUT_MS,
-  telemetryInFlight,
-} from "./telemetry";
-import { batteryReading, repeaterReplied } from "../notifications/alerts";
+import { latestTelemetry, recordTelemetry, TELEMETRY_TIMEOUT_MS, telemetryInFlight } from "./telemetry";
+import { batteryPercent, LOW_BATTERY_PERCENT, type BatteryType } from "@/lib/battery";
+import { batteryGone, batteryReading, repeaterReplied } from "../notifications/alerts";
 import { requestCommand, type Ctx } from "./edges";
 import {
   commandRepeater,
@@ -273,6 +268,24 @@ export async function rebootRepeater(ctx: Ctx, repeaterId: string) {
   });
 }
 
+/** Sets what the repeater runs on, and checks its last reading against the new type's alert. */
+export async function setBattery(ctx: Ctx, repeaterId: string, battery: BatteryType) {
+  const { repeater: rep } = await requireRepeater(ctx, repeaterId, "config:write");
+  if (rep.battery === battery) return;
+  await ctx.db.update(repeaters).set({ battery }).where(eq(repeaters.id, rep.id));
+  await audit(ctx, {
+    action: "repeater.battery_changed",
+    resourceType: "repeater",
+    resourceId: rep.id,
+    details: { battery, previousBattery: rep.battery },
+  });
+  const sample = (await latestTelemetry(ctx.db, [rep.id])).get(rep.id)?.lastOk;
+  const percent = batteryPercent(sample?.batteryMv, battery);
+  if (percent !== null) await batteryReading(ctx, rep, percent, LOW_BATTERY_PERCENT);
+  else if (battery === "none") await batteryGone(ctx.db, rep.id);
+  await notifyAudience(ctx.db, ctx.redis, rep.id);
+}
+
 /** Stops managing a repeater. The repeater itself keeps its settings and access list. */
 export async function removeRepeater(ctx: Ctx, repeaterId: string) {
   const { repeater: rep } = await requireRepeater(ctx, repeaterId, "repeater:delete");
@@ -327,7 +340,7 @@ export async function onRepeaterCommandFinished(db: Database, redis: Ctx["redis"
     // A scheduled collection that failed on the mesh is asked again shortly (see FOLLOW_UPS).
     if (cmd.origin === "scheduler" && (sample?.outcome === "timeout" || sample?.outcome === "error"))
       await queueTelemetryFollowUp(redis, rep.id, cmd.id);
-    const percent = batteryPercent(sample?.batteryMv);
+    const percent = batteryPercent(sample?.batteryMv, rep.battery);
     if (percent !== null) await batteryReading({ db, redis }, rep, percent, LOW_BATTERY_PERCENT);
   }
   if (cmd.kind === "cli") {

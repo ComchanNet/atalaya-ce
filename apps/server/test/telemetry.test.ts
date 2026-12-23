@@ -29,8 +29,8 @@ import {
   startTelemetryWorker,
   telemetryQueue,
 } from "@/server/jobs/telemetry";
+import { batteryPercent } from "@/lib/battery";
 import {
-  batteryPercent,
   collectTelemetry,
   healthOf,
   latestTelemetry,
@@ -131,6 +131,15 @@ describe("health and battery", () => {
     expect(batteryPercent(3950)).toBe(80);
     expect(batteryPercent(2900)).toBe(0);
     expect(batteryPercent(null)).toBeNull();
+  });
+
+  it("reads a LiFePO4 cell with its own curve, and no charge without a battery", () => {
+    expect(batteryPercent(3300)).toBe(5);
+    expect(batteryPercent(3300, "lifepo4")).toBeGreaterThan(50);
+    expect(batteryPercent(3200, "lifepo4")).toBe(25);
+    expect(batteryPercent(3100, "lifepo4")).toBeLessThan(20);
+    expect(batteryPercent(3650, "lifepo4")).toBe(100);
+    expect(batteryPercent(3300, "none")).toBeNull();
   });
 });
 

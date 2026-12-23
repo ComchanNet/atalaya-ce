@@ -27,6 +27,7 @@ import {
 } from "../notifications/queue";
 import { instruments, withSpan } from "../observability";
 import { unsubscribeToken, unsubscribeUrl, type UnsubscribeKey } from "../notifications/unsubscribe";
+import { KEEP_DAYS, pruneRecords, type KeepDays } from "../services/retention";
 import { enqueueMail } from "./mail";
 import { enqueuePush } from "./push";
 
@@ -44,6 +45,8 @@ export interface NotifyDeps {
   unsubscribeKey: UnsubscribeKey;
   /** Whether push is configured; without it only email is sent. */
   pushEnabled?: boolean;
+  /** How long records are kept; see services/retention.ts. */
+  keep?: KeepDays;
 }
 
 /** Who the job is for, before access and preferences are checked. */
@@ -333,17 +336,16 @@ export async function sendDigest(deps: NotifyDeps, userId: string, now = new Dat
   return held.length;
 }
 
-/** How long sent notifications are kept, and how long a push device may go unseen. */
-export const KEEP_NOTIFICATIONS_DAYS = 90;
+/** How long a push device may go unseen. */
 export const KEEP_UNSEEN_DEVICES_DAYS = 60;
 
 /**
  * Nightly clean-up: old notifications and the alert states they belonged to, devices not seen for
  * two months, and mutes of repeaters and edges that are gone.
  */
-export async function pruneNotifications(db: Database, now = new Date()) {
+export async function pruneNotifications(db: Database, now = new Date(), keepDays = KEEP_DAYS.notifications) {
   const day = 86_400_000;
-  const before = new Date(now.getTime() - KEEP_NOTIFICATIONS_DAYS * day).toISOString();
+  const before = new Date(now.getTime() - keepDays * day).toISOString();
   const unseen = new Date(now.getTime() - KEEP_UNSEEN_DEVICES_DAYS * day).toISOString();
   const n = await db.execute(
     sql`DELETE FROM notifications WHERE created_at < ${before}::timestamptz AND email_status <> 'held' AND push_status <> 'held'`,
@@ -392,8 +394,12 @@ export function startNotificationWorker(deps: NotifyDeps & { connection: Redis }
       if (job.name === "release-push") return void (await releasePush(deps, (job.data as ReleaseJob).userId));
       if (job.name === "email-digest") return void (await sendDigest(deps, (job.data as ReleaseJob).userId));
       if (job.name === RETENTION_JOB) {
-        const removed = await pruneNotifications(deps.db);
-        deps.logger.info({ removed }, "old notifications removed");
+        const keep = deps.keep ?? KEEP_DAYS;
+        const removed = {
+          ...(await pruneNotifications(deps.db, new Date(), keep.notifications)),
+          ...(await pruneRecords(deps.db, keep)),
+        };
+        deps.logger.info({ removed }, "old records removed");
         return;
       }
       if (job.name === "check-edge") {

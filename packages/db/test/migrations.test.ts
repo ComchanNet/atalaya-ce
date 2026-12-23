@@ -75,6 +75,33 @@ describe("schema v1", () => {
     ).toBe(true);
   });
 
+  it("summarizes every day that has samples, also those a short refresh skipped", async () => {
+    const id = "00000000-0000-4000-8000-000000000002";
+    await db.execute(sql`
+      INSERT INTO telemetry_samples (repeater_id, collected_at, outcome, battery_mv)
+      SELECT ${id}, now() - n * interval '1 day', 'ok', 3900 FROM generate_series(1, 60) n`);
+    const days = async () =>
+      Number(
+        (
+          await db.execute(
+            sql`SELECT count(DISTINCT day) AS n FROM telemetry_daily WHERE repeater_id = ${id}`,
+          )
+        ).rows[0]!.n,
+      );
+    // What the policy did before: the last 3 days, after which older ones count as summarized.
+    await db.execute(
+      sql`CALL refresh_continuous_aggregate('telemetry_daily', now() - INTERVAL '3 days', now() - INTERVAL '1 hour')`,
+    );
+    expect(await days()).toBeLessThan(5);
+    const [job] = (
+      await db.execute(
+        sql`SELECT job_id FROM timescaledb_information.jobs WHERE proc_name = 'policy_refresh_continuous_aggregate'`,
+      )
+    ).rows;
+    await db.execute(sql.raw(`CALL run_job(${Number(job!.job_id)})`));
+    expect(await days()).toBe(60);
+  });
+
   it("chains audit events and refuses to change them", async () => {
     await appendAuditEvent(db, { actorKind: "system", action: "test.one", details: { b: 2, a: 1 } });
     await appendAuditEvent(db, { actorKind: "system", action: "test.two" });

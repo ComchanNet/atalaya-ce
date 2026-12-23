@@ -54,6 +54,7 @@ import {
 } from "../actions";
 import { RepeaterWorkspace } from "../workspace";
 import { ActivityPanel } from "./activity-panel";
+import { BatterySelect } from "./battery-select";
 import { CliConsole } from "./cli-console";
 import { EnrolForm } from "./enrol-form";
 import { PropertySelect } from "./property-select";
@@ -544,6 +545,15 @@ export default async function RepeaterPage({
                   </Card>
                 </div>
               )}
+              {caps.has("config:write") ? (
+                <div className="flex flex-wrap items-end justify-between gap-3 rounded-[20px] border border-border px-5 py-4">
+                  <p className="max-w-md text-[13px] text-muted-foreground">
+                    What {rep.name} runs on. Atalaya estimates the charge and the low-battery alert from it;
+                    nothing is sent to the repeater.
+                  </p>
+                  <BatterySelect repeaterId={rep.id} current={rep.battery} />
+                </div>
+              ) : null}
               {caps.has("repeater:delete") ? (
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-[20px] border border-border px-5 py-4">
                   <p className="text-[13px] text-muted-foreground">
@@ -616,6 +626,7 @@ export default async function RepeaterPage({
                 range={isRange(sp.range) ? sp.range : "24h"}
                 enabled={rep.telemetryEnabled}
                 intervalMin={rep.telemetryIntervalMin}
+                battery={rep.battery}
                 units={units}
                 request={
                   <>

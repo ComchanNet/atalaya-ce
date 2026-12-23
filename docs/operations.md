@@ -57,6 +57,9 @@ variable.
 | `POSTAL_URL`, `POSTAL_API_KEY`, `MAIL_FROM` |          |                                          | Mail through [Postal](https://docs.postalserver.io). Without them, emails are written to the log.                                                                                                                                                                                                                               |
 | `FIREBASE_*`                                |          |                                          | Push notifications. See [Push notifications](#push-notifications).                                                                                                                                                                                                                                                              |
 | `LOG_LEVEL`                                 |          | `info`                                   | `fatal` … `trace`                                                                                                                                                                                                                                                                                                               |
+| `ATALAYA_KEEP_COMMANDS_DAYS`                |          | `365`                                    | How many days finished commands are kept. See [What is kept](#what-is-kept).                                                                                                                                                                                                                                                    |
+| `ATALAYA_KEEP_TELEMETRY_COMMANDS_DAYS`      |          | `7`                                      | The same for the commands of scheduled telemetry, whose readings are in the samples.                                                                                                                                                                                                                                            |
+| `ATALAYA_KEEP_NOTIFICATIONS_DAYS`           |          | `90`                                     | The same for notifications and the record of emails sent.                                                                                                                                                                                                                                                                       |
 | `OTEL_EXPORTER_OTLP_ENDPOINT`               |          |                                          | Turns on OpenTelemetry export (see [Observability](#observability)).                                                                                                                                                                                                                                                            |
 | `PORT`                                      |          | `3000`                                   |                                                                                                                                                                                                                                                                                                                                 |
 
@@ -79,12 +82,34 @@ are set; otherwise Settings → Notifications shows email only.
 What reaches Google: each push holds a title, a short message (the resource's name and what
 happened) and a path in Atalaya. Never settings, keys, positions or command output.
 
-Sent notifications are kept for 90 days, and a push device not seen for 60 days is forgotten, by
-a nightly clean-up at 03:30 UTC.
+A push device not seen for 60 days is forgotten.
 
 Each person turns push on per browser. On iPhone and iPad, push works only after adding Atalaya to
 the Home Screen (iOS 16.4 or later). A device whose token is no longer valid is removed at the next
 send; one that fails five notifications in a row is stopped until turned on again from it.
+
+### What is kept
+
+A nightly clean-up at 03:30 UTC removes old records:
+
+| Record                                        | Kept for                                                                                |
+| --------------------------------------------- | --------------------------------------------------------------------------------------- |
+| Commands of scheduled telemetry               | 7 days (`ATALAYA_KEEP_TELEMETRY_COMMANDS_DAYS`)                                         |
+| Other finished commands, the CLI log included | 365 days (`ATALAYA_KEEP_COMMANDS_DAYS`), or for good if settings history refers to them |
+| Notifications and the record of emails sent   | 90 days (`ATALAYA_KEEP_NOTIFICATIONS_DAYS`)                                             |
+| Telemetry samples                             | 13 months, removed by TimescaleDB; the daily summary behind the one-year chart stays    |
+| Settings snapshots and changes                | As long as the repeater                                                                 |
+| Audit log                                     | For good: removing entries would break its chain. Plan for it to grow                   |
+
+The first night after an upgrade can remove many commands. PostgreSQL uses the freed space again; it
+does not shrink the file.
+
+If the one-year chart lacks days that the shorter ones have, summarize them again. It reads every
+sample, so run it at a quiet time:
+
+```sql
+CALL refresh_continuous_aggregate('telemetry_daily', now() - INTERVAL '380 days', now() - INTERVAL '1 hour');
+```
 
 ### Load balancer
 
@@ -176,11 +201,27 @@ settings snapshots, commands, telemetry and the audit log.
   Restore with the same TimescaleDB version the dump was taken with, then upgrade.
 
 - **Test a restore** at least every quarter. Start a server against the restored database and
-  open **Settings → Audit log → Check now**. An intact chain shows the restore is complete and
-  untampered.
+  open **Settings → Audit log → Check now**. An intact chain shows that no entry in the restored
+  log was changed, or removed from the middle. It cannot show that the newest entries are there.
+- **After restoring over a running installation**, the check reports a missing entry when the backup
+  is older than the last check: those entries are gone. Once you have noted that, start over from
+  the restored log with `redis-cli DEL atalaya:audit:chain`.
 - **Keep `BETTER_AUTH_SECRET` with the backup**, but stored separately from it. Without the secret
   the data restores, but every user must sign in again, and MQTT broker passwords must be entered
   again (they are stored encrypted under a key derived from it).
+
+### What the audit log proves
+
+Every entry carries the hash of the one before. The nightly check walks the whole chain and then
+looks for the newest entry of the last intact check, so it reports entries that were changed,
+inserted or removed, the newest ones included once a check has seen them.
+
+It is no proof against someone with the database password. The hashes have no key, and the server's
+database user owns the table, so that person can turn off the trigger that keeps it append-only and
+rebuild the chain. To notice that, send the server's log somewhere they cannot write: each check
+logs `"audit chain verified"` with `lastId` and `lastHash`, and that entry must always have that hash.
+An entry is written just after most changes, not in one transaction with them, so a crash in between
+can leave a change without its entry.
 
 ### Redis
 
@@ -192,7 +233,7 @@ Redis holds only working state. All of it is rebuilt or harmlessly lost when Red
 | Telemetry schedules                    | Rebuilt from the database by the worker at start and every 5 minutes |
 | Queued mail                            | Lost; resend setup links from **Users** if needed                    |
 | Sessions (cached), rate-limit counters | Users may need to sign in again; counters restart                    |
-| Last audit-chain check                 | Shown as "not yet checked" until the next check                      |
+| Last audit-chain check                 | Shown as "not yet checked"; entries removed since it go unnoticed    |
 
 Redis persistence (`appendonly yes`) shortens recovery, but Redis needs no backup. Restart the
 servers after replacing Redis, so every replica resubscribes.

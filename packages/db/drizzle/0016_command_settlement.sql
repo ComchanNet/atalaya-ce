@@ -10,4 +10,16 @@ WHERE c."completed_at" IS NOT NULL
 UPDATE "commands" SET "error" = 'No reply.'
 WHERE "error" ~* '^No reply to "password\s' AND "error" NOT LIKE '%••••••%';--> statement-breakpoint
 CREATE INDEX "commands_open_idx" ON "commands" USING btree ("queued_at") WHERE "commands"."status" in ('queued', 'sent', 'acked');--> statement-breakpoint
-CREATE INDEX "commands_unsettled_idx" ON "commands" USING btree ("completed_at") WHERE "commands"."settled_at" is null;
+CREATE INDEX "commands_unsettled_idx" ON "commands" USING btree ("completed_at") WHERE "commands"."settled_at" is null;--> statement-breakpoint
+CREATE TYPE "public"."battery_type" AS ENUM('li_ion', 'lifepo4', 'none');--> statement-breakpoint
+ALTER TABLE "repeaters" ADD COLUMN "battery" "battery_type" DEFAULT 'li_ion' NOT NULL;--> statement-breakpoint
+-- The daily summary was refreshed for the last 3 days only, so days before a rebuild (0004) or a
+-- longer stop of this job were never summarized, and the one-year chart lacked them. The window now
+-- covers what the samples do (13 months), less a margin so a day whose samples are being dropped is
+-- never summarized again. Only days that changed are worked out again, so later runs stay short.
+SELECT remove_continuous_aggregate_policy('telemetry_daily', if_exists => TRUE);--> statement-breakpoint
+SELECT add_continuous_aggregate_policy('telemetry_daily',
+  start_offset => INTERVAL '380 days',
+  end_offset => INTERVAL '1 hour',
+  schedule_interval => INTERVAL '1 hour',
+  if_not_exists => TRUE);

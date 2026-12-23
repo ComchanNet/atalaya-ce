@@ -1,3 +1,4 @@
+import Postal from "@atech/postal";
 import { describe, expect, it, vi } from "vitest";
 import { accountSetupEmail, createMailer, LogMailer, PostalMailer } from "../src";
 
@@ -24,6 +25,23 @@ describe("mailer", () => {
     expect(() => new PostalMailer({ url: "http://postal.example.com", apiKey: "k", from: "x" })).toThrow(
       /https/,
     );
+  });
+
+  it("tells an email Postal will never take from one to try again", async () => {
+    const mailer = new PostalMailer({
+      url: "https://postal.example.com",
+      apiKey: "k",
+      from: "a@example.com",
+    });
+    const send = vi.spyOn(Postal.SendMessage.prototype, "send");
+    const email = { to: "a@example.com", subject: "s", text: "t", html: "h" };
+    send.mockRejectedValueOnce({ code: "ValidationError", message: "The address is not valid" });
+    await expect(mailer.send(email)).rejects.toMatchObject({ name: "MailError", permanent: true });
+    send.mockRejectedValueOnce({ code: "InternalServerError", message: "Try later" });
+    await expect(mailer.send(email)).rejects.toMatchObject({ name: "MailError", permanent: false });
+    const offline = new Error("connect ECONNREFUSED");
+    send.mockRejectedValueOnce(offline);
+    await expect(mailer.send(email)).rejects.toBe(offline);
   });
 
   it("escapes user-supplied text in HTML", () => {

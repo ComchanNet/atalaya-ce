@@ -9,17 +9,12 @@ import { HealthBadge, RepeaterStatusBadge } from "@/components/status-badges";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { timeAgo } from "@/lib/format";
+import { batteryPercent, LOW_BATTERY_PERCENT } from "@/lib/battery";
 import { cn } from "@/lib/utils";
 import { actionCtx } from "@/server/action-context";
 import { NotFoundError } from "@/server/dal";
 import { propertyDetail } from "@/server/services/properties";
-import {
-  batteryPercent,
-  healthOf,
-  latestTelemetry,
-  LOW_BATTERY_PERCENT,
-  type Health,
-} from "@/server/services/telemetry";
+import { healthOf, latestTelemetry, type Health } from "@/server/services/telemetry";
 import { deletePropertyAction } from "../actions";
 import { PropertyForm } from "../property-form";
 
@@ -41,7 +36,7 @@ export default async function PropertyPage({ params }: { params: Promise<{ id: s
   );
   const rows = repeaters.map((r) => {
     const t = latest.get(r.id);
-    const pct = batteryPercent(t?.lastOk?.batteryMv);
+    const pct = batteryPercent(t?.lastOk?.batteryMv, r.battery);
     return {
       ...r,
       health: healthOf(t?.lastOk?.collectedAt, r.telemetryIntervalMin),

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { KEEP_DAYS } from "./server/services/retention";
 
 const bool = z
   .enum(["true", "false", "1", "0"])
@@ -30,6 +31,11 @@ const schema = z.object({
   ATALAYA_TRUSTED_PROXIES: z.coerce.number().int().min(0).max(5).default(0),
   /** Image name shown in the edge's docker run snippet. */
   ATALAYA_EDGE_IMAGE: z.string().default("ghcr.io/comchannet/atalaya-edge:latest"),
+  // How many days finished commands, scheduled telemetry's commands, and notifications (with the
+  // record of emails) are kept: services/retention.ts.
+  ATALAYA_KEEP_COMMANDS_DAYS: z.coerce.number().int().min(1).default(KEEP_DAYS.commands),
+  ATALAYA_KEEP_TELEMETRY_COMMANDS_DAYS: z.coerce.number().int().min(1).default(KEEP_DAYS.telemetryCommands),
+  ATALAYA_KEEP_NOTIFICATIONS_DAYS: z.coerce.number().int().min(1).default(KEEP_DAYS.notifications),
   POSTAL_URL: z.string().optional(),
   POSTAL_API_KEY: z.string().optional(),
   MAIL_FROM: z.string().optional(),

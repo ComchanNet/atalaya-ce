@@ -2,7 +2,8 @@
 // an area, an optional dashed second series (on its own right-hand axis when its unit differs), and
 // shaded bands where samples are missing. Pure, so the gap rules are testable.
 import { DEFAULT_UNITS, unitOf, type Quantity, type UnitSystem } from "@/lib/units";
-import { batteryPercent, type SeriesPoint } from "@/server/services/telemetry";
+import type { SeriesPoint } from "@/server/services/telemetry";
+import { batteryPercent, type BatteryType } from "./battery";
 
 type Metric = (p: SeriesPoint) => number | null;
 
@@ -286,6 +287,7 @@ function inUnits(s: SeriesSpec, units: UnitSystem): SeriesSpec {
 export function buildCharts(
   series: { from: number; to: number; stepMs: number; points: SeriesPoint[] },
   units: UnitSystem = DEFAULT_UNITS,
+  battery: BatteryType = "li_ion",
 ): {
   charts: Chart[];
   gaps: Gap[];
@@ -303,7 +305,11 @@ export function buildCharts(
     const spec = {
       ...chart,
       s1: inUnits(chart.s1, units),
-      ...(chart.s2 ? { s2: inUnits(chart.s2, units) } : {}),
+      ...(chart.key === "battery" && chart.s2
+        ? { s2: { ...chart.s2, value: (p: SeriesPoint) => batteryPercent(p.batteryMv, battery) } }
+        : chart.s2
+          ? { s2: inUnits(chart.s2, units) }
+          : {}),
     };
     const v1 = points
       .filter((p) => p.ok)

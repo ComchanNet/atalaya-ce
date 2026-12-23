@@ -109,6 +109,11 @@ async function main() {
       publicUrl: e.ATALAYA_PUBLIC_URL,
       unsubscribeKey: unsubscribeKeyFrom(e.BETTER_AUTH_SECRET),
       pushEnabled: pushEnabled(),
+      keep: {
+        commands: e.ATALAYA_KEEP_COMMANDS_DAYS,
+        telemetryCommands: e.ATALAYA_KEEP_TELEMETRY_COMMANDS_DAYS,
+        notifications: e.ATALAYA_KEEP_NOTIFICATIONS_DAYS,
+      },
     });
     pushWorker = startPushWorker({
       connection: redis().duplicate({ maxRetriesPerRequest: null }),

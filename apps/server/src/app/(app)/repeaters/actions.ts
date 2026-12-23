@@ -2,6 +2,7 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
+import { BATTERY_TYPES } from "@/lib/battery";
 import { auditUserAction } from "@/server/audit";
 import { actionCtx, actionFailure } from "@/server/action-context";
 import type { ActionState } from "@/server/errors";
@@ -118,6 +119,21 @@ export async function sendAdvertAction(formData: FormData): Promise<ActionState>
 
 export async function rebootAction(formData: FormData): Promise<ActionState> {
   return simple(formData, svc.rebootRepeater, "repeater.reboot");
+}
+
+export async function setBatteryAction(formData: FormData): Promise<ActionState> {
+  const c = await ctx();
+  try {
+    await svc.setBattery(
+      c,
+      id.parse(formData.get("repeaterId")),
+      z.enum(BATTERY_TYPES).parse(formData.get("battery")),
+    );
+    revalidatePath("/", "layout");
+    return { ok: true };
+  } catch (error) {
+    return failure(error);
+  }
 }
 
 export async function removeRepeaterAction(formData: FormData): Promise<ActionState> {

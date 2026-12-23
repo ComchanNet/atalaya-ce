@@ -517,6 +517,21 @@ describe("noise control", () => {
     expect(quietState(null, at("2026-12-20T05:00:00Z"))).toEqual({ quiet: false });
   });
 
+  it("ends quiet hours after the hour the clocks skip, and once when they repeat one", () => {
+    const ends = (end: number, now: string) => {
+      const q = quietState({ start: 22 * 60, end, zone: "America/Chicago" }, at(now));
+      return q.quiet ? q.endsAt.toISOString() : "not quiet";
+    };
+    // 8 March 2026: 02:00 becomes 03:00, which is 08:00 UTC.
+    for (const end of [120, 150, 180])
+      for (const now of ["2026-03-08T05:00:00Z", "2026-03-08T07:45:00Z"])
+        expect(ends(end, now)).toBe("2026-03-08T08:00:00.000Z");
+    expect(ends(210, "2026-03-08T05:00:00Z")).toBe("2026-03-08T08:30:00.000Z");
+    // 1 November 2026: 01:00 to 02:00 happens twice. The first 01:30 is 06:30 UTC.
+    expect(ends(90, "2026-11-01T05:00:00Z")).toBe("2026-11-01T06:30:00.000Z");
+    expect(ends(120, "2026-11-01T05:00:00Z")).toBe("2026-11-01T08:00:00.000Z");
+  });
+
   it("tells nobody about a muted edge or its radios, until it is unmuted", async () => {
     await setMute(db, ids.owner, { type: "edge", id: edgeId }, true, req);
     expect(await fanOut(push(), offline())).toBe(0);

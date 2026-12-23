@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import Link from "next/link";
 import { buildCharts, GAP_REASON, type Chart } from "@/lib/telemetry-charts";
+import type { BatteryType } from "@/lib/battery";
 import type { UnitSystem } from "@/lib/units";
 import { cn } from "@/lib/utils";
 import type { Database } from "@atalaya/db";
@@ -43,6 +44,7 @@ export async function TelemetryPanel({
   range,
   enabled,
   intervalMin,
+  battery,
   units,
   request,
 }: {
@@ -51,13 +53,14 @@ export async function TelemetryPanel({
   range: RangeKey;
   enabled: boolean;
   intervalMin: number;
+  battery: BatteryType;
   /** The viewer's unit system, for temperature. */
   units: UnitSystem;
   /** A button to ask for a reading now, for those who may. */
   request?: ReactNode;
 }) {
   const series = await telemetrySeries(db, repeaterId, range);
-  const { charts, gaps } = buildCharts(series, units);
+  const { charts, gaps } = buildCharts(series, units, battery);
   const labels = await xLabels(range, series.from, series.to);
   const whenFmt = await viewerTimeFormat(WHEN);
   const long = range === "24h" ? "the last 24 hours" : `the last ${RANGES[range].label}`;

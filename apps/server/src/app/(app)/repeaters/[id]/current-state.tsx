@@ -1,8 +1,8 @@
 import type { StoredRoute, telemetrySamples } from "@atalaya/db";
+import { batteryPercent, type BatteryType } from "@/lib/battery";
 import { timeAgo } from "@/lib/format";
 import { statusOf } from "@/lib/repeater-status";
 import { formatMeasure, type UnitSystem } from "@/lib/units";
-import { batteryPercent } from "@/server/services/telemetry";
 
 type Sample = typeof telemetrySamples.$inferSelect;
 
@@ -23,6 +23,7 @@ export function CurrentState({
     status: string;
     lastSeenAt: Date | null;
     route: StoredRoute | null;
+    battery: BatteryType;
   };
   radioName: string;
   /** The newest good telemetry sample, if any. */
@@ -32,7 +33,7 @@ export function CurrentState({
   const none = { value: "—", sub: "no reading yet" };
   const read = (value: number | null | undefined, show: (v: number) => string, sub: string) =>
     sample && value !== null && value !== undefined ? { value: show(value), sub } : none;
-  const charge = batteryPercent(sample?.batteryMv);
+  const charge = batteryPercent(sample?.batteryMv, rep.battery);
   const hops = hopsOf(rep.route);
   const stats: { label: string; value: string; sub: string }[] = [
     {
@@ -40,7 +41,11 @@ export function CurrentState({
       ...read(
         sample?.batteryMv,
         (mv) => `${(mv / 1000).toFixed(2)} V`,
-        charge === null ? "charge unknown" : `${charge}% charge`,
+        rep.battery === "none"
+          ? "external power"
+          : charge === null
+            ? "charge unknown"
+            : `about ${charge}% charge`,
       ),
     },
     {

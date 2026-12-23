@@ -100,6 +100,8 @@ export const commandStatus = pgEnum("command_status", [
   "cancelled",
 ]);
 export const commandOrigin = pgEnum("command_origin", ["user", "scheduler", "system"]);
+/** What a repeater runs on: its charge is estimated from the voltage with this type's curve. */
+export const batteryType = pgEnum("battery_type", ["li_ion", "lifepo4", "none"]);
 export const actorKind = pgEnum("actor_kind", ["user", "system", "edge"]);
 export const telemetryOutcome = pgEnum("telemetry_outcome", [
   "ok",
@@ -247,6 +249,7 @@ export const repeaters = pgTable(
     trustStatus: jsonb().$type<Record<string, unknown>>().notNull().default({}),
     telemetryEnabled: boolean().notNull().default(true),
     telemetryIntervalMin: integer().notNull().default(60),
+    battery: batteryType().notNull().default("li_ion"),
     currentSnapshotId: uuid().references((): AnyPgColumn => configSnapshots.id, { onDelete: "set null" }),
     // pending | untrusted | unsupported | reading | ready | partial | read_failed
     status: text().notNull().default("pending"),

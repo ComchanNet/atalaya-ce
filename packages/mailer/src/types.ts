@@ -15,6 +15,17 @@ export interface SendOutcome {
   token?: string;
 }
 
+/** The provider refused the email. `permanent`: sending it again cannot succeed. */
+export class MailError extends Error {
+  constructor(
+    message: string,
+    readonly permanent: boolean,
+  ) {
+    super(message);
+    this.name = "MailError";
+  }
+}
+
 /** Sends transactional email. Implementations: Postal (production) and log (development). */
 export interface Mailer {
   readonly kind: "postal" | "log";
