@@ -46,7 +46,8 @@ jobs:
   # The production build in a browser, with an edge and a simulated radio: apps/server/e2e.
   e2e:
     name: Browser tests
-    runs-on: ubuntu-latest
+    # Playwright supports each Ubuntu release some time after GitHub moves ubuntu-latest to it.
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
