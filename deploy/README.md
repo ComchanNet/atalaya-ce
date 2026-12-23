@@ -26,6 +26,31 @@ Fill in `.env`:
 
 Compose refuses to start while a required value is missing, and names it.
 
+### On a Raspberry Pi
+
+At its first start, the database sizes itself to the host's memory. For that it needs the kernel's
+memory cgroup, which Raspberry Pi OS turns off by default. Without it, the database crashes once,
+restarts, and then runs with PostgreSQL's small default settings. Check before you start:
+
+```bash
+grep -w memory /sys/fs/cgroup/cgroup.controllers
+```
+
+If that prints nothing, turn it on and reboot. `cmdline.txt` must stay a single line:
+
+```bash
+sudo sed -i '1 s/$/ cgroup_enable=memory/' /boot/firmware/cmdline.txt
+sudo reboot
+```
+
+If the database first started without it, turn it on as above, then have the database size itself
+again. Your data is kept:
+
+```bash
+docker compose exec -u postgres postgres bash /docker-entrypoint-initdb.d/001_timescaledb_tune.sh
+docker compose restart postgres
+```
+
 ## 2. Start
 
 On a private network, the server alone listens on `127.0.0.1:3000`:
