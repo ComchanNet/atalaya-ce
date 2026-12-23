@@ -21,7 +21,7 @@ const TIME: Intl.DateTimeFormatOptions = { dateStyle: "medium", timeStyle: "shor
 const reasonText = {
   hash: "its content no longer matches its hash: it was changed",
   link: "it does not point at the entry before it: an entry was removed or inserted",
-  missing: "the last checked entry is gone or changed",
+  missing: "it was the newest entry of an earlier check, and is now gone or changed",
 } as const;
 
 /**

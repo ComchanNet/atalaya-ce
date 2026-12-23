@@ -4,6 +4,7 @@
 // gets an email notice through the mail queue.
 import { limit } from "../rate-limit";
 import {
+  can,
   checkGrantChange,
   roleLabel,
   type GrantProblem,
@@ -87,6 +88,8 @@ export async function share(ctx: Ctx, resource: ResourceRef, identifier: string,
   await limit(ctx.redis, "share", ctx.userId);
   // Seeing the resource is enough to ask; the policy check below decides, with a clear reason.
   const r = await requireResource(ctx, resource, viewCapability(resource.type));
+  // Before the lookup, so someone who may not share learns nothing about who has an account.
+  if (!can(r.role, "grants:manage")) refuse("forbidden");
   const target = await findAccount(ctx, identifier);
   refuse(
     checkGrantChange({

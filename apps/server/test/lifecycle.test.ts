@@ -12,6 +12,7 @@ import {
   configChangeSets,
   configSnapshots,
   createDatabase,
+  discoveredNodes,
   edges,
   radios,
   repeaters,
@@ -36,7 +37,7 @@ import { GenericContainer, type StartedTestContainer } from "testcontainers";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import { keys } from "@/server/gateway/bus";
-import { createGateway, type Gateway } from "@/server/gateway/gateway";
+import { createGateway, MAX_NODES_PER_RADIO, type Gateway } from "@/server/gateway/gateway";
 import { sealKeyFrom } from "@/server/secrets";
 import { runCli } from "@/server/services/cli";
 import * as cfg from "@/server/services/config";
@@ -441,6 +442,68 @@ describe("messages the edge keeps until they are confirmed", () => {
       await db.select().from(auditEvents).where(eq(auditEvents.resourceId, s.id)),
     ];
     expect(JSON.stringify(stored)).not.toContain("hunter2");
+    await edge.close();
+  }, 40_000);
+});
+
+describe("what one edge can make the server store", () => {
+  it("is one progress entry per step of the command", async () => {
+    const s = await site("chatty");
+    const edge = await connect(s.key, s.edge.id);
+    const { command: read } = await reps.readConfig(ctx, s.id);
+    const [req] = await waitFor(async () => (edge.requests().length ? edge.requests() : null));
+    const report = (index: number, data: string) =>
+      edge.send("cmd.progress", { commandId: read.id, result: { index, ok: true, data, durationMs: 1 } });
+    for (let i = 0; i < 20; i++) report(1, `try ${i}`);
+    report(0, "login");
+    report(req!.operations.length, "no such step");
+    report(2, "last");
+    const progress = await waitFor(async () => {
+      const p = ((await command(read.id)).result as { progress?: { index: number; data: string }[] } | null)
+        ?.progress;
+      return p?.some((x) => x.data === "last") ? p : null;
+    });
+    expect(progress.map((p) => [p.index, p.data])).toEqual([
+      [1, "try 19"],
+      [0, "login"],
+      [2, "last"],
+    ]);
+    await edge.close();
+  }, 40_000);
+
+  it("is a limited number of heard nodes per radio, the newest ones and those added", async () => {
+    const s = await site("crowded");
+    const edge = await connect(s.key, s.edge.id);
+    const added = (await repeater(s.id)).publicKey;
+    const keyOf = (i: number) => i.toString(16).padStart(64, "0");
+    const node = (publicKey: string, lastAdvertAt: number) => ({
+      publicKey,
+      name: "Node",
+      type: "repeater" as const,
+      lastAdvertAt,
+    });
+    const at = Date.now() - 86_400_000;
+    const nodes = [
+      node(added, at - 1000),
+      ...Array.from({ length: MAX_NODES_PER_RADIO + 250 }, (_, i) => node(keyOf(i), at + i)),
+    ];
+    for (let i = 0; i < nodes.length; i += 250)
+      edge.send("node.discovered", { radioId: s.radio.id, nodes: nodes.slice(i, i + 250) });
+    // The same node twice in one message.
+    edge.send("node.discovered", {
+      radioId: s.radio.id,
+      nodes: [node(keyOf(5000), at + 5000), node(keyOf(5000), at + 5001)],
+    });
+    const stored = async () =>
+      (await db.select().from(discoveredNodes).where(eq(discoveredNodes.radioId, s.radio.id))).map(
+        (n) => n.publicKey,
+      );
+    await waitFor(async () => (await stored()).includes(keyOf(5000)));
+    const left = await stored();
+    expect(left).toHaveLength(MAX_NODES_PER_RADIO + 1);
+    expect(left).toContain(added);
+    expect(left).toContain(keyOf(MAX_NODES_PER_RADIO + 249));
+    expect(left).not.toContain(keyOf(0));
     await edge.close();
   }, 40_000);
 });

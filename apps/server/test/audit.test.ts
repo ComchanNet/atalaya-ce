@@ -61,6 +61,40 @@ describe("audit chain check", () => {
   }, 120_000);
 });
 
+describe("audit entries removed from the end", () => {
+  const unguarded = async (work: string) => {
+    await db.execute(sql`ALTER TABLE audit_events DISABLE TRIGGER audit_events_append_only`);
+    await db.execute(sql.raw(work));
+    await db.execute(sql`ALTER TABLE audit_events ENABLE TRIGGER audit_events_append_only`);
+  };
+
+  it("are reported by every later check, until someone starts over", async () => {
+    await unguarded("DELETE FROM audit_events");
+    await redis.del("atalaya:audit:chain");
+    for (let i = 0; i < 4; i++) await appendAuditEvent(db, { actorKind: "system", action: `end.${i}` });
+    const intact = await checkAuditChain(db, redis);
+    expect(intact).toMatchObject({ ok: true, checked: 4 });
+
+    await unguarded("DELETE FROM audit_events WHERE action IN ('end.2', 'end.3')");
+    const cut = { ok: false, broken: { id: intact!.lastId, reason: "missing" } };
+    expect(await checkAuditChain(db, redis)).toMatchObject(cut);
+    // New entries on the shortened log do not hide it.
+    await appendAuditEvent(db, { actorKind: "system", action: "end.4" });
+    expect(await checkAuditChain(db, redis)).toMatchObject(cut);
+
+    await redis.del("atalaya:audit:chain");
+    expect(await checkAuditChain(db, redis)).toMatchObject({ ok: true, checked: 3 });
+  });
+
+  it("are noticed after an upgrade too, from the last row an older version recorded", async () => {
+    const { anchor, ...older } = (await chainState(redis))!;
+    expect(anchor).toEqual({ id: older.lastId, hash: older.lastHash });
+    await redis.set("atalaya:audit:chain", JSON.stringify(older));
+    await unguarded("DELETE FROM audit_events WHERE action = 'end.4'");
+    expect(await checkAuditChain(db, redis)).toMatchObject({ ok: false, broken: { reason: "missing" } });
+  });
+});
+
 // Shares this file's database to avoid starting another container.
 describe("theme preference", () => {
   it("defaults to light for existing accounts, and keeps a choice", async () => {

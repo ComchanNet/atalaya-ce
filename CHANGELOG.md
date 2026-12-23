@@ -29,6 +29,38 @@ commits; its notes start with the section here headed with that version.
 - An edge whose server replica crashed is marked offline after about 90 seconds, so its owner
   is told.
 
+### Access and audit
+
+- **Editors can no longer change TX power, repeating or the flood hop limit**, which can cut a
+  repeater off. Admins and the owner confirm these with the repeater's name, as from the CLI.
+- Site admins can no longer sign in as another user, and accounts change only through the Users
+  page: `/api/auth/admin/*` is closed. Before, those requests skipped the audit log and the check
+  that keeps the last site admin.
+- The audit check reports when the newest entries were removed. The
+  [operations guide](docs/operations.md#what-the-audit-log-proves) says what the log can and cannot
+  prove.
+- A password reset asked for by anyone always sends the one-hour reset email. Only a site admin can
+  send the 72-hour setup link.
+- Editors no longer see other people's IP addresses in a repeater's activity export, and someone who
+  may not share a repeater no longer learns whether an account exists.
+- The server keeps at most 1,000 heard nodes per radio and one progress entry per step of a
+  command.
+
+### Data and notifications
+
+- Old records are removed every night: commands of scheduled telemetry after 7 days, other commands
+  after a year, notifications and the record of emails after 90 days. Commands that settings history
+  refers to stay. `ATALAYA_KEEP_*` changes these; see
+  [What is kept](docs/operations.md#what-is-kept). **To keep commands longer, set it before
+  upgrading.**
+- Each repeater has a battery type: lithium-ion (as before), LiFePO4, or none. A LiFePO4 pack no
+  longer shows as nearly empty with an alert that never ends. Set it under Device Settings.
+- The one-year chart shows every day that has samples. Days before the summary was last rebuilt were
+  missing; they are filled in within an hour of the upgrade.
+- An email is not sent again because recording it failed, and one the provider refuses for good is
+  tried once.
+- Quiet hours that end at a time the clocks skip end after the gap instead of an hour early.
+
 ### Edges
 
 - The health check fails for a radio that never connects. Each try to reconnect used to start its

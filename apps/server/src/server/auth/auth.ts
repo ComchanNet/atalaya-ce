@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { accountSetupEmail, passwordResetEmail } from "@atalaya/mailer";
 import { schema, verifications } from "@atalaya/db";
 import { betterAuth, type BetterAuthOptions } from "better-auth";
@@ -14,9 +15,24 @@ import { redis } from "../redis";
 import { ac, roles } from "./access";
 import { enabledStrategies } from "./strategies";
 
-/** Marks a reset link as an account-setup link (set by the user manager when it creates a user). */
-export const SETUP_MARKER = "setup";
 const SETUP_LINK_TTL_S = 72 * 3600;
+
+const globalForAuth = globalThis as unknown as {
+  atalayaAuth?: Auth;
+  atalayaSetupLink?: AsyncLocalStorage<true>;
+};
+/**
+ * Set while a site admin sends a setup link. Not read from the request: anyone can ask for a reset
+ * link, with any return address. Global, like the instance that reads it.
+ */
+const setupLink = (globalForAuth.atalayaSetupLink ??= new AsyncLocalStorage<true>());
+
+/** Emails a link to choose a password, worded for a new account and valid for 72 hours. */
+export async function sendSetupLink(email: string): Promise<void> {
+  await setupLink.run(true, () =>
+    auth().api.requestPasswordReset({ body: { email, redirectTo: "/reset-password?setup=1" } }),
+  );
+}
 
 function buildAuth() {
   const e = env();
@@ -56,8 +72,7 @@ function buildAuth() {
       ...strategyOptions.emailAndPassword,
       resetPasswordTokenExpiresIn: 3600,
       async sendResetPassword({ user, url, token }) {
-        const isSetup = new URL(url).searchParams.get("callbackURL")?.includes(`${SETUP_MARKER}=1`) ?? false;
-        if (isSetup) {
+        if (setupLink.getStore()) {
           // Setup links last longer than reset links.
           await db()
             .update(verifications)
@@ -139,8 +154,6 @@ export async function updateUserFlags(
   const ctx = await auth().$context;
   await ctx.internalAdapter.updateUser(userId, fields);
 }
-
-const globalForAuth = globalThis as unknown as { atalayaAuth?: Auth };
 
 export function auth(): Auth {
   return (globalForAuth.atalayaAuth ??= buildAuth());

@@ -593,7 +593,11 @@ describe("changing settings", () => {
     if (!first.ok) throw new Error(JSON.stringify(first));
     // While it runs, a second change, a read and a reboot wait.
     await expect(
-      cfg.applyConfig(ctx, repeater.id, { baseSnapshotId: firstSnapshot, values: { tx: "20" } }),
+      cfg.applyConfig(ctx, repeater.id, {
+        baseSnapshotId: firstSnapshot,
+        values: { tx: "20" },
+        confirm: oldName,
+      }),
     ).rejects.toThrow(/being applied/);
     await expect(reps.readConfig(ctx, repeater.id)).rejects.toThrow(/being applied/);
     await expect(reps.rebootRepeater(ctx, repeater.id)).rejects.toThrow(/being applied/);
@@ -648,6 +652,7 @@ describe("changing settings", () => {
     const other = await cfg.applyConfig(ctx, repeater.id, {
       baseSnapshotId: firstSnapshot,
       values: { name: oldName === "Hilltop North" ? "x" : oldName, tx: "20" },
+      confirm: "Hilltop North",
     });
     if (!other.ok) throw new Error(JSON.stringify(other));
     expect((await finished(other.changeSetId)).status).toBe("applied");

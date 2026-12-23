@@ -114,12 +114,12 @@ Under **Settings → Properties**, group repeaters into properties (a site, a cu
 property from its page, or a single repeater from its **Sharing** tab, with an existing account by
 username or email; a site admin creates accounts. Roles:
 
-| Role   | Can                                                                                |
-| ------ | ---------------------------------------------------------------------------------- |
-| Viewer | See status and telemetry                                                           |
-| Editor | Also see and re-read settings, change safe settings, send an advert                |
-| Admin  | Also change radio parameters, reboot, use the CLI, see all history, manage sharing |
-| Owner  | Everything, including enrolling, moving, removing and deleting; never a grant      |
+| Role   | Can                                                                                                                                                        |
+| ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Viewer | See status and telemetry                                                                                                                                   |
+| Editor | Also see and re-read settings, change safe settings, send an advert                                                                                        |
+| Admin  | Also change settings that can cut a repeater off (radio parameters, TX power, repeating, flood hops), reboot, use the CLI, see all history, manage sharing |
+| Owner  | Everything, including enrolling, moving, removing and deleting; never a grant                                                                              |
 
 A repeater's role is the higher of its own grant and its property's. **Access Sharing** lists what
 you have shared and what is shared with you. New grantees get an email notice, sent by the worker

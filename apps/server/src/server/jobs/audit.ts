@@ -14,6 +14,8 @@ const LOCK_KEY = "atalaya:lock:audit-verify";
 
 export interface ChainState extends ChainCheck {
   checkedAt: string;
+  /** The newest entry of the last intact chain: every later check has to find it unchanged. */
+  anchor?: { id: number; hash: string };
 }
 
 export async function chainState(redis: Redis): Promise<ChainState | null> {
@@ -23,8 +25,9 @@ export async function chainState(redis: Redis): Promise<ChainState | null> {
 
 /**
  * Checks the whole chain from the first row and records the outcome. A full walk every time:
- * resuming from the last good row would miss an older row changed since. Returns null if
- * another run holds the lock.
+ * resuming from the last good row would miss an older row changed since. Then it looks for the
+ * newest row of the last intact chain, since a chain with its end cut off is still a valid one.
+ * Returns null if another run holds the lock.
  */
 export async function checkAuditChain(
   db: Database,
@@ -33,8 +36,20 @@ export async function checkAuditChain(
 ): Promise<ChainState | null> {
   if (!(await redis.set(LOCK_KEY, "1", "EX", 1800, "NX"))) return null;
   try {
-    const r = await verifyAuditChain(db);
-    const state: ChainState = { ...r, checkedAt: new Date().toISOString() };
+    const before = await chainState(redis);
+    // Written by a version without anchors: its last row serves, if the chain was intact.
+    const known =
+      before?.anchor ??
+      (before?.ok && before.lastId && before.lastHash
+        ? { id: before.lastId, hash: before.lastHash }
+        : undefined);
+    let r = await verifyAuditChain(db);
+    if (r.ok && known) {
+      const since = await verifyAuditChain(db, { after: known });
+      if (!since.ok) r = { ...r, ok: false, ...(since.broken ? { broken: since.broken } : {}) };
+    }
+    const anchor = r.ok && r.lastId && r.lastHash ? { id: r.lastId, hash: r.lastHash } : known;
+    const state: ChainState = { ...r, checkedAt: new Date().toISOString(), ...(anchor ? { anchor } : {}) };
     await redis.set(STATE_KEY, JSON.stringify(state));
     if (!r.ok) {
       opts.logger?.error({ broken: r.broken }, "audit chain check failed");
@@ -48,7 +63,12 @@ export async function checkAuditChain(
         },
         opts.logger,
       );
-    } else opts.logger?.info({ checked: r.checked }, "audit chain verified");
+    } else
+      // With the last hash, so logs kept elsewhere can show later that the log was rewritten.
+      opts.logger?.info(
+        { checked: r.checked, lastId: r.lastId, lastHash: r.lastHash },
+        "audit chain verified",
+      );
     return state;
   } finally {
     await redis.del(LOCK_KEY);

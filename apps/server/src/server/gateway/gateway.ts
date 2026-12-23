@@ -76,6 +76,20 @@ export interface GatewayDeps {
   sealKey?: SealKey;
 }
 
+/** A token bucket: `burst` at once, refilled at `perSecond`. */
+interface Bucket {
+  tokens: number;
+  refilledAt: number;
+  burst: number;
+  perSecond: number;
+}
+const bucket = (burst: number, perSecond: number): Bucket => ({
+  tokens: burst,
+  refilledAt: Date.now(),
+  burst,
+  perSecond,
+});
+
 interface Connection {
   ws: WebSocket;
   edgeId: string;
@@ -85,9 +99,10 @@ interface Connection {
   alive: boolean;
   ready: boolean;
   protocolVersion: number;
-  /** Token bucket for incoming frames. */
-  tokens: number;
-  refilledAt: number;
+  frames: Bucket;
+  /** Nodes reported, in messages of up to 500. */
+  nodes: Bucket;
+  nodesRefused: boolean;
   /**
    * The edge's messages, handled one at a time in the order sent. A later message must not land
    * before an earlier one: a radio's "connected" status overwritten by the sync ack's "connecting"
@@ -99,6 +114,14 @@ interface Connection {
 /** Frames an edge may send in a burst, and per second after that. Real edges send a few a second. */
 export const MESSAGE_BURST = 300;
 export const MESSAGES_PER_SECOND = 100;
+/**
+ * Nodes an edge may report at once, and per minute after that. A radio lists its contacts, a few
+ * hundred at most, each time it connects, and one node per advert it hears.
+ */
+export const NODE_BURST = 20_000;
+export const NODES_PER_MINUTE = 5_000;
+/** Heard nodes kept for one radio. */
+export const MAX_NODES_PER_RADIO = 1_000;
 
 export interface Gateway {
   instanceId: string;
@@ -128,6 +151,8 @@ export function createGateway(deps: GatewayDeps): Gateway {
   const log = deps.logger.child({ component: "gateway", instanceId });
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME_BYTES, perMessageDeflate: false });
   const conns = new Map<string, Connection>();
+  /** Disconnects still being written to Postgres and Redis. */
+  const detaching = new Set<Promise<void>>();
   const ownerValue = (c: Connection) => `${instanceId}:${c.connId}`;
 
   const send = <T extends MessageType>(c: Connection, type: T, payload: Payload<T>, replyTo?: string) => {
@@ -186,8 +211,9 @@ export function createGateway(deps: GatewayDeps): Gateway {
       alive: true,
       ready: false,
       protocolVersion: 0,
-      tokens: MESSAGE_BURST,
-      refilledAt: Date.now(),
+      frames: bucket(MESSAGE_BURST, MESSAGES_PER_SECOND),
+      nodes: bucket(NODE_BURST, NODES_PER_MINUTE / 60),
+      nodesRefused: false,
       inbox: Promise.resolve(),
     };
     // Listeners first, so no frame is missed while presence is being recorded.
@@ -197,7 +223,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
     ws.on("pong", () => (c.alive = true));
     ws.on("message", (data, isBinary) => {
       c.alive = true;
-      if (!takeToken(c)) {
+      if (!take(c.frames)) {
         if (ws.readyState === WebSocket.OPEN) {
           log.warn({ edgeId }, "edge sent too many messages; closing");
           ws.close(CloseCode.TooManyMessages, "too many messages");
@@ -226,7 +252,10 @@ export function createGateway(deps: GatewayDeps): Gateway {
     });
     ws.on("close", (code) => {
       clearTimeout(helloTimer);
-      void detach(c, code);
+      const leaving = detach(c, code)
+        .catch((err: Error) => log.error({ edgeId, err: err.message }, "could not record the disconnect"))
+        .finally(() => detaching.delete(leaving));
+      detaching.add(leaving);
     });
     ws.on("error", (err) => log.warn({ edgeId, err: err.message }, "socket error"));
 
@@ -305,12 +334,12 @@ export function createGateway(deps: GatewayDeps): Gateway {
 
   // ---- messages from the edge -----------------------------------------------------------
 
-  function takeToken(c: Connection): boolean {
+  function take(b: Bucket, n = 1): boolean {
     const now = Date.now();
-    c.tokens = Math.min(MESSAGE_BURST, c.tokens + ((now - c.refilledAt) / 1000) * MESSAGES_PER_SECOND);
-    c.refilledAt = now;
-    if (c.tokens < 1) return false;
-    c.tokens -= 1;
+    b.tokens = Math.min(b.burst, b.tokens + ((now - b.refilledAt) / 1000) * b.perSecond);
+    b.refilledAt = now;
+    if (b.tokens < n) return false;
+    b.tokens -= n;
     return true;
   }
 
@@ -348,16 +377,24 @@ export function createGateway(deps: GatewayDeps): Gateway {
         return void notify(c, { kind: "command", id: msg.payload.commandId, edgeId: c.edgeId });
       case "cmd.progress": {
         const [progress] = await redactResults(c, msg.payload.commandId, [msg.payload.result]);
+        const { index } = msg.payload.result;
+        // One entry per step the command has, however often the edge reports it.
+        const others = sql`(
+          SELECT coalesce(jsonb_agg(p), '[]'::jsonb)
+          FROM jsonb_array_elements(coalesce(${commands.result}->'progress', '[]'::jsonb)) p
+          WHERE (p->>'index')::int <> ${index}
+        )`;
         await db
           .update(commands)
           .set({
-            result: sql`jsonb_set(coalesce(${commands.result}, '{}'::jsonb), '{progress}', coalesce(${commands.result}->'progress', '[]'::jsonb) || ${JSON.stringify([progress])}::jsonb)`,
+            result: sql`jsonb_set(coalesce(${commands.result}, '{}'::jsonb), '{progress}', ${others} || ${JSON.stringify([progress])}::jsonb)`,
           })
           .where(
             and(
               eq(commands.id, msg.payload.commandId),
               eq(commands.edgeId, c.edgeId),
               inArray(commands.status, ["sent", "acked"]),
+              sql`jsonb_array_length(${commands.operations}) > ${index}`,
             ),
           );
         return void notify(c, { kind: "command", id: msg.payload.commandId, edgeId: c.edgeId });
@@ -641,7 +678,14 @@ export function createGateway(deps: GatewayDeps): Gateway {
     );
   }
 
-  async function upsertNodes(c: Connection, radioId: string, nodes: DiscoveredNode[]) {
+  async function upsertNodes(c: Connection, radioId: string, reported: DiscoveredNode[]) {
+    // One statement cannot write the same row twice: the last word on a node counts.
+    const nodes = [...new Map(reported.map((n) => [n.publicKey, n])).values()];
+    if (!take(c.nodes, nodes.length)) {
+      if (!c.nodesRefused) log.warn({ edgeId: c.edgeId }, "edge reports too many nodes; ignoring some");
+      c.nodesRefused = true;
+      return;
+    }
     const [radio] = await db
       .select({ id: radios.id })
       .from(radios)
@@ -671,6 +715,16 @@ export function createGateway(deps: GatewayDeps): Gateway {
           updatedAt: sql`excluded.updated_at`,
         },
       });
+    // Past the most a radio may have, those heard longest ago go; never one that was added.
+    await db.execute(sql`
+      DELETE FROM ${discoveredNodes} WHERE radio_id = ${radioId} AND public_key IN (
+        SELECT d.public_key FROM ${discoveredNodes} d
+        WHERE d.radio_id = ${radioId} AND NOT EXISTS (
+          SELECT 1 FROM ${repeaters} r WHERE r.radio_id = d.radio_id AND r.public_key = d.public_key
+        )
+        ORDER BY d.last_advert_at DESC NULLS LAST, d.updated_at DESC
+        OFFSET ${MAX_NODES_PER_RADIO}
+      )`);
     // An advert is the repeater's own word that it is alive.
     for (const n of nodes.filter((x) => x.lastAdvertAt)) {
       await db
@@ -1004,8 +1058,8 @@ export function createGateway(deps: GatewayDeps): Gateway {
           }),
       );
       await Promise.all(closing);
-      // Let detach() release presence before the caller closes Postgres and Redis.
-      await new Promise((r) => setTimeout(r, 50));
+      // Presence is released before the caller closes Postgres and Redis.
+      await Promise.all(detaching);
       wss.close();
     },
   };
