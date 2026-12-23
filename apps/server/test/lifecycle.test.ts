@@ -207,6 +207,15 @@ const age = (id: string, minutes: number) =>
     UPDATE commands SET queued_at = queued_at - make_interval(mins => ${minutes}),
       sent_at = sent_at - make_interval(mins => ${minutes}) WHERE id = ${id}`);
 
+/**
+ * The same for a command the edge has received. The server records when it sent a command just after
+ * sending it, which would undo the aging if it came later.
+ */
+async function ageSent(id: string, minutes: number) {
+  await waitFor(async () => (await command(id)).sentAt);
+  await age(id, minutes);
+}
+
 describe("a command nobody took", () => {
   it("expires while the edge is away, and lets go of the repeater", async () => {
     const s = await site("away");
@@ -234,7 +243,8 @@ describe("a command nobody took", () => {
     expect(await collectTelemetry(db, redis, s.id)).toBe("sent");
     await redis.del(...(await redis.keys("*cooldown*")));
     await reps.readConfig(ctx, s.id);
-    await waitFor(async () => edge.requests().length === 2);
+    // Counted by command: one asked for while the server resends what waited can arrive twice.
+    await waitFor(async () => new Set(edge.requests().map((r) => r.commandId)).size === 2);
     await edge.close();
   }, 40_000);
 });
@@ -250,7 +260,7 @@ describe("a result after the server gave up", () => {
     });
     if (!change.ok) throw new Error("refused");
     const [req] = await waitFor(async () => (edge.requests().length ? edge.requests() : null));
-    await age(req!.commandId, 10);
+    await ageSent(req!.commandId, 10);
     await waitFor(async () => (await command(req!.commandId)).settledAt);
     expect((await changeSet(change.changeSetId)).status).toBe("failed");
     expect(await currentValues(s.id)).toMatchObject({ tx: 20 });
@@ -276,7 +286,7 @@ describe("a result after the server gave up", () => {
     const edge = await connect(s.key, s.edge.id);
     const { command: read } = await reps.readConfig(ctx, s.id);
     const [req] = await waitFor(async () => (edge.requests().length ? edge.requests() : null));
-    await age(read.id, 10);
+    await ageSent(read.id, 10);
     await waitFor(async () => (await command(read.id)).settledAt);
     await redis.del(...(await redis.keys("*cooldown*")));
     const { command: again } = await reps.readConfig(ctx, s.id);
@@ -370,11 +380,11 @@ describe("a settings change sent again", () => {
       confirm: "lock",
     });
     if (!change.ok) throw new Error("refused");
-    await waitFor(async () => first.requests().length === 1);
+    await waitFor(async () => first.requests().length > 0);
     await first.close();
     await redis.pexpire(cfg.applyLockKey(s.id), 20_000);
     const second = await connect(s.key, s.edge.id);
-    await waitFor(async () => second.requests().length === 1);
+    await waitFor(async () => second.requests().length > 0);
     expect(await redis.pttl(cfg.applyLockKey(s.id))).toBeGreaterThan(cfg.APPLY_TIMEOUT_MS);
     await second.close();
   }, 40_000);
@@ -424,7 +434,7 @@ describe("messages the edge keeps until they are confirmed", () => {
     const edge = await connect(s.key, s.edge.id);
     const sent = await runCli(ctx, s.id, "password hunter2-NEW", { confirm: "leaky" });
     if (sent.status !== "sent") throw new Error("not sent");
-    await waitFor(async () => edge.requests().length === 1);
+    await waitFor(async () => edge.requests().length > 0);
     const error = 'No reply to "password hunter2-NEW".';
     edge.send("cmd.result", {
       commandId: sent.commandId,

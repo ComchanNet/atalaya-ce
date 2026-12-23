@@ -27,6 +27,8 @@ beforeAll(async () => {
     runMigrations(container.getConnectionUri(), migrations),
   ]);
   db = createDatabase({ url: container.getConnectionUri(), max: 2 });
+  // The tests run the jobs they need. One started by its schedule could refresh the same days at once.
+  await db.execute(sql`SELECT _timescaledb_functions.stop_background_workers()`);
 });
 
 afterAll(async () => {
