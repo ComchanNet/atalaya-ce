@@ -1,7 +1,6 @@
 # Atalaya
 
 Configuration management and telemetry history for LoRa mesh repeaters, starting with MeshCore.
-The plan lives in [docs/implementation-plan.md](docs/implementation-plan.md).
 
 It ships as two images:
 
@@ -26,7 +25,7 @@ written to the server log.
 
 ### Connect an edge
 
-Under **Edges**, create an edge and copy its key; it is shown once. Run the edge next to your radios
+Under **Connected radios** in the account menu, create an edge and copy its key; it is shown once. Run the edge next to your radios
 with the `docker run` command the page shows, or locally with compose:
 
 ```bash
@@ -137,7 +136,8 @@ anyone who picks Imperial, in charts, axes and latest readings alike. Radio and 
 numbers** are written the way the browser asks for, or in a format picked there.
 
 The edge needs no volume: the server sends it its radios each time it connects. An optional `/data`
-volume holds only the outbox of results not yet delivered. Repeater admin
+volume holds the outbox of results not yet delivered and, for simulated radios, what their repeaters
+remember. Repeater admin
 passwords are never stored on the edge or the server: the server relays one sealed for its command
 (AES-256-GCM, keyed from `BETTER_AUTH_SECRET`), and the edge keeps it in memory until the enrollment
 ends, five minutes at most. A login that gets no reply is sent again, up to 8 times, since a wrong
@@ -153,6 +153,7 @@ the password.
 - [Running an edge on a Raspberry Pi](docs/edge-raspberry-pi.md).
 - [Security review](docs/security-review.md) and [load test results](docs/load-test.md).
 - [Changelog](CHANGELOG.md).
+- [Reporting a security problem](SECURITY.md).
 
 Every commit to `main` publishes images to GHCR, versioned `YY.MM.CC` (year, month, and the
 commit's number that month: `scripts/version.sh`), for `linux/amd64` and `linux/arm64`, signed
@@ -180,7 +181,13 @@ pnpm dev                            # http://localhost:3000
 | -------------------------------------------- | -------------------------------------------------------------------- |
 | `pnpm lint` / `pnpm typecheck` / `pnpm test` | Checks across the workspace (tests use Testcontainers)               |
 | `pnpm build`                                 | Builds every package                                                 |
+| `pnpm e2e`                                   | The built app in a browser, with a simulated radio (build first)     |
 | `pnpm db:generate`                           | Writes a migration after a schema change in `packages/db/src/schema` |
+
+[Contributing](CONTRIBUTING.md) says how to send a change. Two documents from before the first release
+explain why things are the way they are, and are not kept up to date: the
+[implementation plan](docs/implementation-plan.md) and the
+[notifications plan](docs/notifications-plan.md).
 
 ## Layout
 

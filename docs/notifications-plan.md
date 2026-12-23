@@ -1,5 +1,8 @@
 # Atalaya — Notifications Implementation Plan
 
+> **Historical.** This plan was written before the work and is not kept up to date. For how Atalaya
+> works now, read the [README](../README.md) and the [operations guide](operations.md).
+
 Users can choose to hear about what happens to their equipment by **email** and by **push notification** (Firebase Cloud Messaging, web push). Every notification is opt-in: a user picks, for each kind of event, which channels it reaches them on. Nothing is sent that the user did not turn on. The one exception is the email when something is shared with you, which is sent today and stays on by default.
 
 This plan builds on what exists: the Postal `Mailer` and its BullMQ `mail` queue (§8 of the implementation plan), the per-user Redis event channels, `repeaterAudience` and the policy package, the hourly telemetry schedule, and the user's time zone setting.

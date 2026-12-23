@@ -8,3 +8,6 @@
 docs
 test-results
 **/.env
+**/e2e
+**/playwright.config.ts
+**/coverage

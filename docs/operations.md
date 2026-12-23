@@ -9,8 +9,8 @@ The [security review](security-review.md) explains the controls this guide relie
 | Part                             | Image or service                                             | Holds state?                                                    |
 | -------------------------------- | ------------------------------------------------------------ | --------------------------------------------------------------- |
 | Server                           | `ghcr.io/comchannet/atalaya-server`                          | No. Any replica can be replaced at any time.                    |
-| PostgreSQL 17 with TimescaleDB 2 | `timescale/timescaledb:latest-pg17`, or a managed equivalent | **Yes.** It is the record of everything, so back it up.         |
-| Redis 7                          | `redis:7-alpine`, or a managed equivalent                    | Working state only, rebuilt after a loss (see [Redis](#redis)). |
+| PostgreSQL 17 with TimescaleDB 2 | `timescale/timescaledb:2.32.3-pg17`, or a managed equivalent | **Yes.** It is the record of everything, so back it up.         |
+| Redis 7                          | `redis:7.4.12-alpine`, or a managed equivalent               | Working state only, rebuilt after a loss (see [Redis](#redis)). |
 | Edges                            | `ghcr.io/comchannet/atalaya-edge`, next to the radios        | No. An optional volume keeps only undelivered results.          |
 
 A server replica has one of three roles, set with `ATALAYA_ROLE`:
@@ -44,7 +44,7 @@ variable.
 | Variable                                    | Required | Default                                  | Meaning                                                                                                                                                                                                                                                                                                                         |
 | ------------------------------------------- | -------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `DATABASE_URL`                              | yes      |                                          | `postgres://user:password@host:5432/atalaya`. The user must be able to create the `timescaledb` extension on first start, or a DBA creates it beforehand.                                                                                                                                                                       |
-| `REDIS_URL`                                 | yes      |                                          | `redis://` or `rediss://host:6379`                                                                                                                                                                                                                                                                                              |
+| `REDIS_URL`                                 | yes      |                                          | `redis://` or `rediss://:password@host:6379`                                                                                                                                                                                                                                                                                    |
 | `ATALAYA_PUBLIC_URL`                        | yes      |                                          | The URL users open, such as `https://atalaya.example.org`. It sets cookie security, HSTS and the allowed origin.                                                                                                                                                                                                                |
 | `BETTER_AUTH_SECRET`                        | yes      |                                          | At least 32 random characters (`openssl rand -base64 48`). It signs sessions and seals repeater passwords in transit. The same value goes on every replica; keep a copy with your backups.                                                                                                                                      |
 | `ATALAYA_ROLE`                              |          | `all`                                    | `all`, `web` or `worker`                                                                                                                                                                                                                                                                                                        |
@@ -122,7 +122,8 @@ CALL refresh_continuous_aggregate('telemetry_daily', now() - INTERVAL '380 days'
 - Health check: `GET /api/health` returns 200 when PostgreSQL and Redis answer, and 503
   otherwise.
 - Set `ATALAYA_TRUSTED_PROXIES=1`, and make sure the load balancer _appends_ the client's address
-  to `X-Forwarded-For`, which most do.
+  to `X-Forwarded-For`, which most do. If it is still 0 when a proxy on a private address sends that
+  header, the server logs a warning, once.
 
 ### Running the container
 
@@ -166,7 +167,7 @@ Every commit to `main` that passes CI is published. Tags:
 | -------------- | --------------------------------- | ----------------------------------------- |
 | `26.12.13`     | One build; never moves            | Production: pin it and upgrade on purpose |
 | `26.12`        | The newest build of December 2026 | Taking fixes within a month               |
-| `latest`       | The newest build                  | Trying Atalaya, and test installs         |
+| `latest`       | The newest build, not a release   | Trying Atalaya, and test installs         |
 | `sha-<commit>` | The build of that commit          | Matching an image to the source           |
 
 GitHub releases (`v26.12.13`) mark versions worth announcing; their notes list the changes. Each
@@ -241,11 +242,12 @@ servers after replacing Redis, so every replica resubscribes.
 ### Edges
 
 An edge needs no volume. The server sends it the list of radios each time it connects, and keeps
-everything else. A volume at `/data` is optional: it holds only the outbox, the results the edge
-could not deliver while the server was out of reach, so they also survive a restart or upgrade of
-the edge. Without one they wait in memory. Either way it holds no passwords and no radio details.
-Losing it loses only those results; the server sends again any command still within its time
-limit.
+everything else. A volume at `/data` is optional: it holds the outbox, the results the edge could not
+deliver while the server was out of reach, so they also survive a restart or upgrade of the edge.
+Without one they wait in memory. Losing it loses only those results; the server sends again any
+command still within its time limit. With simulated radios (`ATALAYA_DEV_RADIOS`), `/data/simulator`
+also holds what their repeaters remember: settings and access lists. It never holds passwords of real
+repeaters or which radios to use.
 
 ## Upgrades
 

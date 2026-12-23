@@ -1,0 +1,42 @@
+name: Something does not work
+description: Report a problem with the server, an edge or the documentation.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        For a security problem, use **Report a vulnerability** on the Security tab instead. Leave
+        passwords, edge keys and private addresses out of what you paste here.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to see it again
+      placeholder: |
+        1. Open a repeater's Device Settings
+        2. …
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The image's tag, such as 26.12.41, or the commit. Say if the edge has another one.
+    validations:
+      required: true
+  - type: textarea
+    id: setup
+    attributes:
+      label: Setup
+      description: How the server and the edge run (Compose, Raspberry Pi), and the radio and repeater firmware if it matters.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: From `docker compose logs server`, or `docker logs atalaya-edge`.
+      render: text

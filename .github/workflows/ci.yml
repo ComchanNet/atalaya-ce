@@ -8,8 +8,10 @@ on:
     tags: ["v*"]
   pull_request:
 
+# Every commit on main gets a run of its own: GitHub keeps one waiting run per group and cancels the
+# others, which would skip a version. Pull requests share one, so a push cancels the run before it.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -21,9 +23,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: .nvmrc
           cache: pnpm
@@ -32,11 +34,37 @@ jobs:
       - run: pnpm lint
       - run: pnpm typecheck
       # Integration tests start TimescaleDB and Redis with Testcontainers (Docker is available on the runner).
-      - run: pnpm test
+      - run: pnpm test:coverage
+      - name: Coverage
+        if: always()
+        run: scripts/coverage.sh >> "$GITHUB_STEP_SUMMARY"
       - name: Migrations match the schema
         run: |
           pnpm db:generate
           git diff --exit-code -- packages/db/drizzle || (echo "::error::Schema changed without a migration. Run pnpm db:generate." && exit 1)
+
+  # The production build in a browser, with an edge and a simulated radio: apps/server/e2e.
+  e2e:
+    name: Browser tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @atalaya/server exec playwright install --with-deps --only-shell chromium
+      - run: pnpm build
+      - run: pnpm e2e
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: failure()
+        with:
+          name: browser-test-results
+          path: apps/server/test-results
+          retention-days: 7
 
   version:
     name: Version
@@ -46,7 +74,7 @@ jobs:
       version: ${{ steps.v.outputs.version }}
       month: ${{ steps.v.outputs.month }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           # The version counts this month's commits on main, so it needs the history.
           fetch-depth: 0
@@ -71,7 +99,7 @@ jobs:
     name: Image (${{ matrix.image }}, ${{ matrix.arch }})
     # A tag releases images main already published, so tags build nothing.
     if: github.ref_type != 'tag'
-    needs: [check, version]
+    needs: [check, e2e, version]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     permissions:
@@ -91,25 +119,25 @@ jobs:
       PUBLISH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       VERSION: ${{ needs.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # GHCR names must be lowercase (the owner is ComchanNet): ghcr.io/comchannet/atalaya-….
       - name: Image name
         run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/atalaya-${{ matrix.image }}" >> "$GITHUB_ENV"
       - name: Set up QEMU (only when the runner is not arm64)
         if: matrix.arch == 'arm64' && runner.arch != 'ARM64'
-        uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
       # Changes daily, so the image's Debian security-update layer is not cached for longer.
       - name: Security-update date
         run: echo "SECURITY_UPDATES=$(date -u +%F)" >> "$GITHUB_ENV"
       - id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
         with:
           images: ${{ env.IMAGE }}
           tags: type=raw,value=${{ env.VERSION }}
 
       - name: Build
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           file: apps/${{ matrix.image }}/Dockerfile
@@ -126,18 +154,17 @@ jobs:
       - name: Smoke test
         run: docker/smoke-test.sh ${{ matrix.image }} atalaya-${{ matrix.image }}:smoke
       - name: Scan for vulnerabilities
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: atalaya-${{ matrix.image }}:smoke
           scan-type: image
           severity: HIGH,CRITICAL
           ignore-unfixed: true
-          # A build that would be published fails on fixable findings; pull requests report them.
-          exit-code: ${{ env.PUBLISH == 'true' && '1' || '0' }}
+          exit-code: "1"
 
       - name: Log in to GHCR
         if: env.PUBLISH == 'true'
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -147,7 +174,7 @@ jobs:
       - name: Push by digest
         id: push
         if: env.PUBLISH == 'true'
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           file: apps/${{ matrix.image }}/Dockerfile
@@ -167,7 +194,7 @@ jobs:
         run: |
           mkdir -p "${RUNNER_TEMP}/digests"
           touch "${RUNNER_TEMP}/digests/${DIGEST#sha256:}"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: env.PUBLISH == 'true'
         with:
           name: digests-${{ matrix.image }}-${{ matrix.arch }}
@@ -175,8 +202,8 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # Joins the per-architecture images into one multi-arch image, tagged YY.MM.CC, YY.MM (the
-  # newest of that month), latest and sha-…, then signs and attests it.
+  # Joins the per-architecture images into one multi-arch image, tagged YY.MM.CC and sha-…, signs and
+  # attests it, then moves YY.MM and latest to the newest version there is.
   publish:
     name: Publish (${{ matrix.image }})
     needs: [image, version]
@@ -196,28 +223,31 @@ jobs:
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # move-tags.sh finds the versions of main's newest commits.
+          fetch-depth: 0
       - name: Image name
         run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/atalaya-${{ matrix.image }}" >> "$GITHUB_ENV"
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: digests-${{ matrix.image }}-*
           path: ${{ runner.temp }}/digests
           merge-multiple: true
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
         with:
           images: ${{ env.IMAGE }}
           tags: |
             type=raw,value=${{ env.VERSION }}
-            type=raw,value=${{ needs.version.outputs.month }}
             type=sha
-          flavor: latest=true
+          flavor: latest=false
       - name: Create the multi-arch image
         working-directory: ${{ runner.temp }}/digests
         env:
@@ -237,24 +267,27 @@ jobs:
           digest=$(docker buildx imagetools inspect "${IMAGE}:${VERSION}" --format '{{json .Manifest}}' | jq -r .digest)
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
           echo "Published ${IMAGE}:${VERSION}" >> "$GITHUB_STEP_SUMMARY"
-      - uses: sigstore/cosign-installer@v3
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1
       - name: Sign the image and each architecture
         env:
           DIGEST: ${{ steps.index.outputs.digest }}
         run: cosign sign --yes --recursive "${IMAGE}@${DIGEST}"
       - name: Attest build provenance
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
         with:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.index.outputs.digest }}
           push-to-registry: true
+      # Several commits can publish at once, in any order.
+      - name: Move the month's tag and latest
+        run: scripts/move-tags.sh "$IMAGE" "${{ needs.version.outputs.month }}"
 
   # Push a tag vYY.MM.CC on a commit main has published, e.g. git tag v26.12.13 <commit>. The tag
   # must match that commit's version and both images must exist.
   release:
     name: GitHub release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [check, version]
+    needs: [check, e2e, version]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -263,7 +296,7 @@ jobs:
       TAG: ${{ github.ref_name }}
       VERSION: ${{ needs.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Check the tag and the images
         run: |
           if [ "$TAG" != "v${VERSION}" ]; then

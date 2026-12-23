@@ -1,5 +1,9 @@
 # Atalaya — Implementation Plan
 
+> **Historical.** This plan was written before the work and is not kept up to date: parts of it,
+> such as the audit log's database permissions, differ from what was built. For how Atalaya works now, read the
+> [README](../README.md) and the [operations guide](operations.md).
+
 Atalaya is a hosted service that helps LoRa mesh operators maintain their equipment. It keeps repeater configuration under control and records telemetry over time. MeshCore is supported first. The design keeps every technology-specific concern behind a driver interface, so other mesh stacks (for example Meshtastic) can be added later without touching the core.
 
 **Deliverables:** two Docker images.

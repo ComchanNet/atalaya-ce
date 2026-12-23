@@ -37,8 +37,9 @@ async function main() {
   logger.level = config.LOG_LEVEL;
   logger.info({ version: AGENT_VERSION, server: config.wsUrl }, "atalaya edge starting");
 
-  // The data directory is optional. It holds only the outbox of results not yet delivered (never
-  // repeater passwords or radios), so they also survive a restart; without it they wait in memory.
+  // The data directory is optional. It holds the outbox of results not yet delivered, so they also
+  // survive a restart (without it they wait in memory), and what simulated radios remember. Never
+  // repeater passwords or the radios to use.
   const dataDir = await writableDir(config.ATALAYA_DATA_DIR);
   if (dataDir) {
     // Older versions kept the radio set here. The server sends it on every connect.

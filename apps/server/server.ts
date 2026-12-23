@@ -19,7 +19,7 @@ import { startAuditWorker } from "./src/server/jobs/audit";
 import { startTelemetryWorker } from "./src/server/jobs/telemetry";
 import { deliver } from "./src/server/mail";
 import { sealKeyFrom } from "./src/server/secrets";
-import { settleClientIp } from "./src/server/client-ip";
+import { settleClientIp, undeclaredProxy } from "./src/server/client-ip";
 import { checkHealth } from "./src/server/health";
 import { logger } from "./src/server/logger";
 import { areaOf, instruments, observe, resetInstruments, tracer } from "./src/server/observability";
@@ -163,8 +163,19 @@ async function main() {
     log.info("worker role enabled: mail and notification queues, telemetry schedule, audit chain check");
   }
 
-  const server = createServer((req, res) => {
+  let warned = false;
+  const settle = (req: IncomingMessage) => {
+    if (!warned && undeclaredProxy(req, e.ATALAYA_TRUSTED_PROXIES)) {
+      warned = true;
+      log.warn(
+        { proxy: req.socket.remoteAddress },
+        "requests come through a proxy, but ATALAYA_TRUSTED_PROXIES is 0: everyone shares its address in rate limits and the audit log. Set it to the number of proxies in front",
+      );
+    }
     settleClientIp(req, e.ATALAYA_TRUSTED_PROXIES);
+  };
+  const server = createServer((req, res) => {
+    settle(req);
     // Health checks every few seconds would drown the traces.
     if (handle && req.url?.startsWith("/api/health")) return void handle(req, res);
     if (handle) {
@@ -199,7 +210,7 @@ async function main() {
   });
 
   server.on("upgrade", (req, socket, head) => {
-    settleClientIp(req, e.ATALAYA_TRUSTED_PROXIES);
+    settle(req);
     if (new URL(req.url ?? "/", "http://x").pathname === EDGE_WS_PATH) {
       if (gateway) return void gateway.handleUpgrade(req, socket, head);
       socket.end("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");

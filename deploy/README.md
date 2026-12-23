@@ -21,6 +21,8 @@ Fill in `.env`:
 | ------------------------ | ----------------------------------------------------------------------- |
 | `BETTER_AUTH_SECRET`     | `openssl rand -base64 48`                                               |
 | `POSTGRES_PASSWORD`      | `openssl rand -hex 24`                                                  |
+| `REDIS_PASSWORD`         | `openssl rand -hex 24`                                                  |
+| `ATALAYA_VERSION`        | The [release](https://github.com/ComchanNet/atalaya-ce/releases) to run |
 | `ATALAYA_PUBLIC_URL`     | The address users open                                                  |
 | `ATALAYA_ADMIN_PASSWORD` | Optional: the first admin's password. Leave empty to have one generated |
 
@@ -67,8 +69,12 @@ record at the host, open ports 80 and 443, and set these in `.env`:
 ```ini
 ATALAYA_DOMAIN=atalaya.example.org
 ATALAYA_PUBLIC_URL=https://atalaya.example.org
-ATALAYA_TRUSTED_PROXIES=1
 ```
+
+With `ATALAYA_DOMAIN` set, the server takes each client's address from Caddy. For another proxy, leave
+the domain out and set `ATALAYA_TRUSTED_PROXIES=1`. Otherwise everyone shares the proxy's address, and
+one person's failed sign-ins lock everyone out for a minute; the server logs a warning when it
+notices.
 
 Then start it with the `https` profile:
 
@@ -104,13 +110,13 @@ Usually edges run next to the radios, on other machines: see the
 
 ## Everyday tasks
 
-| Task                  | Command                                                                                |
-| --------------------- | -------------------------------------------------------------------------------------- |
-| See what is running   | `docker compose ps`                                                                    |
-| Follow the server log | `docker compose logs -f server`                                                        |
-| Back up the database  | `docker compose run --rm backup` writes `backups/atalaya-<date>.dump`                  |
-| Upgrade               | `docker compose pull && docker compose up -d` (the server applies migrations on start) |
-| Stop                  | `docker compose down` (data stays in the volumes)                                      |
+| Task                  | Command                                                               |
+| --------------------- | --------------------------------------------------------------------- |
+| See what is running   | `docker compose ps`                                                   |
+| Follow the server log | `docker compose logs -f server`                                       |
+| Back up the database  | `docker compose run --rm backup` writes `backups/atalaya-<date>.dump` |
+| Upgrade               | See [Upgrading](#upgrading)                                           |
+| Stop                  | `docker compose down` (data stays in the volumes)                     |
 
 `pg_dump` warns about "circular foreign-key constraints" in TimescaleDB's own tables. That is
 expected, and the restore below handles it. Copy the `backups/` folder off the host, and keep a
@@ -118,6 +124,24 @@ copy of `.env` (stored separately).
 
 The `backup` service writes files as uid 1000. If your user has another id, set
 `ATALAYA_BACKUP_USER=$(id -u):$(id -g)` in `.env`.
+
+## Upgrading
+
+Atalaya changes version only when you change `ATALAYA_VERSION`. Read the
+[changelog](../CHANGELOG.md) first, back up, set the new version in `.env`, then:
+
+```bash
+docker compose pull
+docker compose up -d
+```
+
+The server applies database migrations when it starts. TimescaleDB, Redis and Caddy have fixed
+versions in `compose.yaml`; they change when you take a newer copy of that file. If you do, compare it
+with yours and look for new required settings: Compose names any that are missing.
+
+If your `.env` is from before `REDIS_PASSWORD` and `ATALAYA_VERSION`, add both. If it sets
+`ATALAYA_SERVER_IMAGE` or `ATALAYA_EDGE_IMAGE` to a `:latest` image, remove those lines, or they keep
+deciding what runs.
 
 ## Restoring a backup
 

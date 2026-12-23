@@ -18,6 +18,7 @@ import {
   grants,
   telemetrySamples,
   discoveredNodes,
+  edges,
   mqttBrokers,
   radioObserverBrokers,
   radios,
@@ -148,6 +149,10 @@ async function addActiveRadio(edgeId: string, seed: string, count = 2) {
     technology: "meshcore",
     transport: { kind: "simulated", seed, repeaters: count },
   });
+  // Connected is not enough: the server takes tests for an edge once it has said hello.
+  await waitFor(
+    async () => (await db.select().from(edges).where(eq(edges.id, edgeId)))[0]?.status === "online",
+  );
   expect((await svc.testRadio(ctx, radio.id)).delivered).toBe(true);
   await waitFor(async () => (await radioRow(radio.id)).status === "tested");
   await svc.confirmRadio(ctx, radio.id);

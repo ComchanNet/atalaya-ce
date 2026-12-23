@@ -112,7 +112,7 @@ What the options do:
 The edge needs no volume: each time it connects, the server sends it the radios to use. Results it
 cannot deliver while the server is out of reach wait in memory until it is back. To keep them
 through a restart or upgrade of the edge as well, add `-v atalaya-edge:/data`. The volume then
-holds only those results, never passwords or radio details.
+holds only those results (and what simulated radios remember), never passwords or radio details.
 
 Check it connected:
 

@@ -11,7 +11,7 @@ name: atalaya
 
 services:
   postgres:
-    image: timescale/timescaledb:latest-pg17
+    image: timescale/timescaledb:2.32.3-pg17
     environment:
       POSTGRES_USER: atalaya
       POSTGRES_PASSWORD: atalaya
@@ -27,7 +27,7 @@ services:
       retries: 20
 
   redis:
-    image: redis:7-alpine
+    image: redis:7.4.12-alpine
     command: ["redis-server", "--appendonly", "yes"]
     volumes:
       - redis:/data
@@ -72,19 +72,24 @@ services:
       FIREBASE_VAPID_KEY: ${FIREBASE_VAPID_KEY:-}
       LOG_LEVEL: ${LOG_LEVEL:-info}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      ATALAYA_KEEP_COMMANDS_DAYS: ${ATALAYA_KEEP_COMMANDS_DAYS:-}
+      ATALAYA_KEEP_TELEMETRY_COMMANDS_DAYS: ${ATALAYA_KEEP_TELEMETRY_COMMANDS_DAYS:-}
+      ATALAYA_KEEP_NOTIFICATIONS_DAYS: ${ATALAYA_KEEP_NOTIFICATIONS_DAYS:-}
       # Set to the number of proxies in front (1 behind a load balancer) so client addresses are real.
       ATALAYA_TRUSTED_PROXIES: ${ATALAYA_TRUSTED_PROXIES:-0}
       # Simulated radios, for trying Atalaya without hardware. Set to false to hide them.
       ATALAYA_DEV_RADIOS: ${ATALAYA_DEV_RADIOS:-true}
       ATALAYA_EDGE_IMAGE: atalaya-edge:dev
     ports:
-      - "3000:3000"
+      # This computer only: the secret above is public. To reach it from other devices, such as an edge
+      # on a Raspberry Pi, set your own BETTER_AUTH_SECRET and ATALAYA_DEV_BIND=0.0.0.0.
+      - "${ATALAYA_DEV_BIND:-127.0.0.1}:3000:3000"
 
   server-2:
     <<: *server
     profiles: ["replicas"]
     ports:
-      - "3001:3000"
+      - "${ATALAYA_DEV_BIND:-127.0.0.1}:3001:3000"
 
   # The edge client. Create an edge in the UI, then:
   #   ATALAYA_EDGE_KEY=atl_edge_... docker compose -f docker/compose.yaml --profile edge up -d edge

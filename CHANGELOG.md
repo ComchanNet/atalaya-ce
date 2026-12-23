@@ -16,6 +16,10 @@ commits; its notes start with the section here headed with that version.
   password may be in the edge's log and, until its results were delivered, in its outbox file. The
   migration removes it from the database. Check old edge logs, and database backups you share.
 
+- The Compose example in `deploy/` needs two new values in `.env`: `REDIS_PASSWORD` and
+  `ATALAYA_VERSION`. See [Upgrading](deploy/README.md#upgrading). The development stack in `docker/`
+  listens on this computer only; set `ATALAYA_DEV_BIND=0.0.0.0` to reach it from others.
+
 ### Commands
 
 - A command for an edge that stays offline now expires when its time is up, instead of leaving the
@@ -97,6 +101,17 @@ commits; its notes start with the section here headed with that version.
 - Edges speak protocol 6. They can read a repeater's neighbor table in pages (repeater firmware
   v1.9 on), and can stop reporting the nodes heard by a radio that is only an observer. This
   server does not ask for either yet.
+
+### Deployment
+
+- The Compose example runs the version you name instead of the newest build, with fixed versions of
+  TimescaleDB, Redis and Caddy. Redis asks for a password.
+- Setting `ATALAYA_DOMAIN` for HTTPS is enough for the server to see each client's own address.
+  Behind another proxy, it logs a warning when `ATALAYA_TRUSTED_PROXIES` was forgotten.
+- A server on another port than 3000 no longer asks port 3000 for the page an action leads to.
+- Every commit on `main` is published, also when several merge at once, and `latest` and `YY.MM`
+  always end at the newest.
+- There is a [security policy](SECURITY.md) and a [contributing guide](CONTRIBUTING.md).
 
 ### License
 
