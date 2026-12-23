@@ -420,7 +420,11 @@ describe("adding repeaters", () => {
     }, 45_000);
     // Hilltop is a Heltec V4.3: the first read names the board, and a second reads its own settings.
     expect(ready).toMatchObject({ firmwareVersion: "1.19.0", board: "Heltec V4.3 OLED", statusDetail: null });
-    const reads = await db.select().from(commands).where(eq(commands.repeaterId, repeater.id));
+    const reads = await db
+      .select()
+      .from(commands)
+      .where(eq(commands.repeaterId, repeater.id))
+      .orderBy(commands.queuedAt);
     const followUp = reads.filter((c) => c.kind === "config.read").at(-1)!;
     expect((followUp.operations as { command?: string }[]).map((o) => o.command ?? "login")).toEqual([
       "login",
