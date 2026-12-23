@@ -95,7 +95,20 @@ test("adds an edge with a simulated radio", async () => {
   const key = page.locator("code", { hasText: /^atl_edge_/ }).first();
   await expect(key).toBeVisible();
   await accessible();
-  stack.startEdge((await key.innerText()).trim());
+  await page.getByRole("tab", { name: "Docker Compose" }).click();
+  await accessible();
+  const apiKey = (await key.innerText()).trim();
+  // As over plain HTTP, in a browser that will not copy at all: the text is selected instead.
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
+    document.execCommand = () => false;
+  });
+  await page.getByRole("button", { name: "Copy key" }).click();
+  await expect(page.getByRole("button", { name: "Press Ctrl+C to copy" })).toBeVisible();
+  expect(await page.evaluate(() => getSelection()?.toString().trim())).toBe(apiKey);
+  await page.getByRole("button", { name: "Copy file" }).click();
+  expect(await page.evaluate(() => getSelection()?.toString())).toContain("ATALAYA_API_KEY");
+  stack.startEdge(apiKey);
 
   await page.getByRole("link", { name: "Open the edge" }).click();
   await expect(page).toHaveURL(/\/edges\/[0-9a-f-]{36}/);

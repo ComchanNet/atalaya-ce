@@ -15,7 +15,6 @@ commits; its notes start with the section here headed with that version.
 - If someone changed a repeater's password from the CLI and the repeater did not answer, the new
   password may be in the edge's log and, until its results were delivered, in its outbox file. The
   migration removes it from the database. Check old edge logs, and database backups you share.
-
 - The Compose example in `deploy/` needs two new values in `.env`: `REDIS_PASSWORD` and
   `ATALAYA_VERSION`. See [Upgrading](deploy/README.md#upgrading). The development stack in `docker/`
   listens on this computer only; set `ATALAYA_DEV_BIND=0.0.0.0` to reach it from others.
@@ -101,6 +100,8 @@ commits; its notes start with the section here headed with that version.
 - Edges speak protocol 6. They can read a repeater's neighbor table in pages (repeater firmware
   v1.9 on), and can stop reporting the nodes heard by a radio that is only an observer. This
   server does not ask for either yet.
+- A new edge's key is shown with a choice of ways to start the edge: the `docker run` command, or a
+  Docker Compose file to copy and paste.
 
 ### Deployment
 

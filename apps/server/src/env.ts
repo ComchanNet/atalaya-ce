@@ -29,7 +29,7 @@ const schema = z.object({
    * X-Forwarded-For. 0 ignores the header and uses the connection's address.
    */
   ATALAYA_TRUSTED_PROXIES: z.coerce.number().int().min(0).max(5).default(0),
-  /** Image name shown in the edge's docker run snippet. */
+  /** Image name shown in the snippets for starting an edge. */
   ATALAYA_EDGE_IMAGE: z.string().default("ghcr.io/comchannet/atalaya-edge:latest"),
   // How many days finished commands, scheduled telemetry's commands, and notifications (with the
   // record of emails) are kept: services/retention.ts.

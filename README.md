@@ -26,7 +26,8 @@ written to the server log.
 ### Connect an edge
 
 Under **Connected radios** in the account menu, create an edge and copy its key; it is shown once. Run the edge next to your radios
-with the `docker run` command the page shows, or locally with compose:
+with the `docker run` command or the Docker Compose file the page shows, or locally with this
+repository's compose file:
 
 ```bash
 ATALAYA_EDGE_KEY=atl_edge_... docker compose -f docker/compose.yaml --profile edge up -d edge
