@@ -138,8 +138,10 @@ anyone who picks Imperial, in charts, axes and latest readings alike. Radio and 
 The edge needs no volume: the server sends it its radios each time it connects. An optional `/data`
 volume holds only the outbox of results not yet delivered. Repeater admin
 passwords are never stored on the edge or the server: the server relays one sealed for its command
-(AES-256-GCM, keyed from `BETTER_AUTH_SECRET`), and the edge keeps it in memory for at most two
-minutes. If the edge is offline, adding fails instead of queueing the password.
+(AES-256-GCM, keyed from `BETTER_AUTH_SECRET`), and the edge keeps it in memory until the enrollment
+ends, five minutes at most. A login that gets no reply is sent again, up to 8 times, since a wrong
+password and a lost packet look the same. If the edge is offline, adding fails instead of queueing
+the password.
 
 ## Run it in production
 

@@ -560,3 +560,86 @@ describe("a send the radio does not confirm", () => {
     expect(logins).toHaveLength(1);
   }, 25_000);
 });
+
+describe("CLI lines over the air", () => {
+  /** An enrolled repeater behind a radio with the given losses and delays, and the lines sent to it. */
+  async function enrolled() {
+    const timing: { lose: string[]; delay: Record<string, number> } = { lose: [], delay: {} };
+    const lines: string[] = [];
+    const f = createMeshcoreFactory({
+      createConnection: (t) => {
+        if (t.kind !== "simulated") throw new Error("simulated only");
+        const c = new SimulatedCompanion(t, timing);
+        // Header: command, type, attempt, timestamp (4), key prefix (6).
+        c.on("tx", (d: Uint8Array) => {
+          if (d[0] === Cmd.SendTxtMsg) lines.push(Buffer.from(d.subarray(13)).toString());
+        });
+        return c;
+      },
+      selfInfoTimeoutMs: 1000,
+      minReplyMs: 700,
+      maxReplyMs: 800,
+      sendConfirmMs: 400,
+    });
+    const rt = f.create({ kind: "simulated", seed: `air-${process.pid}-${++n}`, repeaters: 1 });
+    open.push(rt);
+    await rt.connect(AbortSignal.timeout(5000));
+    const [node] = await rt.discoverNodes(AbortSignal.timeout(5000));
+    await run(rt, node!, { kind: "enrol" }, SIM_ADMIN_PASSWORD);
+    lines.length = 0;
+    return { rt, node: node!, timing, lines };
+  }
+  const untagged = (lines: string[]) => lines.map((l) => l.replace(/^[0-9a-z]{2}\|/, ""));
+
+  it("never repeats a line that must be sent once", async () => {
+    const { rt, node, timing, lines } = await enrolled();
+    // No reply, then no confirmation of the send.
+    for (const lose of ["erase", "sent"]) {
+      timing.lose.push(lose);
+      await expect(run(rt, node, { kind: "cli", command: "erase" })).rejects.toBeTruthy();
+      expect(untagged(lines.splice(0))).toEqual(["erase"]);
+      timing.lose.length = 0;
+    }
+    timing.lose.push("sent");
+    await expect(run(rt, node, { kind: "reboot" })).rejects.toMatchObject({ code: "unreachable" });
+    expect(lines).toEqual(["reboot"]);
+  }, 30_000);
+
+  it("sends a line once per try when the caller does the trying", async () => {
+    const { rt, node, timing, lines } = await enrolled();
+    for (const lose of ["get", "sent"]) {
+      timing.lose.push(lose);
+      const op = { kind: "cli", command: "get name" } as const;
+      await expect(
+        rt.execute(node.publicKey, op, AbortSignal.timeout(15_000), { attempt: 0 }),
+      ).rejects.toBeTruthy();
+      expect(untagged(lines.splice(0))).toEqual(["get name"]);
+    }
+    // Left to itself, it tries once more.
+    timing.lose.push("get");
+    await expect(run(rt, node, { kind: "cli", command: "get name" })).resolves.toBe("> Hilltop");
+    expect(untagged(lines)).toEqual(["get name", "get name"]);
+  }, 30_000);
+
+  it("never takes a late reply for the answer to the next line", async () => {
+    const { rt, node, timing } = await enrolled();
+    const ask = (command: string) =>
+      rt.execute(node.publicKey, { kind: "cli", command }, AbortSignal.timeout(15_000), { attempt: 0 });
+    // The name arrives after its time, while the next line waits for a reply that is lost.
+    timing.delay.get = 700;
+    await expect(ask("get name")).rejects.toMatchObject({ code: "timeout" });
+    timing.lose.push("get");
+    await expect(ask("get tx")).rejects.toMatchObject({ code: "timeout" });
+    await expect(ask("get tx")).resolves.toBe("> 22");
+  }, 30_000);
+
+  it("keeps a new password out of errors and replies", async () => {
+    const { rt, node, timing } = await enrolled();
+    timing.lose.push("password", "password");
+    const op = { kind: "cli", command: "password hunter2-NEW" } as const;
+    const err = await run(rt, node, op).catch((e: Error) => e);
+    expect((err as Error).message).toMatch(/^No reply to "password/);
+    expect((err as Error).message).not.toContain("hunter2");
+    expect(await run(rt, node, op)).not.toContain("hunter2");
+  }, 30_000);
+});

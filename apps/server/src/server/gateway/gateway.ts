@@ -9,6 +9,7 @@ import type { OperationResult, ProtocolError } from "@atalaya/protocol";
 import {
   CloseCode,
   decodeFromEdge,
+  CONFIRMED,
   ENROL_PROTOCOL_VERSION,
   encode,
   HEARTBEAT_INTERVAL_MS,
@@ -16,6 +17,7 @@ import {
   MIN_PROTOCOL_VERSION,
   OBSERVER_PROTOCOL_VERSION,
   PROTOCOL_VERSION,
+  RECEIVED_PROTOCOL_VERSION,
   type DiscoveredNode,
   type Message,
   type MessageType,
@@ -211,9 +213,15 @@ export function createGateway(deps: GatewayDeps): Gateway {
         return void ws.close(CloseCode.ProtocolError, (err as ProtocolError).message.slice(0, 120));
       }
       c.inbox = c.inbox.then(() =>
-        handleMessage(c, msg).catch((err: Error) =>
-          log.error({ edgeId, type: msg.type, err: err.message }, "message handling failed"),
-        ),
+        handleMessage(c, msg)
+          .then(() => {
+            // Not after a failure: the edge sends it again on its next connection.
+            if (CONFIRMED.includes(msg.type) && c.protocolVersion >= RECEIVED_PROTOCOL_VERSION)
+              send(c, "received", { id: msg.id });
+          })
+          .catch((err: Error) =>
+            log.error({ edgeId, type: msg.type, err: err.message }, "message handling failed"),
+          ),
       );
     });
     ws.on("close", (code) => {
@@ -529,6 +537,13 @@ export function createGateway(deps: GatewayDeps): Gateway {
     return results.map((r) => driver.redactResult(ops[r.index], r));
   }
 
+  /** A command's own error repeats that of the step that failed it, so it is redacted like it. */
+  function shownError(r: Payload<"cmd.result">, redacted: OperationResult[]): string | null {
+    if (r.error === undefined) return null;
+    const step = r.results.findIndex((x) => !x.ok && x.error === r.error);
+    return (step < 0 ? r.error : redacted[step]!.error) ?? null;
+  }
+
   /** Counts finished commands and how long they took, from queued to finished. */
   async function recordFinished(ids: string[]) {
     if (!ids.length) return;
@@ -568,7 +583,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
         status: r.status,
         completedAt: new Date(),
         result: sql`coalesce(${commands.result}, '{}'::jsonb) || ${JSON.stringify({ results })}::jsonb`,
-        error: r.error ?? null,
+        error: shownError(r, results),
       })
       .where(
         and(
@@ -603,7 +618,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
         completedAt: new Date(),
         settledAt: null,
         result: sql`coalesce(${commands.result}, '{}'::jsonb) || ${JSON.stringify({ results, late: true })}::jsonb`,
-        error: r.error ?? null,
+        error: shownError(r, results),
       })
       .where(
         and(

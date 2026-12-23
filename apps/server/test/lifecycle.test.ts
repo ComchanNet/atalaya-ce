@@ -38,6 +38,7 @@ import WebSocket from "ws";
 import { keys } from "@/server/gateway/bus";
 import { createGateway, type Gateway } from "@/server/gateway/gateway";
 import { sealKeyFrom } from "@/server/secrets";
+import { runCli } from "@/server/services/cli";
 import * as cfg from "@/server/services/config";
 import * as svc from "@/server/services/edges";
 import * as reps from "@/server/services/repeaters";
@@ -112,6 +113,9 @@ async function connect(key: string, edgeId: string) {
   await waitFor(async () => got.some((m) => m.type === "welcome"));
   return {
     send,
+    raw: (frame: string) => ws.send(frame),
+    received: () =>
+      got.filter((m) => m.type === "received").map((m) => (m.payload as Payload<"received">).id),
     requests: () =>
       got.filter((m) => m.type === "cmd.request").map((m) => m.payload as Payload<"cmd.request">),
     async close() {
@@ -389,5 +393,54 @@ describe("an edge whose replica disappeared", () => {
       const [r] = await db.select().from(radios).where(eq(radios.id, lost.radio.id));
       return r!.linkStatus === "disconnected";
     });
+  }, 40_000);
+});
+
+describe("messages the edge keeps until they are confirmed", () => {
+  it("confirms a result once it is handled, again when it comes twice", async () => {
+    const s = await site("confirmed");
+    const edge = await connect(s.key, s.edge.id);
+    const { command: read } = await reps.readConfig(ctx, s.id);
+    const [req] = await waitFor(async () => (edge.requests().length ? edge.requests() : null));
+    const frame = encode("cmd.result", {
+      commandId: read.id,
+      status: "succeeded",
+      results: answers(req!),
+    });
+    const { id } = JSON.parse(frame) as { id: string };
+    const confirmed = () => edge.received().filter((x) => x === id).length;
+    edge.raw(frame);
+    await waitFor(async () => confirmed() === 1);
+    expect((await command(read.id)).settledAt).not.toBeNull();
+    edge.raw(frame);
+    await waitFor(async () => confirmed() === 2);
+    expect(await snapshots(s.id)).toHaveLength(2);
+    await edge.close();
+  }, 40_000);
+
+  it("does not store a password an older edge put in its error", async () => {
+    const s = await site("leaky");
+    const edge = await connect(s.key, s.edge.id);
+    const sent = await runCli(ctx, s.id, "password hunter2-NEW", { confirm: "leaky" });
+    if (sent.status !== "sent") throw new Error("not sent");
+    await waitFor(async () => edge.requests().length === 1);
+    const error = 'No reply to "password hunter2-NEW".';
+    edge.send("cmd.result", {
+      commandId: sent.commandId,
+      status: "failed",
+      error,
+      results: [
+        { index: 0, ok: true, data: { role: "admin" }, durationMs: 1 },
+        { index: 1, ok: false, code: "timeout", error, durationMs: 1 },
+      ],
+    });
+    await waitFor(async () => (await command(sent.commandId)).settledAt);
+    expect((await command(sent.commandId)).error).toBe("No reply.");
+    const stored = [
+      await db.select().from(commands).where(eq(commands.repeaterId, s.id)),
+      await db.select().from(auditEvents).where(eq(auditEvents.resourceId, s.id)),
+    ];
+    expect(JSON.stringify(stored)).not.toContain("hunter2");
+    await edge.close();
   }, 40_000);
 });

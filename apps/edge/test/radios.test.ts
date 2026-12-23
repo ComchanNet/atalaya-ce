@@ -1,4 +1,4 @@
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -6,6 +6,7 @@ import type { MessageType, Operation, Payload } from "@atalaya/protocol";
 import { OperationError, type RuntimeFactory } from "@atalaya/driver-core";
 import pino from "pino";
 import { describe, expect, it } from "vitest";
+import { edgeHealth } from "../src/health";
 import { Outbox } from "../src/outbox";
 import { RadioManager, runtimes } from "../src/radio/manager";
 import { RadioQueue } from "../src/radio/queue";
@@ -61,31 +62,100 @@ describe("radio queue", () => {
 });
 
 describe("outbox", () => {
-  it("keeps frames until they are sent", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "atalaya-outbox-"));
-    const box = new Outbox(dir);
-    await box.append("one");
-    await box.append("two");
-    expect(await box.flush((f) => f === "one")).toBe(1);
-    const sent: string[] = [];
-    expect(await box.flush((f) => (sent.push(f), true))).toBe(1);
-    expect(sent).toEqual(["two"]);
-    expect(await box.flush(() => true)).toBe(0);
-    expect(box.persistent).toBe(true);
+  const frame = (n: number | string, pad = 0) =>
+    JSON.stringify({ id: `id-${n}`, ...(pad ? { pad: "x".repeat(pad) } : {}) });
+  const idOf = (f: string) => (JSON.parse(f) as { id: string }).id;
+  const tempDir = () => mkdtemp(join(tmpdir(), "atalaya-outbox-"));
+  /** A link whose server confirms what `takes` accepts. */
+  const link = (box: Outbox, takes: (id: string) => boolean = () => true) => {
+    const got: string[] = [];
+    const transmit = (f: string) => {
+      got.push(idOf(f));
+      if (takes(idOf(f))) setImmediate(() => box.received(idOf(f)));
+      return true;
+    };
+    return { got, transmit };
+  };
+  const quick = { batchMs: 0, confirmMs: 100 };
+
+  it.each([
+    ["a file", true],
+    ["memory", false],
+  ])("keeps frames in %s until they are confirmed", async (_, onDisk) => {
+    const box = new Outbox(onDisk ? await tempDir() : null, quick);
+    expect(box.persistent).toBe(onDisk);
+    await box.append(frame(1));
+    await box.append(frame(2));
+    expect(await box.flush(link(box, (id) => id === "id-1").transmit)).toBe(1);
+    const second = link(box);
+    expect(await box.flush(second.transmit)).toBe(1);
+    expect(second.got).toEqual(["id-2"]);
+    expect(await box.flush(link(box).transmit)).toBe(0);
   });
 
-  it("keeps frames in memory without a data directory, dropping the oldest half when full", async () => {
-    const box = new Outbox(null);
-    expect(box.persistent).toBe(false);
-    await box.append("one");
-    await box.append("two");
-    expect(await box.flush((f) => f === "one")).toBe(1);
-    expect(await box.flush(() => true)).toBe(1);
-    const big = "x".repeat(300_000);
-    for (const c of "abcd") await box.append(`${c}${big}`);
-    const left: string[] = [];
-    await box.flush((f) => (left.push(f[0]!), true));
-    expect(left).toEqual(["b", "c", "d"]);
+  it("delivers what was sent just before the link died", async () => {
+    const dir = await tempDir();
+    const box = new Outbox(dir, quick);
+    // The socket takes both; the server gets to confirm only the first.
+    await box.send(frame(1), () => true);
+    await box.send(frame(2), () => true);
+    box.received("id-1");
+    await box.disconnected();
+    // Another process reads the same file: the edge restarted.
+    const after = new Outbox(dir, quick);
+    const { got, transmit } = link(after);
+    expect(await after.flush(transmit)).toBe(1);
+    expect(got).toEqual(["id-2"]);
+  });
+
+  it("delivers a backlog of 1,000 without passing the server's limit", async () => {
+    // The server's token bucket (300, then 100 a second) and the real pace, both 20 times as fast.
+    const box = new Outbox(await tempDir(), { batchMs: 50 });
+    const lines = Array.from({ length: 1000 }, (_, i) => frame(i));
+    await Promise.all(lines.map((l) => box.append(l)));
+    let tokens = 300;
+    let at = Date.now();
+    let refused = 0;
+    const server = link(box, () => {
+      tokens = Math.min(300, tokens + (Date.now() - at) * 2);
+      at = Date.now();
+      if (tokens < 1) return (refused++, false);
+      tokens--;
+      return true;
+    });
+    expect(await box.flush(server.transmit)).toBe(1000);
+    expect(refused).toBe(0);
+    expect(new Set(server.got).size).toBe(1000);
+  }, 20_000);
+
+  it("gives up on a frame the server never takes, and not on those around it", async () => {
+    const box = new Outbox(null, quick);
+    for (const i of [1, 2, 3]) await box.append(frame(i));
+    let delivered = 0;
+    // The server hangs up on the second, each time.
+    for (let i = 0; i < 6; i++)
+      delivered += await box.flush((f) => {
+        if (idOf(f) === "id-2") void box.disconnected();
+        else setImmediate(() => box.received(idOf(f)));
+        return true;
+      });
+    expect(delivered).toBe(2);
+    expect(await box.flush(link(box).transmit)).toBe(0);
+  });
+
+  it("drops the oldest half when full, and a line cut short", async () => {
+    const dir = await tempDir();
+    await writeFile(join(dir, "outbox.jsonl"), `${frame("whole")}\n{"id":"cut`);
+    const cut = new Outbox(dir, quick);
+    expect(await cut.flush(link(cut).transmit)).toBe(1);
+    expect(await readFile(join(dir, "outbox.jsonl"), "utf8")).toBe("");
+
+    for (const box of [new Outbox(dir, quick), new Outbox(null, quick)]) {
+      for (const c of "abcd") await box.append(frame(c, 300_000));
+      const { got, transmit } = link(box);
+      await box.flush(transmit);
+      expect(got).toEqual(["id-b", "id-c", "id-d"]);
+    }
   });
 });
 
@@ -259,6 +329,7 @@ describe("radio manager with a simulated radio", () => {
       trusted: true,
       firmware: "1.19.0",
     });
+    expect(mgr.passwordsHeld).toBe(0);
     // The password went with the command: nothing in what the edge sent carries it.
     expect(JSON.stringify(sent)).not.toContain(`"${SIM_ADMIN_PASSWORD}"`);
 
@@ -289,6 +360,34 @@ describe("radio manager with a simulated radio", () => {
 });
 
 describe("radio check", () => {
+  it("counts a radio as down from when it was last connected, through every retry", async () => {
+    const { mgr } = await manager();
+    await mgr.applySync({
+      version: 1,
+      radios: [
+        {
+          radioId: randomUUID(),
+          technology: "meshcore",
+          // Nothing listens there: each try fails at once and another follows.
+          transport: { kind: "tcp", host: "127.0.0.1", port: 1 },
+          publicKey: "a".repeat(64),
+        },
+      ],
+    });
+    const started = Date.now();
+    const states = new Set<number>();
+    const healthy = () => edgeHealth({ server: "ready", radios: mgr.health(), graceMs: 2500 });
+    expect(healthy().ok).toBe(true);
+    await waitFor(() => {
+      states.add(mgr.health()[0]!.since);
+      return healthy().ok ? undefined : true;
+    }, 6000);
+    // It went through several states meanwhile, none of which started the time over.
+    expect(states.size).toBeGreaterThan(2);
+    expect(Date.now() - started).toBeLessThan(4000);
+    await mgr.stop();
+  }, 10_000);
+
   it("reconnects a radio that stops answering, and reports it in the health check", async () => {
     // Checked on demand here; a radio counts as quiet at once.
     const { mgr, sent } = await manager({ everyMs: 3_600_000, quietMs: 0, answerMs: 300 });
@@ -324,6 +423,41 @@ describe("radio check", () => {
     await waitFor(() => (mgr.links.get(radioId)?.state === "connected" ? true : undefined), 8000);
     await mgr.stop();
   }, 15_000);
+});
+
+describe("a repeater's password", () => {
+  it("is held while its enrollment waits for the radio, and no longer than its time limit", async () => {
+    const { mgr, sent } = await manager();
+    const radioId = randomUUID();
+    await mgr.applySync({
+      version: 1,
+      radios: [
+        {
+          radioId,
+          technology: "meshcore",
+          transport: { kind: "tcp", host: "127.0.0.1", port: 1 },
+          publicKey: "a".repeat(64),
+        },
+      ],
+    });
+    const commandId = randomUUID();
+    mgr.setCredential(commandId, "a password");
+    mgr.command({
+      commandId,
+      radioId,
+      target: { publicKey: "b".repeat(64) },
+      operations: [{ kind: "enrol" }],
+      priority: "interactive",
+      timeoutMs: 1000,
+    });
+    expect(mgr.passwordsHeld).toBe(1);
+    await waitFor(() => (mgr.passwordsHeld === 0 ? true : undefined), 1500);
+    await waitFor(() => sent.find((m) => m.type === "cmd.result"));
+    // Without its command it waits two minutes, and it goes with the edge.
+    mgr.setCredential(randomUUID(), "another");
+    await mgr.stop();
+    expect(mgr.passwordsHeld).toBe(0);
+  }, 10_000);
 });
 
 describe("steps with a retry", () => {

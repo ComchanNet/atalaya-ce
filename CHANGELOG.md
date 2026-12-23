@@ -10,8 +10,11 @@ commits; its notes start with the section here headed with that version.
 ### Upgrading
 
 - Upgrade the server before the edges: it refuses an edge with a newer protocol than its own, and
-  edges now speak protocol 5. Edges from protocol 2 on keep working.
+  edges now speak protocol 6. Edges from protocol 2 on keep working.
 - Migration 0016 runs when the first new server replica starts. Back up the database first.
+- If someone changed a repeater's password from the CLI and the repeater did not answer, the new
+  password may be in the edge's log and, until its results were delivered, in its outbox file. The
+  migration removes it from the database. Check old edge logs, and database backups you share.
 
 ### Commands
 
@@ -28,7 +31,17 @@ commits; its notes start with the section here headed with that version.
 
 ### Edges
 
-- Edges speak protocol 5. They can read a repeater's neighbor table in pages (repeater firmware
+- The health check fails for a radio that never connects. Each try to reconnect used to start its
+  grace period over.
+- A password in a `password` or `set guest.password` line no longer appears in an error, the log or
+  the outbox when the repeater does not answer. The server removes it for older edges.
+- `erase` and `start ota` are never sent twice. Every other line is sent at most 4 times; it could be
+  16 when nothing was confirmed.
+- CLI lines carry a tag that the repeater repeats in its reply, so a late reply is never taken for
+  the answer to the next line.
+- Results are kept until the server confirms them, so those sent as the link died are delivered
+  after the edge reconnects. A large backlog is sent at a pace the server accepts.
+- Edges speak protocol 6. They can read a repeater's neighbor table in pages (repeater firmware
   v1.9 on), and can stop reporting the nodes heard by a radio that is only an observer. This
   server does not ask for either yet.
 

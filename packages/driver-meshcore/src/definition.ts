@@ -386,10 +386,18 @@ export const meshcore: TechnologyDefinition = {
   redactResult(op, result) {
     if (op?.kind !== "cli" || !SECRET_REPLY.test(op.command.trim())) return result;
     const hide = (v: unknown) => (typeof v === "string" ? REDACTED : v);
+    // Older edges name the line, password included, when it gets no reply. The other codes here
+    // come with the edge's own words; anything else may be the repeater's.
+    const error =
+      result.code === "timeout"
+        ? "No reply."
+        : ["unreachable", "untrusted", "auth"].includes(result.code ?? "")
+          ? result.error
+          : REDACTED;
     return {
       ...result,
       ...(result.data !== undefined ? { data: hide(result.data) } : {}),
-      ...(result.error !== undefined ? { error: REDACTED } : {}),
+      ...(result.error !== undefined ? { error } : {}),
     };
   },
 

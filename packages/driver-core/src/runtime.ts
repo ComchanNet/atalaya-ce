@@ -52,6 +52,11 @@ export interface RuntimeEvents {
 export interface ExecuteOptions {
   /** The admin password for an `enrol` operation. Used once; never stored. */
   secret?: string;
+  /**
+   * Which try of the step this is, from 0, when the caller tries it again itself (`retry`). Each
+   * message then goes out once per try: retries at two levels would multiply over the air.
+   */
+  attempt?: number;
 }
 
 /** A packet the radio heard, with its signal: what an observer publishes. */

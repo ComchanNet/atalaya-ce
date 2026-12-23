@@ -49,6 +49,7 @@ async function main() {
       "no writable data directory: undelivered results are kept in memory only",
     );
   const outbox = new Outbox(dataDir);
+  const outboxFailed = (err: Error) => logger.error({ err: err.message }, "outbox write failed");
   // Simulated repeaters keep their access lists here, as real ones keep them in flash.
   configureSimulator(dataDir ? { stateDir: join(dataDir, "simulator") } : {});
 
@@ -56,11 +57,9 @@ async function main() {
   const link: { connection?: ServerConnection } = {};
   const send: Send = (type, payload, opts) => {
     const frame = encode(type, payload);
-    if (link.connection?.sendFrame(frame)) return;
-    if (opts?.durable)
-      void outbox
-        .append(frame)
-        .catch((err: Error) => logger.error({ err: err.message }, "outbox write failed"));
+    const transmit = (f: string) => link.connection?.sendFrame(f) ?? false;
+    if (opts?.durable) void outbox.send(frame, transmit).catch(outboxFailed);
+    else transmit(frame);
   };
 
   const radios = new RadioManager({
@@ -119,9 +118,13 @@ async function main() {
         .flush((frame) => connection.sendFrame(frame))
         .then((n) => {
           if (n) logger.info({ count: n }, "delivered results from the outbox");
-        });
+        })
+        .catch(outboxFailed);
     },
+    onClosed: () => void outbox.disconnected().catch(outboxFailed),
     onMessage: (msg) => {
+      // At once: a message being handled may take a while.
+      if (msg.type === "received") return outbox.received(msg.payload.id);
       chain = chain
         .then(() => handle(msg))
         .catch((err: Error) => logger.error({ type: msg.type, err: err.message }, "message failed"));
@@ -155,6 +158,7 @@ async function main() {
     clearInterval(inventory);
     await connection.stop();
     await radios.stop();
+    await outbox.settled();
     process.exit(0);
   };
   process.once("SIGTERM", () => void shutdown("SIGTERM"));
