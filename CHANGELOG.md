@@ -34,6 +34,10 @@ commits; its notes start with the section here headed with that version.
 
 ### Access and audit
 
+- **Only a repeater's owner can send `password`, `setperm` and `erase` from the CLI.** Admins could
+  use them to take the repeater over, and removing their access did not undo it. They keep the rest
+  of the CLI, `start ota` included. A line that starts with a tag (`ab|`) is refused, since the
+  repeater would skip it.
 - **Editors can no longer change TX power, repeating or the flood hop limit**, which can cut a
   repeater off. Admins and the owner confirm these with the repeater's name, as from the CLI.
 - Site admins can no longer sign in as another user, and accounts change only through the Users

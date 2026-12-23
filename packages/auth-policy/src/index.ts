@@ -46,6 +46,7 @@ export const CAPABILITIES = {
   "telemetry:request": "editor", // ask for a telemetry reading now, outside the schedule
   "repeater:reboot": "admin",
   "cli:use": "admin",
+  "cli:control": "owner", // CLI lines that hand over the repeater or erase it
   "history:read": "admin", // every command and audit entry
   "history:read:limited": "editor", // own commands and settings history only
   "repeater:enrol": "owner", // sends the admin password through the owner's radio
@@ -106,7 +107,8 @@ export const roleLabel: Record<Role, string> = {
 
 /** One line per grant role, for pickers. */
 export const roleSummary: Record<GrantRole, string> = {
-  admin: "Everything but deleting: settings, radio parameters, reboot, CLI, and sharing.",
+  admin:
+    "Everything but deleting it or taking it over: settings, radio parameters, reboot, sharing, and the CLI except password, setperm and erase.",
   editor: "Telemetry, and settings that cannot strand a repeater.",
   viewer: "Telemetry and status only.",
 };

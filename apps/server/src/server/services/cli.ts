@@ -1,10 +1,12 @@
-// Remote CLI: one line at a time, Owner and Admin only. Every line is audited when it is sent and
-// when it finishes, with passwords redacted from the line and from the reply.
+// Remote CLI: one line at a time, Owner and Admin only, and a few lines for the owner alone. Every
+// line is audited when it is sent and when it finishes, with passwords redacted from the line and from
+// the reply.
+import { can } from "@atalaya/auth-policy";
 import type { repeaters } from "@atalaya/db";
 import { appendAuditEvent, auditEvents, commands, users, type Database } from "@atalaya/db";
 import type { Operation } from "@atalaya/protocol";
 import { and, desc, eq, sql } from "drizzle-orm";
-import { requireRepeater } from "../dal";
+import { ForbiddenError, requireRepeater } from "../dal";
 import { limit, RULES } from "../rate-limit";
 import { definitions } from "../drivers";
 import { audit } from "./audit";
@@ -45,6 +47,10 @@ export function cleanCliLine(line: string): string {
     const c = command.charCodeAt(i);
     if (c < 32 || c === 127) throw new ConflictError("Commands are a single line of printable text.");
   }
+  // The firmware skips two bytes and a "|" in front of a line, so what runs would not be what was
+  // checked here. The edge puts its own there (see #tag in the MeshCore runtime).
+  if (Buffer.from(command)[2] === 0x7c)
+    throw new ConflictError('Leave out the tag in front of the command ("ab|"). Atalaya adds its own.');
   return command;
 }
 
@@ -55,10 +61,14 @@ export async function runCli(
   line: string,
   opts: { confirm?: string } = {},
 ): Promise<CliResult> {
-  const { repeater: rep } = await requireRepeater(ctx, repeaterId, "cli:use");
+  const { repeater: rep, role } = await requireRepeater(ctx, repeaterId, "cli:use");
   const command = cleanCliLine(line);
   if (!TRUSTED.includes(rep.status as RepeaterStatus)) throw new ConflictError("Enroll the radio first.");
   const driver = definitions.get(rep.technology);
+  if (driver.controlsNode(command) && !can(role, "cli:control"))
+    throw new ForbiddenError(
+      "Only the owner can send this: it changes who controls the repeater, or erases it.",
+    );
   const classification = driver.classifyCli(command);
   const op: Operation = /^reboot$/i.test(command) ? { kind: "reboot" } : { kind: "cli", command };
   const shown = driver.redact(op);

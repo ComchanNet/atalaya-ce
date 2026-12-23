@@ -163,6 +163,11 @@ export interface TechnologyDefinition {
   redactResult(op: Operation | undefined, result: OperationResult): OperationResult;
   classifyCli(command: string): "read" | "write" | "dangerous";
   /**
+   * Whether a CLI line changes who controls the node, or erases it: taking someone's access away in
+   * Atalaya would not undo it, so only the owner may send it.
+   */
+  controlsNode(command: string): boolean;
+  /**
    * Whether a step may be sent again after no reply. Not for a step whose first try may have
    * landed though no reply came, where a second would do harm (a reboot, an erase).
    */

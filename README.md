@@ -83,9 +83,10 @@ and every five minutes, and each run happens once whichever replica picks it up.
 Owners and Admins of a repeater get a **CLI** tab: one line at a time, sent through the owner's
 radio after a blank-password admin login. Editors and Viewers are refused by the server, not just
 hidden from the tab. Dangerous lines (`reboot`, `password`, `set radio`, `set tx`, `setperm`, …) are
-sent only after the repeater's name is typed. Each line is audited when it is sent and when it
-finishes; passwords are replaced by `••••••` in the stored line, the stored reply and the audit
-entry. A `set` of a setting Atalaya tracks is read back from the repeater afterwards.
+sent only after the repeater's name is typed. `password`, `setperm` and `erase` are for the owner
+alone, because taking an Admin's access away would not undo them. Each line is audited when it is
+sent and when it finishes; passwords are replaced by `••••••` in the stored line, the stored reply
+and the audit entry. A `set` of a setting Atalaya tracks is read back from the repeater afterwards.
 
 The **Activity** tab lists the repeater's audit trail (Editors see their own actions and the
 settings history) with filters and CSV export. Site admins get **Settings → Audit log**, which checks
@@ -114,12 +115,12 @@ Under **Settings → Properties**, group repeaters into properties (a site, a cu
 property from its page, or a single repeater from its **Sharing** tab, with an existing account by
 username or email; a site admin creates accounts. Roles:
 
-| Role   | Can                                                                                                                                                        |
-| ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Viewer | See status and telemetry                                                                                                                                   |
-| Editor | Also see and re-read settings, change safe settings, send an advert                                                                                        |
-| Admin  | Also change settings that can cut a repeater off (radio parameters, TX power, repeating, flood hops), reboot, use the CLI, see all history, manage sharing |
-| Owner  | Everything, including enrolling, moving, removing and deleting; never a grant                                                                              |
+| Role   | Can                                                                                                                                                                                                 |
+| ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Viewer | See status and telemetry                                                                                                                                                                            |
+| Editor | Also see and re-read settings, change safe settings, send an advert                                                                                                                                 |
+| Admin  | Also change settings that can cut a repeater off (radio parameters, TX power, repeating, flood hops), reboot, use the CLI except `password`, `setperm` and `erase`, see all history, manage sharing |
+| Owner  | Everything, including enrolling, moving, removing and deleting; never a grant                                                                                                                       |
 
 A repeater's role is the higher of its own grant and its property's. **Access Sharing** lists what
 you have shared and what is shared with you. New grantees get an email notice, sent by the worker

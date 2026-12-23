@@ -913,8 +913,24 @@ describe("remote CLI", () => {
       by: "Ada",
     });
 
+    // What hands over or erases the repeater is the owner's alone, confirmed or not.
+    const sent = (await cliCommands()).length;
+    for (const line of ["password hunter2", " PASSWORD x", `setperm ${"ab".repeat(32)} 3`, "erase"])
+      await expect(cli.runCli(asAdmin, repeater.id, line, { confirm: ready.name })).rejects.toThrow(
+        /Only the owner can send this/,
+      );
+    // The firmware skips a tag, so a line behind one is refused for everyone, two bytes in one letter too.
+    for (const who of [asAdmin, ctx])
+      for (const line of ["ab|password hunter2", "é|erase", `zz|password ${"x".repeat(140)}`])
+        await expect(cli.runCli(who, repeater.id, line, { confirm: ready.name })).rejects.toThrow(
+          /Leave out the tag/,
+        );
+    // Admins may still update the firmware over the air.
+    expect(await cli.runCli(asAdmin, repeater.id, "start ota")).toMatchObject({ status: "confirm" });
+    expect((await cliCommands()).length).toBe(sent);
+
     // Dangerous: nothing is sent until the repeater's name is typed.
-    const ask = await cli.runCli(asAdmin, repeater.id, "password hunter2");
+    const ask = await cli.runCli(ctx, repeater.id, "password hunter2");
     expect(ask).toEqual({
       status: "confirm",
       classification: "dangerous",
@@ -922,11 +938,11 @@ describe("remote CLI", () => {
       repeaterName: ready.name,
     });
     await expect(
-      cli.runCli(asAdmin, repeater.id, "password hunter2", { confirm: "nope" }),
+      cli.runCli(ctx, repeater.id, "password hunter2", { confirm: "nope" }),
     ).resolves.toMatchObject({
       status: "confirm",
     });
-    const pw = await cli.runCli(asAdmin, repeater.id, "password hunter2", { confirm: ready.name });
+    const pw = await cli.runCli(ctx, repeater.id, "password hunter2", { confirm: ready.name });
     if (pw.status !== "sent") throw new Error("not sent");
     const pwCmd = await settle(pw.commandId);
     expect(pwCmd.status).toBe("succeeded");
@@ -961,17 +977,19 @@ describe("remote CLI", () => {
     ]);
 
     // Every line is in the audit log, sent and finished, and the password is nowhere.
-    const events = await db.select().from(auditEvents).where(eq(auditEvents.resourceId, repeater.id));
+    const events = await db
+      .select()
+      .from(auditEvents)
+      .where(eq(auditEvents.resourceId, repeater.id))
+      .orderBy(auditEvents.id);
     const cliEvents = events.filter((e) => e.action.startsWith("cli."));
-    expect(cliEvents.filter((e) => e.action === "cli.command").map((e) => e.details.command)).toEqual([
-      "get tx",
-      "password ••••••",
-      "get guest.password",
-      "set name Hilltop CLI",
+    const byWhom = cliEvents.filter((e) => e.action === "cli.command");
+    expect(byWhom.map((e) => [e.details.command, e.actorUserId])).toEqual([
+      ["get tx", adminId],
+      ["password ••••••", ctx.userId],
+      ["get guest.password", adminId],
+      ["set name Hilltop CLI", adminId],
     ]);
-    expect(cliEvents.filter((e) => e.action === "cli.command").every((e) => e.actorUserId === adminId)).toBe(
-      true,
-    );
     expect(cliEvents.filter((e) => e.action === "cli.finished")).toHaveLength(4);
     const everything = JSON.stringify([
       await db.select().from(commands),

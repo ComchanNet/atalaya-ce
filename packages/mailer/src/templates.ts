@@ -68,7 +68,7 @@ export function shareNoticeEmail(input: {
       ? `the property ${input.resourceName}`
       : `the repeater ${input.resourceName}`;
   const can = {
-    admin: "You can change every setting, reboot, use the CLI and share it with others.",
+    admin: "You can change every setting, reboot, use most CLI commands and share it with others.",
     editor: "You can view telemetry and change settings that cannot strand a repeater.",
     viewer: "You can view its telemetry and status.",
   }[input.role];
