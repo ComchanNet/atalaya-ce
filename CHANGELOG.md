@@ -61,6 +61,27 @@ commits; its notes start with the section here headed with that version.
   tried once.
 - Quiet hours that end at a time the clocks skip end after the gap instead of an hour early.
 
+### Interface
+
+- The bell lists your notifications of the last 90 days and counts the new ones. It shows what you
+  chose to get by email or push, and only about things you can still see.
+- A page that fails, or is not there, says so in the app's design with a way on. A button, switch or
+  menu that could not save says so and goes back, instead of taking the page down.
+- Signing in blames the password only when it was refused, not when the server fails or is not
+  reached.
+- Adding a repeater stays open when the login could not be sent, and the next try only logs in.
+- Destructive actions ask in the app's own dialog, which says what happens. Removing an MQTT broker
+  now asks too, naming the radios that stop publishing to it.
+- "5 minutes ago" keeps counting while a page is open.
+- Dates and numbers follow your browser's language settings, or what you pick under Profile &
+  account. Emails do too.
+- Keys and commands can be copied on a server without HTTPS. Where the browser refuses, the text is
+  selected for you to copy.
+- Pages load less: what each radio has heard is loaded when you add a repeater, and a page reloads
+  only for changes to what it shows, at most once a second.
+- Charts give their lowest, highest and latest values to screen readers, the region editor names each
+  region's level and parent, and long names wrap instead of being cut off.
+
 ### Edges
 
 - The health check fails for a radio that never connects. Each try to reconnect used to start its

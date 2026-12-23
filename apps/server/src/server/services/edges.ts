@@ -330,6 +330,11 @@ async function issue(ctx: Ctx, radio: typeof radios.$inferSelect, input: Omit<Co
       .returning();
     command = failed ?? command;
   }
-  await publishUserEvent(ctx.redis, ctx.userId, { kind: "command", id: cmd!.id, edgeId: radio.edgeId });
+  await publishUserEvent(ctx.redis, ctx.userId, {
+    kind: "command",
+    id: cmd!.id,
+    edgeId: radio.edgeId,
+    repeaterId: cmd!.repeaterId,
+  });
   return { command: command!, delivered };
 }

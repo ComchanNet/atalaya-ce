@@ -3,6 +3,7 @@ import { createServer, type Server } from "node:net";
 import type { AddressInfo } from "node:net";
 import type { MessageType, ObserverBrokerStatus, Payload, RadioObserver } from "@atalaya/protocol";
 import {
+  CONTACT_REFRESH,
   simulateAdvert,
   simulatedRepeaterKeys,
   simulatedSigningKey,
@@ -13,7 +14,9 @@ import pino from "pino";
 import { afterEach, describe, expect, it } from "vitest";
 import { RadioManager } from "../src/radio/manager";
 
-const log = pino({ level: "silent" });
+/** What the edge logged in this test, a JSON line each. */
+const logged: string[] = [];
+const log = pino({ level: "warn" }, { write: (line: string) => void logged.push(line) });
 
 const waitFor = async <T>(fn: () => T | undefined, ms = 8000): Promise<T> => {
   const end = Date.now() + ms;
@@ -62,6 +65,7 @@ async function broker(check: (username: string, password: string) => boolean) {
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
+  logged.length = 0;
   for (const c of cleanups.splice(0).reverse()) await c();
 });
 
@@ -185,8 +189,9 @@ describe("observer", () => {
       30_000,
     );
     expect(failed.error).toMatch(/does not finish signing/);
-    // No retries: the radio is not asked to sign again.
-    await new Promise((r) => setTimeout(r, 4000));
+    // No retry is planned: the radio is not asked to sign again.
+    expect(logged.filter((l) => /cannot log in/.test(l))).toHaveLength(1);
+    expect(logged.filter((l) => /retryInMs/.test(l))).toEqual([]);
     expect(simulateSigning(sim)).toBe(1);
     expect(b.logins).toEqual([]);
   }, 45_000);
@@ -213,6 +218,9 @@ describe("observer", () => {
   });
 
   it("keeps what an observer-only radio hears from the server, but still discovers on request", async () => {
+    const { afterMs } = CONTACT_REFRESH;
+    CONTACT_REFRESH.afterMs = 100;
+    cleanups.push(async () => void (CONTACT_REFRESH.afterMs = afterMs));
     const b = await broker(() => true);
     const brokerId = randomUUID();
     const observer = { region: "TEST", brokers: [{ brokerId, url: b.url, auth: { kind: "none" as const } }] };
@@ -227,7 +235,7 @@ describe("observer", () => {
     const repeater = simulatedRepeaterKeys(sim)[0]!;
     simulateAdvert(sim, repeater);
     await waitFor(() => b.published.find((p) => p.topic === `meshcore/TEST/${KEY}/packets`));
-    await new Promise((r) => setTimeout(r, 2500)); // past the contact refresh an unknown advert starts
+    await new Promise((r) => setTimeout(r, 500)); // past the contact refresh an unknown advert starts
     const nodeReports = () => sent.filter((m) => m.type === "node.advert" || m.type === "node.discovered");
     expect(nodeReports()).toEqual([]);
     expect(sent.some((m) => m.type === "radio.status")).toBe(true);

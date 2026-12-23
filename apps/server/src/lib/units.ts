@@ -2,6 +2,8 @@
 // Radio and electrical units (dBm, dB, V, MHz) are the same in both systems and are not listed.
 // Pure, so it runs on the server (charts) and in the browser alike.
 
+import { digitsIn, type Digits } from "./locale";
+
 export const UNIT_SYSTEMS = ["metric", "imperial"] as const;
 export type UnitSystem = (typeof UNIT_SYSTEMS)[number];
 
@@ -35,8 +37,9 @@ export function formatMeasure(
   metric: number | null | undefined,
   system: UnitSystem,
   decimals = 1,
+  digits: Digits = digitsIn("en"),
 ): string {
   if (metric === null || metric === undefined || !Number.isFinite(metric)) return "—";
   const unit = unitOf(quantity, system);
-  return `${unit.convert(metric).toFixed(decimals)}${unit.suffix}`;
+  return `${digits(unit.convert(metric), decimals)}${unit.suffix}`;
 }

@@ -1,5 +1,5 @@
 "use client";
-import { useState, useTransition } from "react";
+import { useSave } from "@/lib/use-save";
 import { setRepeaterPropertyAction } from "@/app/(app)/properties/actions";
 import { Select } from "@/components/ui/input";
 
@@ -13,12 +13,12 @@ export function PropertySelect({
   current: string | null;
   properties: { id: string; name: string }[];
 }) {
-  const [pending, start] = useTransition();
-  const [error, setError] = useState<string>();
+  const { pending, error, save } = useSave();
   return (
     <span className="inline-flex flex-col gap-1">
       <Select
         id="repeater-property"
+        aria-label="Property"
         defaultValue={current ?? ""}
         disabled={pending}
         className="w-64"
@@ -26,10 +26,7 @@ export function PropertySelect({
           const fd = new FormData();
           fd.set("repeaterId", repeaterId);
           fd.set("propertyId", e.target.value);
-          start(async () => {
-            const r = await setRepeaterPropertyAction(fd);
-            setError(r && !r.ok ? r.message : undefined);
-          });
+          save(null, () => setRepeaterPropertyAction(fd));
         }}
       >
         <option value="">No property</option>
@@ -39,7 +36,11 @@ export function PropertySelect({
           </option>
         ))}
       </Select>
-      {error ? <span className="text-xs text-destructive-fg">{error}</span> : null}
+      {error ? (
+        <span role="alert" className="text-xs text-destructive-fg">
+          {error}
+        </span>
+      ) : null}
     </span>
   );
 }

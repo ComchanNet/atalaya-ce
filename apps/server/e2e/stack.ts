@@ -1,0 +1,124 @@
+// Starts everything the browser tests need, and stops it again: TimescaleDB and Redis in containers,
+// the built server, and the built edge client.
+import { spawn, type ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { startTestDatabase } from "@atalaya/db/testing";
+import { GenericContainer } from "testcontainers";
+
+const at = (path: string) => fileURLToPath(new URL(path, import.meta.url));
+
+async function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const s = createServer();
+    s.once("error", reject);
+    s.listen(0, "127.0.0.1", () => {
+      const { port } = s.address() as { port: number };
+      s.close(() => resolve(port));
+    });
+  });
+}
+
+function run(name: string, script: string, cwd: string, env: Record<string, string>) {
+  const child = spawn(process.execPath, [script], {
+    cwd,
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, NODE_ENV: "production", ...env },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let log = "";
+  const keep = (chunk: Buffer) => (log = (log + chunk.toString()).slice(-20_000));
+  child.stdout.on("data", keep);
+  child.stderr.on("data", keep);
+  return { name, child, log: () => log };
+}
+
+async function stop(child: ChildProcess) {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  const exited = new Promise((r) => child.once("exit", r));
+  child.kill("SIGTERM");
+  const timer = setTimeout(() => child.kill("SIGKILL"), 10_000);
+  await exited;
+  clearTimeout(timer);
+}
+
+export interface Stack {
+  url: string;
+  databaseUrl: string;
+  adminPassword: string;
+  /** Runs the edge client with a key from the page. */
+  startEdge: (apiKey: string) => void;
+  /** The database goes away, as when its host fails. */
+  stopDatabase: () => Promise<void>;
+  logs: () => string;
+  stop: () => Promise<void>;
+}
+
+export async function startStack(): Promise<Stack> {
+  const [pg, redis, port, dataDir] = await Promise.all([
+    startTestDatabase(),
+    new GenericContainer("redis:7-alpine").withExposedPorts(6379).start(),
+    freePort(),
+    mkdtemp(join(tmpdir(), "atalaya-e2e-")),
+  ]);
+  const url = `http://localhost:${port}`;
+  const adminPassword = randomBytes(12).toString("hex");
+  const running = [
+    run("server", "dist/server.js", at(".."), {
+      PORT: String(port),
+      DATABASE_URL: pg.getConnectionUri(),
+      REDIS_URL: `redis://${redis.getHost()}:${redis.getMappedPort(6379)}`,
+      ATALAYA_PUBLIC_URL: url,
+      BETTER_AUTH_SECRET: randomBytes(32).toString("hex"),
+      ATALAYA_ADMIN_PASSWORD: adminPassword,
+      ATALAYA_DEV_RADIOS: "true",
+      ATALAYA_MIGRATIONS_DIR: at("../../../packages/db/drizzle"),
+      LOG_LEVEL: "warn",
+    }),
+  ];
+  const logs = () => running.map((r) => `--- ${r.name}\n${r.log()}`).join("\n");
+  const stopAll = async () => {
+    // The edge first, then the server, then what it needs.
+    for (const r of running.toReversed()) await stop(r.child);
+    await Promise.all([pg.stop(), redis.stop(), rm(dataDir, { recursive: true, force: true })]);
+  };
+
+  const deadline = Date.now() + 60_000;
+  for (;;) {
+    const ok = await fetch(`${url}/api/health`).then(
+      (r) => r.ok,
+      () => false,
+    );
+    if (ok) break;
+    if (Date.now() > deadline || running[0]!.child.exitCode !== null) {
+      const text = logs();
+      await stopAll();
+      throw new Error(`the server did not start\n${text}`);
+    }
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  return {
+    url,
+    databaseUrl: pg.getConnectionUri(),
+    adminPassword,
+    startEdge: (apiKey) =>
+      void running.push(
+        run("edge", "dist/main.js", at("../../edge"), {
+          ATALAYA_URL: url,
+          ATALAYA_ALLOW_INSECURE: "true",
+          ATALAYA_API_KEY: apiKey,
+          ATALAYA_DATA_DIR: dataDir,
+          ATALAYA_HEALTH_PORT: "0",
+          LOG_LEVEL: "info",
+        }),
+      ),
+    stopDatabase: async () => {
+      await pg.stop();
+    },
+    logs,
+    stop: stopAll,
+  };
+}

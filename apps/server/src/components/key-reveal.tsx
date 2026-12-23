@@ -1,10 +1,23 @@
 "use client";
 import { Check, Copy } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState, type RefObject } from "react";
 import { Button } from "@/components/ui/button";
+import { copyText, selectText } from "@/lib/copy";
 
-function CopyButton({ text, label, dark = false }: { text: string; label: string; dark?: boolean }) {
-  const [copied, setCopied] = useState(false);
+function CopyButton({
+  text,
+  shown,
+  label,
+  dark = false,
+}: {
+  text: string;
+  /** Where the text is on the page, to select it when the browser will not copy. */
+  shown: RefObject<HTMLElement | null>;
+  label: string;
+  dark?: boolean;
+}) {
+  const [result, setResult] = useState<"copied" | "selected" | null>(null);
+  const copied = result === "copied";
   return (
     <Button
       type="button"
@@ -14,13 +27,19 @@ function CopyButton({ text, label, dark = false }: { text: string; label: string
         dark ? "h-8 rounded-lg border-[#3a3666] bg-[#1e1b3a] text-[#e9e7f5] hover:bg-[#2b2850]" : undefined
       }
       onClick={async () => {
-        await navigator.clipboard.writeText(text);
-        setCopied(true);
-        setTimeout(() => setCopied(false), 1500);
+        if (await copyText(text)) {
+          setResult("copied");
+          setTimeout(() => setResult(null), 1500);
+        } else {
+          if (shown.current) selectText(shown.current);
+          setResult("selected");
+        }
       }}
     >
       {copied ? <Check /> : <Copy />}
-      {copied ? "Copied" : label}
+      <span aria-live="polite">
+        {copied ? "Copied" : result === "selected" ? "Press Ctrl+C to copy" : label}
+      </span>
     </Button>
   );
 }
@@ -35,6 +54,8 @@ export function KeyReveal({
   publicUrl: string;
   image: string;
 }) {
+  const keyRef = useRef<HTMLElement>(null);
+  const snippetRef = useRef<HTMLPreElement>(null);
   const insecure = publicUrl.startsWith("http://");
   const snippet = [
     "docker run -d --name atalaya-edge --restart unless-stopped \\",
@@ -51,10 +72,13 @@ export function KeyReveal({
     <div className="grid gap-3 rounded-2xl border border-warning-line bg-warning-bg/60 p-4">
       <p className="text-[13px] font-semibold text-warning-fg">Copy this key now. It is shown only once.</p>
       <div className="flex flex-wrap items-center gap-2">
-        <code className="min-w-0 flex-1 break-all rounded-[10px] border border-input bg-card px-3 py-2 font-mono text-xs text-primary-strong">
+        <code
+          ref={keyRef}
+          className="min-w-0 flex-1 break-all rounded-[10px] border border-input bg-card px-3 py-2 font-mono text-xs text-primary-strong"
+        >
           {apiKey}
         </code>
-        <CopyButton text={apiKey} label="Copy key" />
+        <CopyButton text={apiKey} shown={keyRef} label="Copy key" />
       </div>
       <p className="text-[13px] text-foreground-2">
         Run the edge next to your radios. This command exposes <code className="font-mono">/dev</code> so
@@ -63,9 +87,14 @@ export function KeyReveal({
       <div className="overflow-hidden rounded-[18px] border border-[#23203f] bg-ink">
         <div className="flex items-center justify-between gap-2 border-b border-[#2b2850] px-4 py-2.5">
           <span className="text-[13px] text-[#b9b5d6]">docker run</span>
-          <CopyButton text={snippet} label="Copy command" dark />
+          <CopyButton text={snippet} shown={snippetRef} label="Copy command" dark />
         </div>
-        <pre className="overflow-x-auto p-4 font-mono text-xs leading-relaxed text-[#e9e7f5]">{snippet}</pre>
+        <pre
+          ref={snippetRef}
+          className="overflow-x-auto p-4 font-mono text-xs leading-relaxed text-[#e9e7f5]"
+        >
+          {snippet}
+        </pre>
       </div>
     </div>
   );

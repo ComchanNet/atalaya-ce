@@ -32,7 +32,7 @@ export const meshcoreFactory: RuntimeFactory = (() => {
   };
 })();
 
-export { createMeshcoreFactory, MAX_NEIGHBOURS, type MeshcoreOptions } from "./runtime";
+export { CONTACT_REFRESH, createMeshcoreFactory, MAX_NEIGHBOURS, type MeshcoreOptions } from "./runtime";
 export {
   authToken,
   observerTopic,

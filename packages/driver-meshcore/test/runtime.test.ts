@@ -2,7 +2,7 @@
 import { verify } from "node:crypto";
 import type { OperationError, RadioRuntime, TrustEvent } from "@atalaya/driver-core";
 import type { DiscoveredNode, Operation, OperationResult } from "@atalaya/protocol";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { meshcore } from "../src";
 import {
   createMeshcoreFactory,
@@ -286,8 +286,7 @@ describe("MeshCore runtime", () => {
     await new Promise((r) => setTimeout(r, 300));
     expect(single).toHaveLength(1); // a contact: just that node
     simulateAdvert(transport, "ab".repeat(32));
-    await new Promise((r) => setTimeout(r, 3000)); // the edge waits 2 s, then reads them once
-    expect(batches).toHaveLength(1);
+    await vi.waitFor(() => expect(batches).toHaveLength(1), { timeout: 10_000 }); // read once, a little later
     expect(batches[0]).toHaveLength(4);
     expect(single).toHaveLength(1);
   });

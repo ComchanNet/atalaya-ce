@@ -7,6 +7,7 @@ import { eq } from "drizzle-orm";
 import { requireUser } from "@/server/auth/session";
 import { repeaterRole } from "@/server/dal";
 import { isQuietMinute, setMute, setQuietHours } from "@/server/notifications/noise";
+import { markSeen } from "@/server/notifications/inbox";
 import { viewerTimeZone } from "@/server/time-zone";
 import { db } from "@/server/db";
 import { CHANNELS, eventsFor, UNREACHABLE_HOUR_CHOICES } from "@/server/notifications/catalogue";
@@ -42,6 +43,15 @@ export async function setUnreachableHoursAction(hours: number): Promise<{ ok: bo
   if (!(UNREACHABLE_HOUR_CHOICES as readonly number[]).includes(hours)) return { ok: false };
   await changeUnreachableHours(db(), user.id, hours, requestOf(await headers()));
   revalidatePath("/settings/notifications");
+  return { ok: true };
+}
+
+/** The bell's list was opened: everything up to `at`, its newest, is read. */
+export async function markNotificationsSeenAction(at: string): Promise<{ ok: boolean }> {
+  const user = await requireUser();
+  const parsed = z.iso.datetime().safeParse(at);
+  if (!parsed.success) return { ok: false };
+  await markSeen(db(), user.id, new Date(parsed.data));
   return { ok: true };
 }
 

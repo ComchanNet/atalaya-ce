@@ -133,7 +133,8 @@ page is sent, so it never flashes. Sign-in pages follow the device.
 
 The same page sets **Units**: Metric or Imperial. Temperatures are stored in °C and shown in °F to
 anyone who picks Imperial, in charts, axes and latest readings alike. Radio and electrical values
-(dBm, dB, volts) are the same in both. New and existing accounts start on Metric.
+(dBm, dB, volts) are the same in both. New and existing accounts start on Metric. **Dates and
+numbers** are written the way the browser asks for, or in a format picked there.
 
 The edge needs no volume: the server sends it its radios each time it connects. An optional `/data`
 volume holds only the outbox of results not yet delivered. Repeater admin

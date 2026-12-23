@@ -9,6 +9,7 @@ import type { ActionState } from "@/server/errors";
 import { applyConfig, type ConflictRecord } from "@/server/services/config";
 import type { Ctx } from "@/server/services/edges";
 import * as cli from "@/server/services/cli";
+import { ownProperties } from "@/server/services/properties";
 import * as svc from "@/server/services/repeaters";
 import * as routes from "@/server/services/routes";
 
@@ -65,6 +66,23 @@ export async function addRepeaterAction(_prev: AddState, formData: FormData): Pr
   } catch (error) {
     return failure(error);
   }
+}
+
+/** For the Add a repeater dialog: the person's radios with the repeaters each has heard. */
+export async function addOptionsAction() {
+  const c = await ctx();
+  const [radios, properties] = await Promise.all([svc.addOptions(c.db, c.userId), ownProperties(c)]);
+  return {
+    ok: true as const,
+    properties,
+    radios: radios.map(({ id, name, linkStatus, edgeName, contacts }) => ({
+      id,
+      name,
+      linkStatus,
+      edgeName,
+      contacts: contacts.map((n) => ({ ...n, lastAdvertAt: n.lastAdvertAt?.toISOString() ?? null })),
+    })),
+  };
 }
 
 export async function enrolAgainAction(_prev: ActionState, formData: FormData): Promise<ActionState> {

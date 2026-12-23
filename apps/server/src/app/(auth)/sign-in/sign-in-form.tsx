@@ -10,6 +10,25 @@ import { authClient } from "@/lib/auth-client";
 
 type Strategy = { id: string; label: string; kind: "credentials" | "redirect" };
 
+/** Signs in, or returns why not. */
+async function signIn(identifier: string, password: string): Promise<string | null> {
+  try {
+    const { error } = identifier.includes("@")
+      ? await authClient.signIn.email({ email: identifier, password })
+      : await authClient.signIn.username({ username: identifier, password });
+    if (!error) return null;
+    if (error.code === "BANNED_USER") return "This account is disabled. Ask a site admin.";
+    if (error.status === 429) return "Too many attempts. Wait a minute and try again.";
+    // 401 is a refused password; 400 and 422 are a name no account can have.
+    if ([400, 401, 422].includes(error.status)) return "The username or password is incorrect.";
+    if (error.status === 403)
+      return "This server does not take sign-ins from this address. Open Atalaya at its own address.";
+    return "Atalaya had a problem and could not sign you in. Try again in a moment.";
+  } catch {
+    return "Atalaya could not be reached. Check your connection and try again.";
+  }
+}
+
 export function SignInForm({ next, strategies }: { next: string; strategies: Strategy[] }) {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
@@ -23,20 +42,9 @@ export function SignInForm({ next, strategies }: { next: string; strategies: Str
     const password = String(form.get("password") ?? "");
     setPending(true);
     setError(null);
-    const result = identifier.includes("@")
-      ? await authClient.signIn.email({ email: identifier, password })
-      : await authClient.signIn.username({ username: identifier, password });
+    const problem = await signIn(identifier, password);
     setPending(false);
-    if (result.error) {
-      setError(
-        result.error.code === "BANNED_USER"
-          ? "This account is disabled. Ask a site admin."
-          : result.error.status === 429
-            ? "Too many attempts. Wait a minute and try again."
-            : "The username or password is incorrect.",
-      );
-      return;
-    }
+    if (problem) return setError(problem);
     router.replace(next as "/");
     router.refresh();
   }

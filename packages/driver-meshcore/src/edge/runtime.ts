@@ -52,6 +52,9 @@ import {
 } from "./frames";
 import { TRANSPORT_ERROR, TRANSPORT_OPEN } from "./transports";
 
+/** How long after an unknown node's advert the contacts are read again. Tests shorten it. */
+export const CONTACT_REFRESH = { afterMs: 2_000 };
+
 export interface MeshcoreOptions {
   /** Creates the (unopened) connection for a transport. */
   createConnection(transport: TransportConfig): Connection;
@@ -515,7 +518,7 @@ class MeshcoreRadio implements RadioRuntime {
         },
         () => undefined,
       );
-    }, 2000);
+    }, CONTACT_REFRESH.afterMs);
     this.#refreshTimer.unref();
   }
 

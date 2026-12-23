@@ -384,6 +384,8 @@ export const notificationSettings = pgTable("notification_settings", {
   quietEnd: integer(),
   /** The zone quiet hours were set in: the user's own, or their browser's when theirs is automatic. */
   quietZone: text(),
+  /** The newest notification the user has seen in the list; later ones are unread. */
+  seenAt: tstz(),
   updatedAt: tstz().notNull().defaultNow(),
 });
 
@@ -475,7 +477,7 @@ export const notifications = pgTable(
     pushStatus: notificationChannelStatus().notNull().default("none"),
     createdAt: createdAt(),
   },
-  (t) => [unique().on(t.userId, t.dedupKey), index().on(t.createdAt)],
+  (t) => [unique().on(t.userId, t.dedupKey), index().on(t.createdAt), index().on(t.userId, t.createdAt)],
 );
 
 export const configSnapshots = pgTable(

@@ -3,16 +3,18 @@
 // notifications: for each, it finds who it is for, checks each person's access and preferences at
 // send time, writes one `notifications` row per person, and queues the email and the push on their
 // own queues.
-import { edges, notifications, radios, repeaters, users, type Database } from "@atalaya/db";
+import { edges, notifications, radios, users, type Database } from "@atalaya/db";
 import { notificationDigestEmail, notificationEmail } from "@atalaya/mailer";
-import { can } from "@atalaya/auth-policy";
 import { Worker, type ConnectionOptions } from "bullmq";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import type { Redis } from "ioredis";
 import type { Logger } from "pino";
-import { repeaterAudience, repeaterRole, requireProperty } from "../dal";
+import { DEFAULT_LOCALE } from "@/lib/locale";
+import { repeaterAudience } from "../dal";
+import { publishUserEvent } from "../gateway/bus";
 import { checkEdge, checkRadio, sweepUnreachable } from "../notifications/alerts";
-import { CATALOGUE, capabilityFor, renderEvent } from "../notifications/catalogue";
+import { CATALOGUE, renderEvent } from "../notifications/catalogue";
+import { maySee } from "../notifications/inbox";
 import { EMAIL_LIMIT, mutedAmong, quietHoursOf, quietState, takeSlot } from "../notifications/noise";
 import { preferencesFor } from "../notifications/preferences";
 import {
@@ -84,31 +86,6 @@ async function candidates(db: Database, job: NotificationJob): Promise<string[]>
   }
 }
 
-/** Whether the user may still see what the notification is about. */
-async function allowed(db: Database, userId: string, job: NotificationJob): Promise<boolean> {
-  const r = job.resource;
-  if (!r) return true;
-  if (r.type === "edge") {
-    const [e] = await db.select({ ownerId: edges.ownerId }).from(edges).where(eq(edges.id, r.id));
-    return e?.ownerId === userId;
-  }
-  if (r.type === "radio") {
-    const [x] = await db.select({ ownerId: radios.ownerId }).from(radios).where(eq(radios.id, r.id));
-    return x?.ownerId === userId;
-  }
-  const needs = CATALOGUE[job.event].needs;
-  if (!needs) return true;
-  const capability = capabilityFor(needs, r);
-  if (r.type === "repeater") {
-    const [rep] = await db.select().from(repeaters).where(eq(repeaters.id, r.id)).limit(1);
-    return !!rep && can(await repeaterRole(db, userId, rep), capability);
-  }
-  return requireProperty({ db, userId }, r.id, capability).then(
-    () => true,
-    () => false,
-  );
-}
-
 /**
  * Sends one notification job: one row per user who wants it, and their email. Returns how many
  * users got a new one.
@@ -126,6 +103,7 @@ export async function fanOut(deps: NotifyDeps, job: NotificationJob, now = new D
       role: users.role,
       banned: users.banned,
       timeZone: users.timeZone,
+      locale: users.locale,
     })
     .from(users)
     .where(inArray(users.id, ids));
@@ -143,12 +121,13 @@ export async function fanOut(deps: NotifyDeps, job: NotificationJob, now = new D
     const wants = prefs.get(person.id)!;
     const push = wants.push && !!deps.pushEnabled;
     if (!wants.email && !push) continue;
-    if (!(await allowed(db, person.id, job))) continue;
+    if (!(await maySee(db, person.id, job))) continue;
 
     const rendered = renderEvent(job.event, job.details as never, {
       resource: job.resource,
       phase: job.recovers ? "cleared" : "raised",
       timeZone: person.timeZone ?? "UTC",
+      locale: person.locale ?? DEFAULT_LOCALE,
       now,
     });
     const inserted = await db
@@ -169,6 +148,10 @@ export async function fanOut(deps: NotifyDeps, job: NotificationJob, now = new D
       .returning({ id: notifications.id });
     if (inserted.length) {
       sent++;
+      // The bell on the person's open pages.
+      void publishUserEvent(deps.redis, person.id, { kind: "notification", id: inserted[0]!.id }).catch(
+        () => undefined,
+      );
       // Held back, once per notification: push in quiet hours or past the limit is summarized when
       // they end; email past the hourly limit goes in a digest at the end of the hour.
       const hold: { emailStatus?: "held"; pushStatus?: "held" } = {};

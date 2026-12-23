@@ -181,8 +181,10 @@ export function SideNav({ initialCollapsed, radios }: { initialCollapsed: boolea
             <span className={cn("mx-px size-2.5 shrink-0 rounded-full", toneDot[r.tone])} aria-hidden />
             {expanded ? (
               <span className="min-w-0">
-                <span className="block truncate text-[13px] font-semibold">{r.name}</span>
-                <span className="block truncate text-xs text-muted-foreground">{r.detail}</span>
+                <span className="block text-[13px] font-semibold [overflow-wrap:anywhere]">{r.name}</span>
+                <span className="block text-xs text-muted-foreground [overflow-wrap:anywhere]">
+                  {r.detail}
+                </span>
               </span>
             ) : (
               <span className="sr-only">

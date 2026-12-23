@@ -343,6 +343,11 @@ export function createGateway(deps: GatewayDeps): Gateway {
     return true;
   }
 
+  const changed = { id: commands.id, repeaterId: commands.repeaterId };
+  function commandChanged(c: Connection, rows: { id: string; repeaterId: string | null }[]) {
+    for (const r of rows) void notify(c, { kind: "command", ...r, edgeId: c.edgeId });
+  }
+
   async function handleMessage(c: Connection, msg: Message) {
     if (msg.type === "ping") return send(c, "pong", {}, msg.id);
     if (msg.type === "pong") return;
@@ -364,17 +369,20 @@ export function createGateway(deps: GatewayDeps): Gateway {
       case "radio.status":
         return onRadioStatus(c, msg.payload);
       case "cmd.ack":
-        await db
-          .update(commands)
-          .set({ status: "acked", ackedAt: new Date() })
-          .where(
-            and(
-              eq(commands.id, msg.payload.commandId),
-              eq(commands.edgeId, c.edgeId),
-              inArray(commands.status, ["queued", "sent"]),
-            ),
-          );
-        return void notify(c, { kind: "command", id: msg.payload.commandId, edgeId: c.edgeId });
+        return commandChanged(
+          c,
+          await db
+            .update(commands)
+            .set({ status: "acked", ackedAt: new Date() })
+            .where(
+              and(
+                eq(commands.id, msg.payload.commandId),
+                eq(commands.edgeId, c.edgeId),
+                inArray(commands.status, ["queued", "sent"]),
+              ),
+            )
+            .returning(changed),
+        );
       case "cmd.progress": {
         const [progress] = await redactResults(c, msg.payload.commandId, [msg.payload.result]);
         const { index } = msg.payload.result;
@@ -384,7 +392,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
           FROM jsonb_array_elements(coalesce(${commands.result}->'progress', '[]'::jsonb)) p
           WHERE (p->>'index')::int <> ${index}
         )`;
-        await db
+        const updated = await db
           .update(commands)
           .set({
             result: sql`jsonb_set(coalesce(${commands.result}, '{}'::jsonb), '{progress}', ${others} || ${JSON.stringify([progress])}::jsonb)`,
@@ -396,8 +404,9 @@ export function createGateway(deps: GatewayDeps): Gateway {
               inArray(commands.status, ["sent", "acked"]),
               sql`jsonb_array_length(${commands.operations}) > ${index}`,
             ),
-          );
-        return void notify(c, { kind: "command", id: msg.payload.commandId, edgeId: c.edgeId });
+          )
+          .returning(changed);
+        return commandChanged(c, updated);
       }
       case "cmd.result":
         return onCommandResult(c, msg.payload);
@@ -629,9 +638,12 @@ export function createGateway(deps: GatewayDeps): Gateway {
           inArray(commands.status, ["queued", "sent", "acked"]),
         ),
       )
-      .returning({ id: commands.id });
+      .returning(changed);
     if (!updated.length && !(await takeLate(c, r, results))) return;
-    void notify(c, { kind: "command", id: r.commandId, edgeId: c.edgeId });
+    commandChanged(
+      c,
+      updated.length ? updated : await db.select(changed).from(commands).where(eq(commands.id, r.commandId)),
+    );
     // Numbers and the route: neither may keep the follow-up from running.
     if (updated.length)
       await recordFinished([r.commandId]).catch((err: Error) =>
@@ -726,13 +738,16 @@ export function createGateway(deps: GatewayDeps): Gateway {
         OFFSET ${MAX_NODES_PER_RADIO}
       )`);
     // An advert is the repeater's own word that it is alive.
+    const managed: string[] = [];
     for (const n of nodes.filter((x) => x.lastAdvertAt)) {
-      await db
+      const heard = await db
         .update(repeaters)
         .set({ lastSeenAt: sql`greatest(${repeaters.lastSeenAt}, ${new Date(n.lastAdvertAt!)})` })
-        .where(and(eq(repeaters.radioId, radioId), eq(repeaters.publicKey, n.publicKey)));
+        .where(and(eq(repeaters.radioId, radioId), eq(repeaters.publicKey, n.publicKey)))
+        .returning({ id: repeaters.id });
+      managed.push(...heard.map((h) => h.id));
     }
-    void notify(c, { kind: "radio", id: radioId, edgeId: c.edgeId });
+    void notify(c, { kind: "heard", id: radioId, edgeId: c.edgeId, repeaterIds: managed });
   }
 
   // ---- messages to the edge -------------------------------------------------------------
@@ -769,11 +784,14 @@ export function createGateway(deps: GatewayDeps): Gateway {
   }
 
   async function failCommand(c: Connection, commandId: string, error: string) {
-    await db
-      .update(commands)
-      .set({ status: "failed", completedAt: new Date(), error })
-      .where(and(eq(commands.id, commandId), inArray(commands.status, ["queued", "sent", "acked"])));
-    void notify(c, { kind: "command", id: commandId, edgeId: c.edgeId });
+    commandChanged(
+      c,
+      await db
+        .update(commands)
+        .set({ status: "failed", completedAt: new Date(), error })
+        .where(and(eq(commands.id, commandId), inArray(commands.status, ["queued", "sent", "acked"])))
+        .returning(changed),
+    );
     await settle(commandId);
   }
 
@@ -828,7 +846,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
         attempts: sql`${commands.attempts} + 1`,
       })
       .where(eq(commands.id, cmd.id));
-    void notify(c, { kind: "command", id: cmd.id, edgeId: c.edgeId });
+    commandChanged(c, [cmd]);
   }
 
   async function replayCommands(c: Connection) {
@@ -954,6 +972,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
   const finished = {
     id: commands.id,
     edgeId: commands.edgeId,
+    repeaterId: commands.repeaterId,
     requestedBy: commands.requestedBy,
   };
 
@@ -992,9 +1011,12 @@ export function createGateway(deps: GatewayDeps): Gateway {
     for (const t of timedOut) {
       void forgetTrace(redis, t.id);
       if (t.requestedBy)
-        void publishUserEvent(redis, t.requestedBy, { kind: "command", id: t.id, edgeId: t.edgeId }).catch(
-          () => undefined,
-        );
+        void publishUserEvent(redis, t.requestedBy, {
+          kind: "command",
+          id: t.id,
+          edgeId: t.edgeId,
+          repeaterId: t.repeaterId,
+        }).catch(() => undefined);
       await settle(t.id);
     }
     // Follow-ups that failed, or were cut short when a replica stopped.

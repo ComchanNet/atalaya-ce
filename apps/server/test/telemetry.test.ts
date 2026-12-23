@@ -18,7 +18,7 @@ import { eq } from "drizzle-orm";
 import { Redis } from "ioredis";
 import pino from "pino";
 import { GenericContainer, type StartedTestContainer } from "testcontainers";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { keys } from "@/server/gateway/bus";
 import {
   FOLLOW_UPS,
@@ -150,8 +150,17 @@ describe("the schedule", () => {
     const c = await addRepeater("Charlie", "partial");
     await addRepeater("Untrusted", "untrusted");
     await addRepeater("Disabled", "ready", false);
-    const everyMs = 2_000;
+    const everyMs = 1_000;
     const runs: { repeaterId: string; jobId: string; at: number }[] = [];
+    /** Until each of the three has run this often. */
+    const runsReach = (n: number) =>
+      vi.waitFor(
+        () => {
+          for (const rep of [a, b, c])
+            expect(runs.filter((r) => r.repeaterId === rep.id).length).toBeGreaterThanOrEqual(n);
+        },
+        { timeout: 20_000, interval: 50 },
+      );
     const start = () =>
       startTelemetryWorker({
         connection: redis.duplicate({ maxRetriesPerRequest: null }),
@@ -171,7 +180,7 @@ describe("the schedule", () => {
     const q = telemetryQueue(redis);
     const ids = (await q.getJobSchedulers(0, -1)).map((s) => s.key ?? s.id).sort();
     expect(ids).toEqual([a, b, c].map((r) => schedulerId(r.id)).sort());
-    await new Promise((r) => setTimeout(r, 4.5 * everyMs));
+    await runsReach(3);
 
     // Restart both: the schedulers are kept as they are, not re-added.
     await Promise.all(replicas.map((r) => r.close()));
@@ -183,7 +192,7 @@ describe("the schedule", () => {
     });
     replicas = [start(), start()];
     await Promise.all(replicas.map((r) => r.ready));
-    await new Promise((r) => setTimeout(r, 4.5 * everyMs));
+    await runsReach(6);
     await Promise.all(replicas.map((r) => r.close()));
 
     // No iteration ran twice, and runs of one repeater are an interval apart.

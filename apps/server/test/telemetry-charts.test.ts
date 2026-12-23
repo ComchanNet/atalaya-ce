@@ -95,7 +95,7 @@ describe("telemetry charts", () => {
     const chartsOf = (points: SeriesPoint[]) =>
       buildCharts({ from: 0, to: 2 * HOUR, stepMs: HOUR, points }).charts;
     const charts = chartsOf([point(0, 141_950), point(HOUR, 142_000)]);
-    expect(charts.find((c) => c.key === "recvErrors")?.s1.latest).toBe("142000");
+    expect(charts.find((c) => c.key === "recvErrors")?.s1.latest).toBe("142,000");
     expect(charts.find((c) => c.key === "errors")?.s1.latest).toBe("0");
     // Firmware that does not count them has no chart, rather than a flat zero.
     expect(chartsOf([point(0, null)]).map((c) => c.key)).not.toContain("recvErrors");

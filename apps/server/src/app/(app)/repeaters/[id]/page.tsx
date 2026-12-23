@@ -13,6 +13,8 @@ import { ActionButton } from "@/components/action-button";
 import { CooldownButton } from "@/components/cooldown-button";
 import { MuteButton } from "@/components/mute-button";
 import { isMuted } from "@/server/notifications/noise";
+import { TimeAgo } from "@/components/time-ago";
+import { viewerDigits } from "@/server/locale";
 import { cooldownLeft } from "@/server/services/cooldown";
 import { latestTelemetry, telemetryInFlight } from "@/server/services/telemetry";
 import { CurrentState } from "./current-state";
@@ -23,7 +25,7 @@ import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/input";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
-import { atStep, timeAgo } from "@/lib/format";
+import { atStep } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { SharingPanel } from "@/components/sharing/sharing-panel";
 import { actionCtx } from "@/server/action-context";
@@ -157,22 +159,18 @@ export default async function RepeaterPage({
     before?: string;
   }>;
 }) {
-  const [{ id }, sp, ctx] = await Promise.all([params, searchParams, actionCtx()]);
-  const timeFmt = await viewerTimeFormat(TIME);
+  const [{ id }, sp, ctx, timeFmt] = await Promise.all([
+    params,
+    searchParams,
+    actionCtx(),
+    viewerTimeFormat(TIME),
+  ]);
   if (!/^[0-9a-f-]{36}$/.test(id)) notFound();
   const detail = await repeaterDetail(ctx.db, ctx.userId, id);
   if (!detail) notFound();
   const { repeater: rep, radio, edge, snapshot, history, role, property, owner } = detail;
-  const muted = await isMuted(ctx.db, ctx.userId, { type: "repeater", id: rep.id });
   const caps = capabilitiesOf(role);
   const isOwner = role === "owner";
-  const [readCooldownMs, telemetryCooldownMs, units, telemetry, collecting] = await Promise.all([
-    cooldownLeft(ctx.redis, "config.read", rep.id),
-    cooldownLeft(ctx.redis, "telemetry", rep.id),
-    unitsOf(ctx.db, ctx.userId),
-    latestTelemetry(ctx.db, [rep.id]).then((m) => m.get(rep.id)),
-    telemetryInFlight(ctx.db, rep.id),
-  ]);
   const tabs = TABS.filter(
     ([t]) =>
       (t !== "settings" || caps.has("config:read")) &&
@@ -182,38 +180,55 @@ export default async function RepeaterPage({
       (t !== "sharing" || caps.has("grants:manage")),
   );
   const tab: Tab = tabs.find(([t]) => t === sp.tab)?.[0] ?? tabs[0]![0];
-  const canSeeProperty = property
-    ? await requireProperty(ctx, property.id, "property:view").then(
-        () => true,
-        () => false,
-      )
-    : false;
+  const config = snapshot?.config as SnapshotConfig | undefined;
+  const values = config?.values ?? {};
+  const location = locationOf(values);
+  const settingsTab = tab === "settings" && !!config;
+  const [
+    muted,
+    canSeeProperty,
+    neighbours,
+    changes,
+    snapshots,
+    readCooldownMs,
+    telemetryCooldownMs,
+    units,
+    telemetry,
+    collecting,
+  ] = await Promise.all([
+    isMuted(ctx.db, ctx.userId, { type: "repeater", id: rep.id }),
+    property
+      ? requireProperty(ctx, property.id, "property:view").then(
+          () => true,
+          () => false,
+        )
+      : false,
+    location && tab === "telemetry" && caps.has("config:read")
+      ? neighbourLocations(ctx.db, ctx.userId, rep)
+      : [],
+    settingsTab ? changeHistory(ctx.db, rep.id) : [],
+    settingsTab ? snapshotHistory(ctx.db, rep.id) : [],
+    cooldownLeft(ctx.redis, "config.read", rep.id),
+    cooldownLeft(ctx.redis, "telemetry", rep.id),
+    unitsOf(ctx.db, ctx.userId),
+    latestTelemetry(ctx.db, [rep.id]).then((m) => m.get(rep.id)),
+    telemetryInFlight(ctx.db, rep.id),
+  ]);
   const historyLabel = caps.has("history:read")
     ? "Newest first · passwords are never stored"
     : "Your commands and settings reads, newest first";
 
   const driver = definitions.get(rep.technology);
-  const config = snapshot?.config as SnapshotConfig | undefined;
   const plan = planContext(rep);
   const fields = driver.configFields(plan).filter((f) => !f.writeOnly);
-  const values = config?.values ?? {};
   const missing = Object.values(config?.fields ?? {}).filter(
     (s) => s.status !== "ok" && s.status !== "unsupported",
   );
   const trusted = ["reading", "ready", "partial", "read_failed"].includes(rep.status);
   const radioHashSize = (radio.selfInfo as RadioInfo | null)?.pathHashSize;
-  const location = locationOf(values);
-  const neighbours =
-    location && tab === "telemetry" && caps.has("config:read")
-      ? await neighbourLocations(ctx.db, ctx.userId, rep)
-      : [];
   const busy = rep.status === "pending" || rep.status === "reading";
   const field = (k: string) => fields.find((f) => f.key === k);
 
-  const settingsTab = tab === "settings" && !!config;
-  const [changes, snapshots] = settingsTab
-    ? await Promise.all([changeHistory(ctx.db, rep.id), snapshotHistory(ctx.db, rep.id)])
-    : [[], []];
   const latest = changes.find((c) => c.status !== "conflict");
   const applying = latest?.status === "applying";
   const recent = latest && (applying || finishedWithin(latest.completedAt, 15 * 60_000)) ? latest : undefined;
@@ -265,7 +280,10 @@ export default async function RepeaterPage({
               <>
                 {" / "}
                 {canSeeProperty ? (
-                  <Link href={`/properties/${property.id}`} className="text-primary-strong hover:underline">
+                  <Link
+                    href={`/properties/${property.id}`}
+                    className="text-primary-strong underline hover:no-underline"
+                  >
                     {property.name}
                   </Link>
                 ) : (
@@ -277,7 +295,7 @@ export default async function RepeaterPage({
             {isOwner ? (
               <>
                 via{" "}
-                <Link href={`/edges/${edge.id}`} className="text-primary-strong hover:underline">
+                <Link href={`/edges/${edge.id}`} className="text-primary-strong underline hover:no-underline">
                   {radio.name} · {edge.name}
                 </Link>
               </>
@@ -294,7 +312,7 @@ export default async function RepeaterPage({
             <RepeaterStatusBadge status={rep.status} />
           </div>
           <p className="text-[13px] text-muted-foreground">
-            Heard {timeAgo(rep.lastSeenAt)} ·{" "}
+            Heard <TimeAgo date={rep.lastSeenAt} /> ·{" "}
             <span className="break-all font-mono text-xs text-primary-strong">{rep.publicKey}</span>
           </p>
         </div>
@@ -381,8 +399,14 @@ export default async function RepeaterPage({
               {trusted ? (
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <p className="text-[13px] text-muted-foreground">
-                    {snapshot ? `Read from the repeater ${timeAgo(snapshot.capturedAt)}.` : "Not read yet."} A
-                    setting that gets no reply is asked again, up to 3 times.
+                    {snapshot ? (
+                      <>
+                        Read from the repeater <TimeAgo date={snapshot.capturedAt} />.
+                      </>
+                    ) : (
+                      "Not read yet."
+                    )}{" "}
+                    A setting that gets no reply is asked again, up to 3 times.
                   </p>
                   <CooldownButton
                     action={readConfigAction}
@@ -609,6 +633,7 @@ export default async function RepeaterPage({
                   radioName={radio.name}
                   sample={telemetry?.lastOk ?? null}
                   units={units}
+                  digits={await viewerDigits()}
                 />
                 {caps.has("config:read") ? (
                   <div className="flex-[2_1_260px] max-w-[380px] max-sm:max-w-none">
@@ -640,7 +665,7 @@ export default async function RepeaterPage({
                           : collecting.requestedBy === ctx.userId
                             ? "Your request"
                             : `${collecting.requesterName ?? "Someone"}'s request`}{" "}
-                        sent {timeAgo(collecting.queuedAt)}, waiting for {rep.name} to reply.
+                        sent <TimeAgo date={collecting.queuedAt} />, waiting for {rep.name} to reply.
                       </span>
                     ) : null}
                     {trusted && caps.has("telemetry:request") ? (
@@ -712,7 +737,7 @@ export default async function RepeaterPage({
                               <TD>
                                 <CommandStatusBadge status={c.status} />
                               </TD>
-                              <TD className="max-w-80 truncate text-foreground-2" title={commandSummary(c)}>
+                              <TD className="max-w-80 text-foreground-2 [overflow-wrap:anywhere]">
                                 {commandSummary(c) || "—"}
                               </TD>
                             </TR>

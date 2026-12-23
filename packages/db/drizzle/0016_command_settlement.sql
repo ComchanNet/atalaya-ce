@@ -22,4 +22,7 @@ SELECT add_continuous_aggregate_policy('telemetry_daily',
   start_offset => INTERVAL '380 days',
   end_offset => INTERVAL '1 hour',
   schedule_interval => INTERVAL '1 hour',
-  if_not_exists => TRUE);
+  if_not_exists => TRUE);--> statement-breakpoint
+ALTER TABLE "users" ADD COLUMN "locale" text;--> statement-breakpoint
+ALTER TABLE "notification_settings" ADD COLUMN "seen_at" timestamp with time zone;--> statement-breakpoint
+CREATE INDEX "notifications_user_id_created_at_index" ON "notifications" USING btree ("user_id","created_at");

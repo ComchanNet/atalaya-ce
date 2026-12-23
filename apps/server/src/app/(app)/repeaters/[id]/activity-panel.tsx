@@ -109,10 +109,9 @@ export async function ActivityPanel({
                     <TD className="whitespace-nowrap">{labelOf(e.action)}</TD>
                     <TD
                       className={cn(
-                        "max-w-[420px] truncate text-foreground-2",
+                        "max-w-[420px] text-foreground-2 [overflow-wrap:anywhere]",
                         e.action.startsWith("cli.") && "font-mono text-xs",
                       )}
-                      title={summary}
                     >
                       {summary || "—"}
                     </TD>

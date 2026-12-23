@@ -1,11 +1,12 @@
 import type { ReactNode } from "react";
 import Link from "next/link";
-import { buildCharts, GAP_REASON, type Chart } from "@/lib/telemetry-charts";
+import { buildCharts, chartLabel, GAP_REASON, type Chart } from "@/lib/telemetry-charts";
 import type { BatteryType } from "@/lib/battery";
 import type { UnitSystem } from "@/lib/units";
 import { cn } from "@/lib/utils";
 import type { Database } from "@atalaya/db";
 import { RANGES, telemetrySeries, type RangeKey } from "@/server/services/telemetry";
+import { viewerDigits } from "@/server/locale";
 import { viewerTimeFormat } from "@/server/time-zone";
 
 const PURPLE = "var(--color-primary)";
@@ -22,7 +23,6 @@ async function xLabels(range: RangeKey, from: number, to: number): Promise<strin
   if (range === "24h") return ["−24 h", "−18 h", "−12 h", "−6 h", "Now"];
   const fmt = await viewerTimeFormat(
     range === "1y" ? { month: "short", year: "2-digit" } : { month: "short", day: "numeric" },
-    "en-US",
   );
   return [0, 0.25, 0.5, 0.75].map((f) => fmt.format(new Date(from + (to - from) * f))).concat("Now");
 }
@@ -60,7 +60,7 @@ export async function TelemetryPanel({
   request?: ReactNode;
 }) {
   const series = await telemetrySeries(db, repeaterId, range);
-  const { charts, gaps } = buildCharts(series, units, battery);
+  const { charts, gaps } = buildCharts(series, units, battery, await viewerDigits());
   const labels = await xLabels(range, series.from, series.to);
   const whenFmt = await viewerTimeFormat(WHEN);
   const long = range === "24h" ? "the last 24 hours" : `the last ${RANGES[range].label}`;
@@ -164,7 +164,7 @@ function ChartCard({ chart: c, labels, long }: { chart: Chart; labels: string[];
           preserveAspectRatio="none"
           className="h-full min-w-0 flex-1 overflow-visible"
           role="img"
-          aria-label={`${c.title} over ${long}${c.bands.length ? `, with ${c.bands.length} gap${c.bands.length === 1 ? "" : "s"}` : ""}`}
+          aria-label={chartLabel(c, long)}
         >
           {c.bands.map((b) => (
             <rect

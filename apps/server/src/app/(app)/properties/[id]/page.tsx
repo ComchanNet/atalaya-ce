@@ -8,7 +8,7 @@ import { SharingPanel } from "@/components/sharing/sharing-panel";
 import { HealthBadge, RepeaterStatusBadge } from "@/components/status-badges";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { timeAgo } from "@/lib/format";
+import { TimeAgo } from "@/components/time-ago";
 import { batteryPercent, LOW_BATTERY_PERCENT } from "@/lib/battery";
 import { cn } from "@/lib/utils";
 import { actionCtx } from "@/server/action-context";
@@ -53,7 +53,7 @@ export default async function PropertyPage({ params }: { params: Promise<{ id: s
       <PageHeader
         crumb={
           <>
-            <Link href="/properties" className="text-primary-strong hover:underline">
+            <Link href="/properties" className="text-primary-strong underline hover:no-underline">
               Properties
             </Link>{" "}
             / {property.name}
@@ -90,9 +90,7 @@ export default async function PropertyPage({ params }: { params: Promise<{ id: s
               <div className={cn("mt-1 font-display text-[26px] font-semibold leading-none", n ? tone : "")}>
                 {n}
               </div>
-              <div className="mt-1.5 truncate text-xs text-muted-foreground" title={sub}>
-                {sub}
-              </div>
+              <div className="mt-1.5 text-xs text-muted-foreground [overflow-wrap:anywhere]">{sub}</div>
             </div>
           ))}
         </section>
@@ -121,7 +119,8 @@ export default async function PropertyPage({ params }: { params: Promise<{ id: s
                     <span className="min-w-0 flex-1">
                       <span className="block font-semibold">{r.name}</span>
                       <span className="block text-xs text-muted-foreground">
-                        {r.firmwareVersion ? `v${r.firmwareVersion} · ` : ""}heard {timeAgo(r.lastSeenAt)}
+                        {r.firmwareVersion ? `v${r.firmwareVersion} · ` : ""}heard{" "}
+                        <TimeAgo date={r.lastSeenAt} />
                         {r.batteryPct !== null ? (
                           <span className={cn(r.low && "font-semibold text-destructive-fg")}>
                             {" "}

@@ -4,7 +4,8 @@
 // helpers, which Atalaya does not use). Both are in this workspace as dev dependencies, so pnpm
 // linked them to better-auth, and `pnpm deploy --prod` then copied them, with esbuild, vite and
 // tsx, into the server image. Dropping the two peers keeps build and test tools out of production.
-const DROP_PEERS = { "better-auth": ["drizzle-kit", "vitest"] };
+// The same goes for next and Playwright.
+const DROP_PEERS = { "better-auth": ["drizzle-kit", "vitest"], next: ["@playwright/test"] };
 
 function readPackage(pkg) {
   for (const name of DROP_PEERS[pkg.name] ?? []) {

@@ -84,7 +84,12 @@ async function main() {
   let upgradeNext: ReturnType<ReturnType<typeof next>["getUpgradeHandler"]> | undefined;
 
   if (e.ATALAYA_ROLE !== "worker") {
-    const app = next({ dev, dir: fileURLToPath(new URL(".", import.meta.url)).replace(/dist\/?$/, "") });
+    const app = next({
+      dev,
+      dir: fileURLToPath(new URL(".", import.meta.url)).replace(/dist\/?$/, ""),
+      // Next asks itself for the page an action redirects to, on port 3000 unless told otherwise.
+      port: e.PORT,
+    });
     await app.prepare();
     handle = app.getRequestHandler();
     upgradeNext = app.getUpgradeHandler();

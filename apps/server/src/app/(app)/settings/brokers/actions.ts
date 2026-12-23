@@ -66,16 +66,21 @@ export async function saveBrokerAction(_prev: ActionState, formData: FormData): 
   return { ok: true, message: brokerId ? "Saved. Radios using it reconnect to it." : "Broker added." };
 }
 
-export async function deleteBrokerAction(formData: FormData): Promise<void> {
+export async function deleteBrokerAction(formData: FormData): Promise<ActionState> {
   const c = await actionCtx();
-  const b = await brokers.deleteBroker(c, id.parse(formData.get("brokerId")));
-  await auditUserAction(c.userId, {
-    action: "broker.removed",
-    resourceType: "mqtt_broker",
-    resourceId: b.id,
-    details: auditDetails(b),
-  });
+  try {
+    const b = await brokers.deleteBroker(c, id.parse(formData.get("brokerId")));
+    await auditUserAction(c.userId, {
+      action: "broker.removed",
+      resourceType: "mqtt_broker",
+      resourceId: b.id,
+      details: auditDetails(b),
+    });
+  } catch (error) {
+    return actionFailure(error);
+  }
   revalidatePath("/settings/brokers");
+  return { ok: true };
 }
 
 export async function setObserverAction(_prev: ActionState, formData: FormData): Promise<ActionState> {

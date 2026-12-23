@@ -7,6 +7,7 @@ import { cache } from "react";
 import { DEFAULT_TIME_ZONE, isTimeZone, offsetMinutes, offsetText, TIME_ZONE_COOKIE } from "@/lib/time-zone";
 import { getSession } from "@/server/auth/session";
 import { db } from "@/server/db";
+import { viewerLocale } from "@/server/locale";
 
 /** The zone the user picked, or null to follow the browser. */
 export async function timeZoneOf(database: Database, userId: string): Promise<string | null> {
@@ -39,12 +40,10 @@ export const viewerTimeZone = cache(async (): Promise<string> => {
   return chosen ?? (await browserTimeZone()) ?? DEFAULT_TIME_ZONE;
 });
 
-/** A formatter for times on the viewer's clock. */
-export async function viewerTimeFormat(
-  options: Intl.DateTimeFormatOptions,
-  locale = "en-GB",
-): Promise<Intl.DateTimeFormat> {
-  return new Intl.DateTimeFormat(locale, { ...options, timeZone: await viewerTimeZone() });
+/** A formatter for times on the viewer's clock, written as their locale does. */
+export async function viewerTimeFormat(options: Intl.DateTimeFormatOptions): Promise<Intl.DateTimeFormat> {
+  const [locale, timeZone] = await Promise.all([viewerLocale(), viewerTimeZone()]);
+  return new Intl.DateTimeFormat(locale, { ...options, timeZone });
 }
 
 export interface ZoneOption {

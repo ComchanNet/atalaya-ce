@@ -1,6 +1,7 @@
 // Notifications against real Postgres and Redis: conditions announced once when they start and
 // once when they end, the grace period for edges and radios, battery hysteresis, the sweep for
 // repeaters that stop answering against each user's own threshold, and push delivery to devices.
+import { inbox, markSeen } from "@/server/notifications/inbox";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import type { StartedPostgreSqlContainer } from "@testcontainers/postgresql";
@@ -476,6 +477,43 @@ describe("push", () => {
       .where(and(eq(auditEvents.action, "push_device.removed"), eq(auditEvents.resourceId, ids.quiet)));
     expect(audit).toHaveLength(1);
     expect(JSON.stringify(audit)).not.toContain(t);
+  });
+});
+
+describe("the bell", () => {
+  const send = async (event: "edge.offline" | "admin.audit_chain_broken", key: string) =>
+    (await db.insert(notifications).values({
+      userId: ids.owner,
+      event,
+      title: key,
+      body: "",
+      dedupKey: `bell:${key}`,
+      ...(event === "edge.offline" ? { resourceType: "edge", resourceId: edgeId } : {}),
+    })) && undefined;
+
+  it("lists what the person may still see, and counts what came since they looked", async () => {
+    await db.delete(notifications).where(eq(notifications.userId, ids.owner));
+    await send("edge.offline", "first");
+    // For site admins only: the person is not one.
+    await send("admin.audit_chain_broken", "secret");
+    let box = await inbox(db, ids.owner);
+    expect(box.items.map((i) => i.title)).toEqual(["first"]);
+    expect(box.unread).toBe(1);
+
+    await markSeen(db, ids.owner, new Date(box.items[0]!.at));
+    expect(await inbox(db, ids.owner)).toMatchObject({ unread: 0, items: [{ unread: false }] });
+    await send("edge.offline", "second");
+    box = await inbox(db, ids.owner);
+    expect(box.items.map((i) => [i.title, i.unread])).toEqual([
+      ["second", true],
+      ["first", false],
+    ]);
+    // Someone else's edge, or one that is gone, is not shown.
+    await db
+      .update(notifications)
+      .set({ resourceId: randomUUID() })
+      .where(eq(notifications.dedupKey, "bell:first"));
+    expect((await inbox(db, ids.owner)).items.map((i) => i.title)).toEqual(["second"]);
   });
 });
 

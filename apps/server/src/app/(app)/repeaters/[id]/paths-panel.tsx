@@ -4,7 +4,8 @@ import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
-import { timeAgo } from "@/lib/format";
+import { TimeAgo } from "@/components/time-ago";
+import { viewerDigits } from "@/server/locale";
 import { FAILURES_BEFORE_SWITCH, routeKey, routesOf, splitHops } from "@/server/services/routes";
 import {
   chooseRouteAction,
@@ -93,6 +94,7 @@ export async function PathsPanel({ db, repeater: rep, radioName, radioHashSize, 
   const current = rep.route ? routeKey(rep.route) : undefined;
   const next = rep.routeNext ? routeKey(rep.routeNext) : undefined;
   const fields = { repeaterId: rep.id };
+  const digits = await viewerDigits();
   const known = [...rows].sort((a, b) =>
     a.route.kind === "flood" ? 1 : b.route.kind === "flood" ? -1 : b.successes - a.successes,
   );
@@ -116,7 +118,7 @@ export async function PathsPanel({ db, repeater: rep, radioName, radioHashSize, 
                   : hopCount(rep.route) === "0"
                     ? "Heard directly, sent direct."
                     : `${hopCount(rep.route)} hop${hopCount(rep.route) === "1" ? "" : "s"} with ${rep.route.hashSize}-byte hashes, sent direct.`}{" "}
-                Read {timeAgo(rep.routeReportedAt)}.
+                Read <TimeAgo date={rep.routeReportedAt} />.
               </p>
             </div>
           ) : (
@@ -209,10 +211,14 @@ export async function PathsPanel({ db, repeater: rep, radioName, radioHashSize, 
                     <TD className="whitespace-nowrap">{hopsCell(r.route)}</TD>
                     <TD className="whitespace-nowrap">{rate(r.successes, r.failures)}</TD>
                     <TD className="whitespace-nowrap">
-                      {r.successes ? `${(r.replyMsTotal / r.successes / 1000).toFixed(1)} s` : "—"}
+                      {r.successes ? `${digits(r.replyMsTotal / r.successes / 1000, 1)} s` : "—"}
                     </TD>
-                    <TD className="whitespace-nowrap">{r.lastSuccessAt ? timeAgo(r.lastSuccessAt) : "—"}</TD>
-                    <TD className="whitespace-nowrap">{r.lastFailureAt ? timeAgo(r.lastFailureAt) : "—"}</TD>
+                    <TD className="whitespace-nowrap">
+                      {r.lastSuccessAt ? <TimeAgo date={r.lastSuccessAt} /> : "—"}
+                    </TD>
+                    <TD className="whitespace-nowrap">
+                      {r.lastFailureAt ? <TimeAgo date={r.lastFailureAt} /> : "—"}
+                    </TD>
                     {canManage ? (
                       <TD>
                         <div className="flex justify-end gap-2">
