@@ -18,6 +18,11 @@ commits; its notes start with the section here headed with that version.
   v1.9 on), and can stop reporting the nodes heard by a radio that is only an observer. This
   server does not ask for either yet.
 
+### License
+
+- Atalaya is now licensed under the [Apache License 2.0](LICENSE). Derivatives are welcome; they keep
+  the credit in [NOTICE](NOTICE).
+
 ## 26.12.41
 
 The third release: notifications by email and push, a menu for each repeater's sections, and a

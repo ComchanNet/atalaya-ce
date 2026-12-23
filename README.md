@@ -194,3 +194,11 @@ packages/mailer  Postal and log mailers, email templates
 docker/          Compose stack for development, smoke test, collector config
 deploy/          Compose example for running the published images
 ```
+
+## License
+
+Copyright 2026 ComchanNet. Licensed under the [Apache License 2.0](LICENSE).
+
+You may use, change and redistribute Atalaya, including in your own projects. If you distribute it
+or a derivative, include the license, keep the copyright notices and the credit in
+[NOTICE](NOTICE), and mark the files you changed.
