@@ -51,7 +51,7 @@ sudo systemctl restart docker
 
 ## 3. Create the edge in Atalaya
 
-In Atalaya, open **Edges**. Under **Add an edge**, enter a name for where the edge lives (for
+In Atalaya, open **Connected radios** in the account menu. Under **Add an edge**, enter a name for where the edge lives (for
 example "Hilltop Pi") and press **Create edge**. The key is shown **once**. Copy it straight into
 a file on the Pi that only root can read:
 
