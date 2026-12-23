@@ -405,6 +405,19 @@ describe("MeshCore safety", () => {
     expect(meshcore.checkFirmware("radio", undefined)).toMatchObject({ ok: true });
   });
 
+  it("asks to confirm a `set` line exactly when the settings form does", () => {
+    const names = new Map<string, boolean>();
+    for (const f of FIELDS)
+      for (const { name } of f.names) names.set(name, (names.get(name) ?? false) || f.danger === "dangerous");
+    for (const [name, dangerous] of names)
+      expect([name, meshcore.classifyCli(`set ${name} 1`)]).toEqual([
+        name,
+        dangerous ? "dangerous" : "write",
+      ]);
+    // What can cut a repeater off the mesh.
+    for (const name of ["radio", "tx", "repeat", "flood.max"]) expect(names.get(name), name).toBe(true);
+  });
+
   it("marks radio parameters dangerous and the guest password write-only", () => {
     const fields = meshcore.configFields();
     const radio = ["radio.freq", "radio.bw", "radio.sf", "radio.cr"];

@@ -9,6 +9,7 @@ import type { OperationResult, ProtocolError } from "@atalaya/protocol";
 import {
   CloseCode,
   decodeFromEdge,
+  CONFIRMED,
   ENROL_PROTOCOL_VERSION,
   encode,
   HEARTBEAT_INTERVAL_MS,
@@ -16,6 +17,7 @@ import {
   MIN_PROTOCOL_VERSION,
   OBSERVER_PROTOCOL_VERSION,
   PROTOCOL_VERSION,
+  RECEIVED_PROTOCOL_VERSION,
   type DiscoveredNode,
   type Message,
   type MessageType,
@@ -45,7 +47,9 @@ import { forgetTrace, instruments, observe, traceOf, withSpan } from "../observa
 import { unseal, type SealKey } from "../secrets";
 import { observersForEdge } from "../services/brokers";
 import type { SealedCommand } from "../services/edges";
-import { onRepeaterCommandFinished, onTrustReport } from "../services/repeaters";
+import { holdApplyLock } from "../services/config";
+import { onTrustReport } from "../services/repeaters";
+import { settleCommand, unsettledCommands } from "../services/settle";
 import { edgeConnected, edgeDisconnected, radioLinkChanged } from "../notifications/alerts";
 import { pendingRoute, recordCommandRoute } from "../services/routes";
 import { edgeKeyMatches, parseEdgeKey } from "./keys";
@@ -54,6 +58,12 @@ export const RADIO_TEST_DEADLINE_MS = 30_000;
 const HELLO_TIMEOUT_MS = 10_000;
 const MAX_HANDSHAKE_FAILURES = 20; // per IP per minute
 const SWEEP_INTERVAL_MS = 5_000;
+/** An edge that has said nothing for this long, and that no replica holds, is offline. */
+const EDGE_LOST_MS = (PRESENCE_TTL_S + 30) * 1000;
+/** The server gave up on a command it had sent. Its result is still taken if it comes. */
+const NO_RESULT = "No result from the edge in time";
+/** Kinds whose result matters however late: it says what the repeater holds now. */
+const TAKEN_LATE = ["config.read", "config.apply", "enrol", "cli"] as const;
 
 export interface GatewayDeps {
   db: Database;
@@ -66,6 +76,20 @@ export interface GatewayDeps {
   sealKey?: SealKey;
 }
 
+/** A token bucket: `burst` at once, refilled at `perSecond`. */
+interface Bucket {
+  tokens: number;
+  refilledAt: number;
+  burst: number;
+  perSecond: number;
+}
+const bucket = (burst: number, perSecond: number): Bucket => ({
+  tokens: burst,
+  refilledAt: Date.now(),
+  burst,
+  perSecond,
+});
+
 interface Connection {
   ws: WebSocket;
   edgeId: string;
@@ -75,9 +99,10 @@ interface Connection {
   alive: boolean;
   ready: boolean;
   protocolVersion: number;
-  /** Token bucket for incoming frames. */
-  tokens: number;
-  refilledAt: number;
+  frames: Bucket;
+  /** Nodes reported, in messages of up to 500. */
+  nodes: Bucket;
+  nodesRefused: boolean;
   /**
    * The edge's messages, handled one at a time in the order sent. A later message must not land
    * before an earlier one: a radio's "connected" status overwritten by the sync ack's "connecting"
@@ -89,6 +114,14 @@ interface Connection {
 /** Frames an edge may send in a burst, and per second after that. Real edges send a few a second. */
 export const MESSAGE_BURST = 300;
 export const MESSAGES_PER_SECOND = 100;
+/**
+ * Nodes an edge may report at once, and per minute after that. A radio lists its contacts, a few
+ * hundred at most, each time it connects, and one node per advert it hears.
+ */
+export const NODE_BURST = 20_000;
+export const NODES_PER_MINUTE = 5_000;
+/** Heard nodes kept for one radio. */
+export const MAX_NODES_PER_RADIO = 1_000;
 
 export interface Gateway {
   instanceId: string;
@@ -118,6 +151,8 @@ export function createGateway(deps: GatewayDeps): Gateway {
   const log = deps.logger.child({ component: "gateway", instanceId });
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME_BYTES, perMessageDeflate: false });
   const conns = new Map<string, Connection>();
+  /** Disconnects still being written to Postgres and Redis. */
+  const detaching = new Set<Promise<void>>();
   const ownerValue = (c: Connection) => `${instanceId}:${c.connId}`;
 
   const send = <T extends MessageType>(c: Connection, type: T, payload: Payload<T>, replyTo?: string) => {
@@ -176,8 +211,9 @@ export function createGateway(deps: GatewayDeps): Gateway {
       alive: true,
       ready: false,
       protocolVersion: 0,
-      tokens: MESSAGE_BURST,
-      refilledAt: Date.now(),
+      frames: bucket(MESSAGE_BURST, MESSAGES_PER_SECOND),
+      nodes: bucket(NODE_BURST, NODES_PER_MINUTE / 60),
+      nodesRefused: false,
       inbox: Promise.resolve(),
     };
     // Listeners first, so no frame is missed while presence is being recorded.
@@ -187,7 +223,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
     ws.on("pong", () => (c.alive = true));
     ws.on("message", (data, isBinary) => {
       c.alive = true;
-      if (!takeToken(c)) {
+      if (!take(c.frames)) {
         if (ws.readyState === WebSocket.OPEN) {
           log.warn({ edgeId }, "edge sent too many messages; closing");
           ws.close(CloseCode.TooManyMessages, "too many messages");
@@ -203,14 +239,23 @@ export function createGateway(deps: GatewayDeps): Gateway {
         return void ws.close(CloseCode.ProtocolError, (err as ProtocolError).message.slice(0, 120));
       }
       c.inbox = c.inbox.then(() =>
-        handleMessage(c, msg).catch((err: Error) =>
-          log.error({ edgeId, type: msg.type, err: err.message }, "message handling failed"),
-        ),
+        handleMessage(c, msg)
+          .then(() => {
+            // Not after a failure: the edge sends it again on its next connection.
+            if (CONFIRMED.includes(msg.type) && c.protocolVersion >= RECEIVED_PROTOCOL_VERSION)
+              send(c, "received", { id: msg.id });
+          })
+          .catch((err: Error) =>
+            log.error({ edgeId, type: msg.type, err: err.message }, "message handling failed"),
+          ),
       );
     });
     ws.on("close", (code) => {
       clearTimeout(helloTimer);
-      void detach(c, code);
+      const leaving = detach(c, code)
+        .catch((err: Error) => log.error({ edgeId, err: err.message }, "could not record the disconnect"))
+        .finally(() => detaching.delete(leaving));
+      detaching.add(leaving);
     });
     ws.on("error", (err) => log.warn({ edgeId, err: err.message }, "socket error"));
 
@@ -245,26 +290,62 @@ export function createGateway(deps: GatewayDeps): Gateway {
     if (released === 1) {
       // No newer connection took over: the edge is offline and so are its radio links.
       await db.update(edges).set({ status: "offline", lastSeenAt: new Date() }).where(eq(edges.id, c.edgeId));
-      await db
-        .update(radios)
-        .set({ linkStatus: "disconnected", linkError: null, linkChangedAt: new Date() })
-        .where(and(eq(radios.edgeId, c.edgeId), ne(radios.linkStatus, "disconnected")));
-      void notify(c, { kind: "edge", id: c.edgeId });
-      void edgeDisconnected({ db, redis, logger: log }, c.edgeId).catch((err: Error) =>
-        log.warn({ edgeId: c.edgeId, err: err.message }, "could not schedule the offline check"),
-      );
+      await edgeGone(c.edgeId, c.ownerId, new Date());
+    }
+  }
+
+  /** After the edge is marked offline: its radios are unreachable, and its owner may want to know. */
+  async function edgeGone(edgeId: string, ownerId: string, at: Date) {
+    await db
+      .update(radios)
+      .set({ linkStatus: "disconnected", linkError: null, linkChangedAt: new Date() })
+      .where(and(eq(radios.edgeId, edgeId), ne(radios.linkStatus, "disconnected")));
+    void publishUserEvent(redis, ownerId, { kind: "edge", id: edgeId }).catch(() => undefined);
+    void edgeDisconnected({ db, redis, logger: log }, edgeId, at).catch((err: Error) =>
+      log.warn({ edgeId, err: err.message }, "could not schedule the offline check"),
+    );
+  }
+
+  /**
+   * Edges whose replica went away without saying so (a crash) stay "online" in the database, which
+   * is what the alerts read. The replica holding an edge refreshes both its key and `last_seen_at`.
+   */
+  async function markLostEdges() {
+    const before = new Date(Date.now() - EDGE_LOST_MS);
+    const stale = await db
+      .select({ id: edges.id })
+      .from(edges)
+      .where(and(eq(edges.status, "online"), lt(edges.lastSeenAt, before)));
+    if (!stale.length) return;
+    const owners = await redis.mget(stale.map((e) => keys.edgeOwner(e.id)));
+    const lost = stale.filter((_, i) => !owners[i]).map((e) => e.id);
+    if (!lost.length) return;
+    // Checked again in the update: the edge may just have come back, or another replica been here.
+    const marked = await db
+      .update(edges)
+      .set({ status: "offline" })
+      .where(and(inArray(edges.id, lost), eq(edges.status, "online"), lt(edges.lastSeenAt, before)))
+      .returning({ id: edges.id, ownerId: edges.ownerId, lastSeenAt: edges.lastSeenAt });
+    for (const e of marked) {
+      log.warn({ edgeId: e.id }, "edge lost without a disconnect; marked offline");
+      await edgeGone(e.id, e.ownerId, e.lastSeenAt ?? new Date());
     }
   }
 
   // ---- messages from the edge -----------------------------------------------------------
 
-  function takeToken(c: Connection): boolean {
+  function take(b: Bucket, n = 1): boolean {
     const now = Date.now();
-    c.tokens = Math.min(MESSAGE_BURST, c.tokens + ((now - c.refilledAt) / 1000) * MESSAGES_PER_SECOND);
-    c.refilledAt = now;
-    if (c.tokens < 1) return false;
-    c.tokens -= 1;
+    b.tokens = Math.min(b.burst, b.tokens + ((now - b.refilledAt) / 1000) * b.perSecond);
+    b.refilledAt = now;
+    if (b.tokens < n) return false;
+    b.tokens -= n;
     return true;
+  }
+
+  const changed = { id: commands.id, repeaterId: commands.repeaterId };
+  function commandChanged(c: Connection, rows: { id: string; repeaterId: string | null }[]) {
+    for (const r of rows) void notify(c, { kind: "command", ...r, edgeId: c.edgeId });
   }
 
   async function handleMessage(c: Connection, msg: Message) {
@@ -288,32 +369,44 @@ export function createGateway(deps: GatewayDeps): Gateway {
       case "radio.status":
         return onRadioStatus(c, msg.payload);
       case "cmd.ack":
-        await db
-          .update(commands)
-          .set({ status: "acked", ackedAt: new Date() })
-          .where(
-            and(
-              eq(commands.id, msg.payload.commandId),
-              eq(commands.edgeId, c.edgeId),
-              inArray(commands.status, ["queued", "sent"]),
-            ),
-          );
-        return void notify(c, { kind: "command", id: msg.payload.commandId, edgeId: c.edgeId });
+        return commandChanged(
+          c,
+          await db
+            .update(commands)
+            .set({ status: "acked", ackedAt: new Date() })
+            .where(
+              and(
+                eq(commands.id, msg.payload.commandId),
+                eq(commands.edgeId, c.edgeId),
+                inArray(commands.status, ["queued", "sent"]),
+              ),
+            )
+            .returning(changed),
+        );
       case "cmd.progress": {
         const [progress] = await redactResults(c, msg.payload.commandId, [msg.payload.result]);
-        await db
+        const { index } = msg.payload.result;
+        // One entry per step the command has, however often the edge reports it.
+        const others = sql`(
+          SELECT coalesce(jsonb_agg(p), '[]'::jsonb)
+          FROM jsonb_array_elements(coalesce(${commands.result}->'progress', '[]'::jsonb)) p
+          WHERE (p->>'index')::int <> ${index}
+        )`;
+        const updated = await db
           .update(commands)
           .set({
-            result: sql`jsonb_set(coalesce(${commands.result}, '{}'::jsonb), '{progress}', coalesce(${commands.result}->'progress', '[]'::jsonb) || ${JSON.stringify([progress])}::jsonb)`,
+            result: sql`jsonb_set(coalesce(${commands.result}, '{}'::jsonb), '{progress}', ${others} || ${JSON.stringify([progress])}::jsonb)`,
           })
           .where(
             and(
               eq(commands.id, msg.payload.commandId),
               eq(commands.edgeId, c.edgeId),
               inArray(commands.status, ["sent", "acked"]),
+              sql`jsonb_array_length(${commands.operations}) > ${index}`,
             ),
-          );
-        return void notify(c, { kind: "command", id: msg.payload.commandId, edgeId: c.edgeId });
+          )
+          .returning(changed);
+        return commandChanged(c, updated);
       }
       case "cmd.result":
         return onCommandResult(c, msg.payload);
@@ -490,6 +583,13 @@ export function createGateway(deps: GatewayDeps): Gateway {
     return results.map((r) => driver.redactResult(ops[r.index], r));
   }
 
+  /** A command's own error repeats that of the step that failed it, so it is redacted like it. */
+  function shownError(r: Payload<"cmd.result">, redacted: OperationResult[]): string | null {
+    if (r.error === undefined) return null;
+    const step = r.results.findIndex((x) => !x.ok && x.error === r.error);
+    return (step < 0 ? r.error : redacted[step]!.error) ?? null;
+  }
+
   /** Counts finished commands and how long they took, from queued to finished. */
   async function recordFinished(ids: string[]) {
     if (!ids.length) return;
@@ -529,7 +629,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
         status: r.status,
         completedAt: new Date(),
         result: sql`coalesce(${commands.result}, '{}'::jsonb) || ${JSON.stringify({ results })}::jsonb`,
-        error: r.error ?? null,
+        error: shownError(r, results),
       })
       .where(
         and(
@@ -538,17 +638,66 @@ export function createGateway(deps: GatewayDeps): Gateway {
           inArray(commands.status, ["queued", "sent", "acked"]),
         ),
       )
-      .returning({ id: commands.id });
-    void notify(c, { kind: "command", id: r.commandId, edgeId: c.edgeId });
-    if (!updated.length) return;
-    await recordFinished([r.commandId]);
+      .returning(changed);
+    if (!updated.length && !(await takeLate(c, r, results))) return;
+    commandChanged(
+      c,
+      updated.length ? updated : await db.select(changed).from(commands).where(eq(commands.id, r.commandId)),
+    );
+    // Numbers and the route: neither may keep the follow-up from running.
+    if (updated.length)
+      await recordFinished([r.commandId]).catch((err: Error) =>
+        log.warn({ commandId: r.commandId, err: err.message }, "could not count the command"),
+      );
     await recordCommandRoute(db, redis, r).catch((err: Error) =>
       log.error({ commandId: r.commandId, err: err.message }, "could not record the route"),
     );
-    await onRepeaterCommandFinished(db, redis, r.commandId);
+    await settle(r.commandId);
   }
 
-  async function upsertNodes(c: Connection, radioId: string, nodes: DiscoveredNode[]) {
+  /**
+   * A result for a command this server had given up on, such as one kept in the edge's outbox while
+   * the link was down. It replaces the timeout, once. Returns whether it was taken.
+   */
+  async function takeLate(c: Connection, r: Payload<"cmd.result">, results: OperationResult[]) {
+    const taken = await db
+      .update(commands)
+      .set({
+        status: r.status,
+        completedAt: new Date(),
+        settledAt: null,
+        result: sql`coalesce(${commands.result}, '{}'::jsonb) || ${JSON.stringify({ results, late: true })}::jsonb`,
+        error: shownError(r, results),
+      })
+      .where(
+        and(
+          eq(commands.id, r.commandId),
+          eq(commands.edgeId, c.edgeId),
+          eq(commands.status, "timeout"),
+          eq(commands.error, NO_RESULT),
+          inArray(commands.kind, [...TAKEN_LATE]),
+        ),
+      )
+      .returning({ id: commands.id });
+    if (taken.length) log.info({ commandId: r.commandId, status: r.status }, "took a late result");
+    return taken.length > 0;
+  }
+
+  /** Runs a finished command's follow-up. A failure is logged; the sweeper tries again. */
+  async function settle(commandId: string) {
+    await settleCommand(db, redis, commandId).catch((err: Error) =>
+      log.error({ commandId, err: err.message }, "a command's follow-up failed; it will be tried again"),
+    );
+  }
+
+  async function upsertNodes(c: Connection, radioId: string, reported: DiscoveredNode[]) {
+    // One statement cannot write the same row twice: the last word on a node counts.
+    const nodes = [...new Map(reported.map((n) => [n.publicKey, n])).values()];
+    if (!take(c.nodes, nodes.length)) {
+      if (!c.nodesRefused) log.warn({ edgeId: c.edgeId }, "edge reports too many nodes; ignoring some");
+      c.nodesRefused = true;
+      return;
+    }
     const [radio] = await db
       .select({ id: radios.id })
       .from(radios)
@@ -578,14 +727,27 @@ export function createGateway(deps: GatewayDeps): Gateway {
           updatedAt: sql`excluded.updated_at`,
         },
       });
+    // Past the most a radio may have, those heard longest ago go; never one that was added.
+    await db.execute(sql`
+      DELETE FROM ${discoveredNodes} WHERE radio_id = ${radioId} AND public_key IN (
+        SELECT d.public_key FROM ${discoveredNodes} d
+        WHERE d.radio_id = ${radioId} AND NOT EXISTS (
+          SELECT 1 FROM ${repeaters} r WHERE r.radio_id = d.radio_id AND r.public_key = d.public_key
+        )
+        ORDER BY d.last_advert_at DESC NULLS LAST, d.updated_at DESC
+        OFFSET ${MAX_NODES_PER_RADIO}
+      )`);
     // An advert is the repeater's own word that it is alive.
+    const managed: string[] = [];
     for (const n of nodes.filter((x) => x.lastAdvertAt)) {
-      await db
+      const heard = await db
         .update(repeaters)
         .set({ lastSeenAt: sql`greatest(${repeaters.lastSeenAt}, ${new Date(n.lastAdvertAt!)})` })
-        .where(and(eq(repeaters.radioId, radioId), eq(repeaters.publicKey, n.publicKey)));
+        .where(and(eq(repeaters.radioId, radioId), eq(repeaters.publicKey, n.publicKey)))
+        .returning({ id: repeaters.id });
+      managed.push(...heard.map((h) => h.id));
     }
-    void notify(c, { kind: "radio", id: radioId, edgeId: c.edgeId });
+    void notify(c, { kind: "heard", id: radioId, edgeId: c.edgeId, repeaterIds: managed });
   }
 
   // ---- messages to the edge -------------------------------------------------------------
@@ -622,12 +784,15 @@ export function createGateway(deps: GatewayDeps): Gateway {
   }
 
   async function failCommand(c: Connection, commandId: string, error: string) {
-    await db
-      .update(commands)
-      .set({ status: "failed", completedAt: new Date(), error })
-      .where(and(eq(commands.id, commandId), inArray(commands.status, ["queued", "sent", "acked"])));
-    void notify(c, { kind: "command", id: commandId, edgeId: c.edgeId });
-    await onRepeaterCommandFinished(db, redis, commandId);
+    commandChanged(
+      c,
+      await db
+        .update(commands)
+        .set({ status: "failed", completedAt: new Date(), error })
+        .where(and(eq(commands.id, commandId), inArray(commands.status, ["queued", "sent", "acked"])))
+        .returning(changed),
+    );
+    await settle(commandId);
   }
 
   async function sendCommand(c: Connection, commandId: string, sealed?: SealedCommand) {
@@ -644,6 +809,8 @@ export function createGateway(deps: GatewayDeps): Gateway {
       .limit(1);
     if (!cmd || !cmd.radioId) return;
     const operations = sealed?.operations ?? (cmd.operations as Operation[]);
+    if (cmd.attempts > 0 && !(await holdApplyLock(redis, cmd)))
+      return failCommand(c, cmd.id, "Another settings change started in the meantime.");
     // A stored command with a redacted secret can only run with its sealed original.
     if (!sealed?.operations && JSON.stringify(operations).includes(REDACTED))
       return failCommand(c, cmd.id, "This command carried a secret and cannot be re-sent. Run it again.");
@@ -679,7 +846,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
         attempts: sql`${commands.attempts} + 1`,
       })
       .where(eq(commands.id, cmd.id));
-    void notify(c, { kind: "command", id: cmd.id, edgeId: c.edgeId });
+    commandChanged(c, [cmd]);
   }
 
   async function replayCommands(c: Connection) {
@@ -802,45 +969,88 @@ export function createGateway(deps: GatewayDeps): Gateway {
     }
   }, HEARTBEAT_INTERVAL_MS);
 
-  // Every replica sweeps; the updates are idempotent.
-  const sweeper = setInterval(() => {
-    void (async () => {
-      const timedOut = await db
+  const finished = {
+    id: commands.id,
+    edgeId: commands.edgeId,
+    repeaterId: commands.repeaterId,
+    requestedBy: commands.requestedBy,
+  };
+
+  async function sweepCommands() {
+    const timedOut = [
+      ...(await db
         .update(commands)
-        .set({ status: "timeout", completedAt: new Date(), error: "No result from the edge in time" })
+        .set({ status: "timeout", completedAt: new Date(), error: NO_RESULT })
         .where(
           and(
             inArray(commands.status, ["sent", "acked"]),
             sql`${commands.sentAt} + make_interval(secs => ${commands.timeoutMs} / 1000.0 + 10) < now()`,
           ),
         )
-        .returning({
-          id: commands.id,
-          edgeId: commands.edgeId,
-          requestedBy: commands.requestedBy,
-          repeaterId: commands.repeaterId,
-        });
-      const staleTests = await db
-        .update(radios)
-        .set({ status: "test_failed", lastTestError: "timeout: The edge did not answer the test in time" })
+        .returning(finished)),
+      // Never sent: the edge stayed away past the deadline, and a reconnect no longer replays it.
+      ...(await db
+        .update(commands)
+        .set({
+          status: "timeout",
+          completedAt: new Date(),
+          error: "The edge was offline, so this was not sent.",
+        })
         .where(
           and(
-            eq(radios.status, "testing"),
-            lt(radios.lastTestedAt, new Date(Date.now() - RADIO_TEST_DEADLINE_MS)),
+            eq(commands.status, "queued"),
+            sql`${commands.queuedAt} + make_interval(secs => ${commands.timeoutMs} / 1000.0 + 10) < now()`,
           ),
         )
-        .returning({ id: radios.id, ownerId: radios.ownerId, edgeId: radios.edgeId });
-      for (const t of staleTests)
-        await publishUserEvent(redis, t.ownerId, { kind: "radio", id: t.id, edgeId: t.edgeId });
-      await recordFinished(timedOut.map((t) => t.id));
-      for (const t of timedOut) {
-        void forgetTrace(redis, t.id);
-        if (t.requestedBy)
-          await publishUserEvent(redis, t.requestedBy, { kind: "command", id: t.id, edgeId: t.edgeId });
-        if (t.repeaterId) await onRepeaterCommandFinished(db, redis, t.id);
-      }
-    })().catch((err: Error) => log.warn({ err: err.message }, "sweep failed"));
+        .returning(finished)),
+    ];
+    await recordFinished(timedOut.map((t) => t.id)).catch((err: Error) =>
+      log.warn({ err: err.message }, "could not count the expired commands"),
+    );
+    // One at a time, and each on its own: a failure must not leave the others half done.
+    for (const t of timedOut) {
+      void forgetTrace(redis, t.id);
+      if (t.requestedBy)
+        void publishUserEvent(redis, t.requestedBy, {
+          kind: "command",
+          id: t.id,
+          edgeId: t.edgeId,
+          repeaterId: t.repeaterId,
+        }).catch(() => undefined);
+      await settle(t.id);
+    }
+    // Follow-ups that failed, or were cut short when a replica stopped.
+    for (const id of await unsettledCommands(db)) await settle(id);
+  }
+
+  // Every replica sweeps; the updates are idempotent.
+  let sweeping = false;
+  const sweeper = setInterval(() => {
+    if (sweeping) return;
+    sweeping = true;
+    const part = (name: string, work: () => Promise<void>) =>
+      work().catch((err: Error) => log.warn({ err: err.message, part: name }, "sweep failed"));
+    void Promise.all([
+      part("commands", sweepCommands),
+      part("edges", markLostEdges),
+      part("radio tests", sweepTests),
+    ]).finally(() => (sweeping = false));
   }, SWEEP_INTERVAL_MS);
+
+  async function sweepTests() {
+    const staleTests = await db
+      .update(radios)
+      .set({ status: "test_failed", lastTestError: "timeout: The edge did not answer the test in time" })
+      .where(
+        and(
+          eq(radios.status, "testing"),
+          lt(radios.lastTestedAt, new Date(Date.now() - RADIO_TEST_DEADLINE_MS)),
+        ),
+      )
+      .returning({ id: radios.id, ownerId: radios.ownerId, edgeId: radios.edgeId });
+    for (const t of staleTests)
+      await publishUserEvent(redis, t.ownerId, { kind: "radio", id: t.id, edgeId: t.edgeId });
+  }
   heartbeat.unref();
   sweeper.unref();
 
@@ -870,8 +1080,8 @@ export function createGateway(deps: GatewayDeps): Gateway {
           }),
       );
       await Promise.all(closing);
-      // Let detach() release presence before the caller closes Postgres and Redis.
-      await new Promise((r) => setTimeout(r, 50));
+      // Presence is released before the caller closes Postgres and Redis.
+      await Promise.all(detaching);
       wss.close();
     },
   };

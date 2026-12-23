@@ -232,6 +232,21 @@ export async function batteryReading(
     });
 }
 
+/** The repeater turned out to have no battery: its alert ends without a word, as it was never true. */
+export async function batteryGone(db: Database, repeaterId: string) {
+  await db
+    .update(alertStates)
+    .set({ active: false, clearedAt: new Date() })
+    .where(
+      and(
+        eq(alertStates.resourceType, "repeater"),
+        eq(alertStates.resourceId, repeaterId),
+        eq(alertStates.condition, "repeater.battery_low"),
+        eq(alertStates.active, true),
+      ),
+    );
+}
+
 const UNREACHABLE = "repeater.unreachable" satisfies NotificationEvent;
 
 /**

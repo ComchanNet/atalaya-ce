@@ -3,7 +3,7 @@ import { Search } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import { roleLabel, type Role } from "@atalaya/auth-policy";
-import { timeAgo } from "@/lib/format";
+import { TimeAgo } from "@/components/time-ago";
 import { statusOf, textTone } from "@/lib/repeater-status";
 import { cn } from "@/lib/utils";
 
@@ -173,15 +173,22 @@ export function RepeaterList({ items, selectedId }: { items: ListItem[]; selecte
               </span>
               <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                 <span className="flex items-baseline justify-between gap-2">
-                  <span className="truncate font-semibold text-foreground">{r.name}</span>
+                  <span className="min-w-0 font-semibold text-foreground [overflow-wrap:anywhere]">
+                    {r.name}
+                  </span>
                   <span className={cn("whitespace-nowrap text-xs font-medium", textTone[s.variant])}>
                     {s.label}
                   </span>
                 </span>
                 <span className="text-xs text-muted-foreground">
-                  {pending
-                    ? `Login sent via ${r.radioName} · waiting for reply`
-                    : `${r.firmwareVersion ? `v${r.firmwareVersion}` : "Firmware unknown"} · heard ${timeAgo(r.lastSeenAt ? new Date(r.lastSeenAt) : null)}`}
+                  {pending ? (
+                    `Login sent via ${r.radioName} · waiting for reply`
+                  ) : (
+                    <>
+                      {r.firmwareVersion ? `v${r.firmwareVersion}` : "Firmware unknown"} · heard{" "}
+                      <TimeAgo date={r.lastSeenAt} />
+                    </>
+                  )}
                 </span>
                 <span className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-foreground-2">
                   {r.batteryPct !== null ? (

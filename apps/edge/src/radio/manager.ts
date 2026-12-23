@@ -46,7 +46,7 @@ export function factoryFor(technology: TechnologyId): RuntimeFactory {
 
 const MAX_RESULT_BYTES = 16 * 1024;
 const COMPLETED_CACHE = 500;
-/** A password waits this long for its enroll command, then is dropped. */
+/** A password waits this long for its enroll command. With it, it is kept until the command ends. */
 const CREDENTIAL_TTL_MS = 2 * 60_000;
 /** Failures a step with `retry` is tried again after: no reply, or a radio that could not send. */
 const RETRIED: readonly string[] = ["timeout", "unreachable"];
@@ -87,6 +87,8 @@ export interface RadioHealth {
   state: RadioLinkState;
   /** When the radio entered this state (ms since the epoch). */
   since: number;
+  /** When it was last connected (or added), while it is not. Tries to reconnect do not reset it. */
+  downSince?: number;
   /** When the radio last sent anything, while connected. */
   lastHeardAt?: number;
   error?: string;
@@ -106,6 +108,7 @@ class RadioLink {
   #current: RadioRuntime | undefined;
   #stopped = false;
   #since = Date.now();
+  #downSince: number | undefined = Date.now();
   #checking = false;
   /** Set when the radio, on this firmware, would not sign: it is not asked again. */
   #cannotSign: { firmware: string | undefined; message: string } | undefined;
@@ -307,6 +310,7 @@ class RadioLink {
       radioId: this.spec.radioId,
       state: this.state,
       since: this.#since,
+      ...(this.#downSince ? { downSince: this.#downSince } : {}),
       ...(heard ? { lastHeardAt: heard } : {}),
       ...(this.error ? { error: this.error } : {}),
     };
@@ -315,6 +319,7 @@ class RadioLink {
   #setState(state: RadioLinkState, error?: string) {
     if (state === this.state && error === this.error) return;
     if (state !== this.state) this.#since = Date.now();
+    this.#downSince = state === "connected" ? undefined : (this.#downSince ?? Date.now());
     this.state = state;
     this.error = error;
     this.mgr.send("radio.status", {
@@ -359,7 +364,7 @@ export class RadioManager {
   version = 0;
   readonly #completed = new Map<string, Payload<"cmd.result">>();
   readonly #testing = new Set<string>();
-  /** commandId → admin password, for enroll commands only. Memory only; dropped after use. */
+  /** commandId → admin password, for enroll commands only. Memory only; dropped when they end. */
   readonly #credentials = new Map<string, { secret: string; timer: NodeJS.Timeout }>();
   readonly #check: RadioCheck;
   readonly #checkTimer: NodeJS.Timeout;
@@ -470,17 +475,16 @@ export class RadioManager {
   }
 
   /** Holds a repeater password for the enroll command that follows. Never logged or written. */
-  setCredential(commandId: string, secret: string): void {
+  setCredential(commandId: string, secret: string, keepMs = CREDENTIAL_TTL_MS): void {
     this.#dropCredential(commandId);
-    const timer = setTimeout(() => this.#credentials.delete(commandId), CREDENTIAL_TTL_MS);
+    const timer = setTimeout(() => this.#credentials.delete(commandId), keepMs);
     timer.unref();
     this.#credentials.set(commandId, { secret, timer });
   }
 
-  #takeCredential(commandId: string): string | undefined {
-    const c = this.#credentials.get(commandId);
-    this.#dropCredential(commandId);
-    return c?.secret;
+  /** How many passwords the edge holds now. */
+  get passwordsHeld(): number {
+    return this.#credentials.size;
   }
 
   #dropCredential(commandId: string) {
@@ -518,19 +522,24 @@ export class RadioManager {
       () => controller.abort({ type: "timeout" } satisfies AbortReason),
       req.timeoutMs,
     );
-    // Taken now, so a password never outlives the command it came with.
-    const secret = req.operations.some((o) => o.kind === "enrol")
-      ? this.#takeCredential(req.commandId)
-      : undefined;
+    // The password is needed again when a login gets no reply. It goes when the command ends, and
+    // at its time limit at the latest.
+    const secret = this.#credentials.get(req.commandId)?.secret;
+    if (secret !== undefined) {
+      if (req.operations.some((o) => o.kind === "enrol"))
+        this.setCredential(req.commandId, secret, req.timeoutMs);
+      else this.#dropCredential(req.commandId);
+    }
     const position = link.queue.push({
       id: req.commandId,
       priority: req.priority,
       controller,
       run: async (signal) => {
         try {
-          await this.#run(link, req, signal, secret);
+          await this.#run(link, req, signal);
         } finally {
           clearTimeout(timer);
+          this.#dropCredential(req.commandId);
         }
       },
     });
@@ -542,12 +551,7 @@ export class RadioManager {
       if (l.queue.cancel(commandId, { type: "cancelled" } satisfies AbortReason)) return;
   }
 
-  async #run(
-    link: RadioLink,
-    req: Payload<"cmd.request">,
-    signal: AbortSignal,
-    secret: string | undefined,
-  ): Promise<void> {
+  async #run(link: RadioLink, req: Payload<"cmd.request">, signal: AbortSignal): Promise<void> {
     const results: OperationResult[] = [];
     let optionalTimeouts = 0;
     const route = await this.#routeBefore(link, req, signal);
@@ -586,12 +590,11 @@ export class RadioManager {
               this.send("node.discovered", { radioId: req.radioId, nodes: batch });
             data = { nodes: nodes.length };
           } else {
-            data = await runtime.execute(
-              req.target?.publicKey,
-              op,
-              signal,
-              op.kind === "enrol" && secret ? { secret } : undefined,
-            );
+            const secret = op.kind === "enrol" ? this.#credentials.get(req.commandId)?.secret : undefined;
+            data = await runtime.execute(req.target?.publicKey, op, signal, {
+              ...(secret ? { secret } : {}),
+              ...(retry ? { attempt } : {}),
+            });
           }
           if (JSON.stringify(data ?? null).length > MAX_RESULT_BYTES) data = { truncated: true };
           result = { index, ok: true, data, durationMs: Date.now() - started };

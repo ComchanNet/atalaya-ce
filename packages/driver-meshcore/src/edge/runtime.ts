@@ -52,6 +52,9 @@ import {
 } from "./frames";
 import { TRANSPORT_ERROR, TRANSPORT_OPEN } from "./transports";
 
+/** How long after an unknown node's advert the contacts are read again. Tests shorten it. */
+export const CONTACT_REFRESH = { afterMs: 2_000 };
+
 export interface MeshcoreOptions {
   /** Creates the (unopened) connection for a transport. */
   createConnection(transport: TransportConfig): Connection;
@@ -196,7 +199,11 @@ class MeshcoreRadio implements RadioRuntime {
   readonly #sessions = new Map<string, number>();
   /** Sender timestamps must increase per repeater, or it drops the command as a replay. */
   readonly #lastTs = new Map<string, number>();
-  readonly #replies = new Map<string, (text: string) => void>();
+  /** Who waits for a repeater's CLI reply, and the tag that reply carries. */
+  readonly #replies = new Map<string, { tag: string | undefined; resolve: (text: string) => void }>();
+  /** The last tagged line to each repeater. */
+  readonly #lastLine = new Map<string, { command: string; tag: string }>();
+  #tags = Math.floor(Math.random() * 36 ** 2);
   #conn: Connection | undefined;
   #selfKey = "";
   #closing = false;
@@ -511,7 +518,7 @@ class MeshcoreRadio implements RadioRuntime {
         },
         () => undefined,
       );
-    }, 2000);
+    }, CONTACT_REFRESH.afterMs);
     this.#refreshTimer.unref();
   }
 
@@ -555,7 +562,26 @@ class MeshcoreRadio implements RadioRuntime {
 
   #onMessage(m: ContactMessage) {
     if (m.txtType !== TXT_CLI) return;
-    this.#replies.get(hex(m.pubKeyPrefix))?.(m.text);
+    const waiting = this.#replies.get(hex(m.pubKeyPrefix));
+    if (!waiting) return;
+    const tag = TAGGED.exec(m.text)?.[1];
+    // A late reply to an earlier command carries that one's tag, not this one's.
+    if (tag === waiting.tag) waiting.resolve(tag ? m.text.slice(tag.length + 1) : m.text);
+  }
+
+  /**
+   * The tag of a CLI line, which the repeater puts in front of its reply ("ab|"). Firmware does so
+   * from v1.9 on, the oldest that can be enrolled. A line sent again keeps its tag: a late reply to
+   * the first try answers it too. Undefined when the line has no room for one.
+   */
+  #tag(id: string, command: string, again: boolean): string | undefined {
+    if (command.length < 2 || Buffer.byteLength(command) + 3 > MAX_TEXT) return undefined;
+    const last = this.#lastLine.get(id);
+    if (again && last?.command === command) return last.tag;
+    this.#tags = (this.#tags + 1) % 36 ** 2;
+    const tag = this.#tags.toString(36).padStart(2, "0");
+    this.#lastLine.set(id, { command, tag });
+    return tag;
   }
 
   // ---- contacts --------------------------------------------------------------------------
@@ -658,17 +684,17 @@ class MeshcoreRadio implements RadioRuntime {
    * Sends a request and waits for the radio to confirm it went out (RESP_CODE_SENT); returns the
    * radio's estimate for the reply. A companion busy on the air may not confirm in time (one that
    * also repeats traffic missed 15 s once, then sent the same login at once): when the radio still
-   * answers, the request goes once more. One that does not answer fails at once. Logins and CLI
-   * commands are safe to repeat: a reply lost on the air already sends them again.
+   * answers, the request goes once more. One that does not answer fails at once. Not with `once`:
+   * the caller tries again itself, or the request must not go out twice.
    */
-  async #sendConfirmed(conn: Connection, send: () => Promise<void>, signal: AbortSignal) {
+  async #sendConfirmed(conn: Connection, send: () => Promise<void>, signal: AbortSignal, once = false) {
     for (let attempt = 0; ; attempt++) {
       const sent = this.#sent(conn, signal);
       try {
         await send();
         return await sent.promise;
       } catch (err) {
-        if (attempt > 0 || signal.aborted || !(err instanceof Unconfirmed)) throw err;
+        if (once || attempt > 0 || signal.aborted || !(err instanceof Unconfirmed)) throw err;
         await this.ping(AbortSignal.any([signal, AbortSignal.timeout(10_000)])).catch(() => {
           throw err;
         });
@@ -701,7 +727,7 @@ class MeshcoreRadio implements RadioRuntime {
     );
   }
 
-  async #login(key: Uint8Array, password: string, signal: AbortSignal): Promise<LoginReply> {
+  async #login(key: Uint8Array, password: string, signal: AbortSignal, once = false): Promise<LoginReply> {
     const conn = this.#link();
     const prefix = hex(key.subarray(0, 6));
     const reply = nextFrame(
@@ -714,7 +740,7 @@ class MeshcoreRadio implements RadioRuntime {
       signal,
     );
     try {
-      const s = await this.#sendConfirmed(conn, () => conn.sendCommandSendLogin(key, password), signal);
+      const s = await this.#sendConfirmed(conn, () => conn.sendCommandSendLogin(key, password), signal, once);
       if (s.err) throw new OperationError("unreachable", "The radio refused to send the login.");
       return await within(
         reply.promise,
@@ -727,15 +753,16 @@ class MeshcoreRadio implements RadioRuntime {
     }
   }
 
-  /** A blank-password admin login, unless one succeeded recently. */
-  async #session(key: Uint8Array, signal: AbortSignal, force = false): Promise<void> {
+  /** A blank-password admin login, unless one succeeded recently. `once`: the caller tries again. */
+  async #session(key: Uint8Array, signal: AbortSignal, force = false, once = false): Promise<void> {
     const id = hex(key);
     const last = this.#sessions.get(id);
     if (!force && last && Date.now() - last < this.opts.sessionTtlMs) return;
     this.#sessions.delete(id);
     let reply: LoginReply;
     try {
-      reply = await this.#again(() => this.#login(key, "", signal));
+      const login = () => this.#login(key, "", signal, once);
+      reply = await (once ? login() : this.#again(login));
     } catch (err) {
       if (err instanceof OperationError && err.code === "timeout")
         throw new OperationError(
@@ -766,7 +793,7 @@ class MeshcoreRadio implements RadioRuntime {
     command: string,
     signal: AbortSignal,
     attempt: number,
-    awaitReply = true,
+    { awaitReply = true, once = false, tagged = true } = {},
   ): Promise<string> {
     const conn = this.#link();
     const id = hex(key);
@@ -775,24 +802,27 @@ class MeshcoreRadio implements RadioRuntime {
       throw new OperationError("error", "Another command to this repeater is still running.");
     let resolveReply!: (text: string) => void;
     const replied = new Promise<string>((r) => (resolveReply = r));
-    if (awaitReply) this.#replies.set(prefix, resolveReply);
+    const tag = awaitReply && tagged ? this.#tag(id, command, attempt > 0) : undefined;
+    if (awaitReply) this.#replies.set(prefix, { tag, resolve: resolveReply });
+    const line = tag ? `${tag}|${command}` : command;
     try {
       // A message sent again needs a fresh timestamp, or the repeater drops it as a replay.
       const s = await this.#sendConfirmed(
         conn,
-        () => conn.sendCommandSendTxtMsg(TXT_CLI, attempt, this.#nextTimestamp(id), key, command),
+        () => conn.sendCommandSendTxtMsg(TXT_CLI, attempt, this.#nextTimestamp(id), key, line),
         signal,
+        once,
       );
       if (s.err) throw new OperationError("unreachable", "The radio refused to send the command.");
       if (!awaitReply) return "sent";
       return await within(
         replied,
         this.#replyWindow(s.estTimeoutMs),
-        () => new OperationError("timeout", `No reply to "${command.split(/\s+/).slice(0, 2).join(" ")}".`),
+        () => new OperationError("timeout", `No reply to "${nameOf(command)}".`),
         signal,
       );
     } finally {
-      if (this.#replies.get(prefix) === resolveReply) this.#replies.delete(prefix);
+      if (this.#replies.get(prefix)?.resolve === resolveReply) this.#replies.delete(prefix);
     }
   }
 
@@ -810,13 +840,28 @@ class MeshcoreRadio implements RadioRuntime {
     }
   }
 
-  /** CLI with one retry after a fresh login: a lost reply and an expired session look the same. */
-  async #cli(key: Uint8Array, command: string, signal: AbortSignal): Promise<string> {
+  /**
+   * CLI, tried again after a fresh login: a lost reply and an expired session look the same. With
+   * `attempt` the caller does the trying. A line that must not be repeated is sent once whatever
+   * happens: a repeater that is erasing itself does not reply either.
+   */
+  async #cli(
+    key: Uint8Array,
+    op: Extract<Operation, { kind: "cli" }>,
+    signal: AbortSignal,
+    attempt?: number,
+  ): Promise<string> {
+    const { command } = op;
+    if (attempt !== undefined) {
+      await this.#session(key, signal, attempt > 0, true);
+      return this.#cliOnce(key, command, signal, attempt, { once: true });
+    }
     await this.#session(key, signal);
+    const once = !meshcore.repeatable(op);
     try {
-      return await this.#cliOnce(key, command, signal, 0);
+      return await this.#cliOnce(key, command, signal, 0, { once });
     } catch (err) {
-      if (!(err instanceof OperationError) || err.code !== "timeout") throw err;
+      if (once || !(err instanceof OperationError) || err.code !== "timeout") throw err;
       await this.#session(key, signal, true);
       return this.#cliOnce(key, command, signal, 1);
     }
@@ -831,23 +876,28 @@ class MeshcoreRadio implements RadioRuntime {
     const conn = this.#link();
     if (op.kind === "discover") return this.discoverNodes(signal);
     const key = await this.#contact(target, signal);
+    const attempt = opts?.attempt;
+    const once = attempt !== undefined;
     switch (op.kind) {
       case "login": {
         if (op.role === "admin") {
-          await this.#session(key, signal, true);
+          await this.#session(key, signal, true, once);
           return { role: "admin" };
         }
-        const r = await this.#login(key, "", signal);
+        const r = await this.#login(key, "", signal, once);
         if (!r.ok) throw new OperationError("auth", "The repeater refused a blank-password login.");
         if (r.admin) this.#sessions.set(hex(key), Date.now());
         return { role: r.admin ? "admin" : "guest" };
       }
       case "cli": {
-        const reply = await this.#cli(key, op.command, signal);
+        const reply = await this.#cli(key, op, signal, meshcore.repeatable(op) ? attempt : undefined);
         const kind = classifyReply(reply);
-        if (kind === "unsupported") throw new OperationError("unsupported", reply.slice(0, 300));
-        if (kind === "error") throw new OperationError("error", reply.slice(0, 300));
-        return reply;
+        // A reply that repeats a password goes no further than this: not to the log or the outbox.
+        const shown = meshcore.redactResult(op, { index: 0, ok: true, data: reply, durationMs: 0 })
+          .data as string;
+        if (kind === "unsupported") throw new OperationError("unsupported", shown.slice(0, 300));
+        if (kind === "error") throw new OperationError("error", shown.slice(0, 300));
+        return shown;
       }
       case "status": {
         const stats = await abortable(conn.getStatus(key, 3000), signal).catch((err: unknown) => {
@@ -896,11 +946,11 @@ class MeshcoreRadio implements RadioRuntime {
         return this.#neighbours(key, op, signal);
       case "reboot":
         await this.#session(key, signal);
-        await this.#cliOnce(key, "reboot", signal, 0, false);
+        await this.#cliOnce(key, "reboot", signal, 0, { awaitReply: false, once: true });
         this.#sessions.delete(hex(key));
         return "sent";
       case "enrol":
-        return this.#enrol(key, opts?.secret, signal);
+        return this.#enrol(key, opts?.secret, signal, once);
     }
   }
 
@@ -981,7 +1031,12 @@ class MeshcoreRadio implements RadioRuntime {
         try {
           if (attempt > 0) await this.#session(key, signal, true);
           const req = neighboursRequest(count, offset, prefixBytes, Math.floor(Math.random() * 2 ** 32));
-          const s = await this.#sendConfirmed(conn, () => conn.sendCommandSendBinaryReq(key, req), signal);
+          const s = await this.#sendConfirmed(
+            conn,
+            () => conn.sendCommandSendBinaryReq(key, req),
+            signal,
+            true,
+          );
           if (s.err)
             throw new OperationError("unreachable", "The radio refused to send the neighbors request.");
           tags.add(s.tag);
@@ -1074,14 +1129,14 @@ class MeshcoreRadio implements RadioRuntime {
    * the repeater's access list, then confirm a blank-password login gets admin rights. The
    * password lives only in this call.
    */
-  async #enrol(key: Uint8Array, secret: string | undefined, signal: AbortSignal) {
+  async #enrol(key: Uint8Array, secret: string | undefined, signal: AbortSignal, once: boolean) {
     const id = hex(key);
     if (!secret)
       throw new OperationError("auth", "The admin password did not reach the edge. Enter it again.");
     let login: LoginReply;
     try {
       const password = secret;
-      login = await this.#again(() => this.#login(key, password, signal));
+      login = await this.#again(() => this.#login(key, password, signal, once));
     } catch (err) {
       if (err instanceof OperationError && err.code === "timeout")
         throw new OperationError(
@@ -1099,7 +1154,10 @@ class MeshcoreRadio implements RadioRuntime {
       );
     this.#sessions.set(id, Date.now());
 
-    const ver = await this.#again((attempt) => this.#cliOnce(key, "ver", signal, attempt));
+    // Without a tag: firmware too old to be enrolled may not know them, and has to say so.
+    const ver = await this.#again((attempt) =>
+      this.#cliOnce(key, "ver", signal, attempt, { once, tagged: false }),
+    );
     const firmware = firmwareFromVer(ver);
     const check = meshcore.checkFirmware("node", firmware);
     if (!check.ok) throw new OperationError("unsupported", check.message);
@@ -1107,11 +1165,11 @@ class MeshcoreRadio implements RadioRuntime {
     // Older builds may not know setperm; the admin login itself may already have saved the radio.
     // The blank-password login below is what decides.
     const setperm = await this.#again((attempt) =>
-      this.#cliOnce(key, `setperm ${this.#selfKey} ${ACL_ADMIN}`, signal, attempt),
+      this.#cliOnce(key, `setperm ${this.#selfKey} ${ACL_ADMIN}`, signal, attempt, { once }),
     ).catch((err: Error) => err.message);
 
     this.#sessions.delete(id);
-    const verify = await this.#again(() => this.#login(key, "", signal)).catch(() => null);
+    const verify = await this.#again(() => this.#login(key, "", signal, once)).catch(() => null);
     if (!verify?.ok || !verify.admin) {
       throw new OperationError(
         "untrusted",
@@ -1133,6 +1191,17 @@ class MeshcoreRadio implements RadioRuntime {
  * at once: a real one took 8 s to confirm a send.
  */
 const ROUTE_READ_MS = 8000;
+
+/** The most text one message carries (MAX_TEXT_LEN in the firmware). */
+const MAX_TEXT = 160;
+/** A CLI reply with the tag of the line it answers. */
+const TAGGED = /^([0-9a-z]{2})\|/;
+
+/** A CLI line in an error: its first two words, never a password. */
+function nameOf(command: string): string {
+  const shown = meshcore.redact({ kind: "cli", command });
+  return (shown.kind === "cli" ? shown.command : command).trim().split(/\s+/).slice(0, 2).join(" ");
+}
 
 /** The radio did not confirm it sent a request. */
 class Unconfirmed extends OperationError {

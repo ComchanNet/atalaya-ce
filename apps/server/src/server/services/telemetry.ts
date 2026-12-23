@@ -100,9 +100,12 @@ export async function recordTelemetry(
   const failed = results.find((r) => !r.ok);
   const outcome: TelemetryOutcome = status?.ok
     ? "ok"
-    : cmd.status === "timeout" || failed?.code === "timeout"
-      ? "timeout"
-      : "error";
+    : !cmd.sentAt
+      ? // It never left the server: that says nothing about the repeater.
+        "edge_offline"
+      : cmd.status === "timeout" || failed?.code === "timeout"
+        ? "timeout"
+        : "error";
   const at = cmd.completedAt ?? new Date();
   const t =
     outcome === "ok"
@@ -154,35 +157,6 @@ export function healthOf(lastOkAt: Date | null | undefined, intervalMin: number,
   if (age <= 24 * 3_600_000) return "stale";
   return "offline";
 }
-
-// Single-cell lithium battery: resting voltage to approximate charge.
-const LIPO: [number, number][] = [
-  [3.0, 0],
-  [3.3, 5],
-  [3.5, 10],
-  [3.6, 20],
-  [3.7, 40],
-  [3.8, 60],
-  [3.9, 75],
-  [4.0, 85],
-  [4.1, 95],
-  [4.2, 100],
-];
-
-/** Estimated charge of a single-cell lithium battery from its voltage. */
-export function batteryPercent(mv: number | null | undefined): number | null {
-  if (mv === null || mv === undefined || mv <= 0) return null;
-  const v = mv / 1000;
-  if (v <= LIPO[0]![0]) return 0;
-  for (let i = 1; i < LIPO.length; i++) {
-    const [v1, p1] = LIPO[i]!;
-    const [v0, p0] = LIPO[i - 1]!;
-    if (v <= v1) return Math.round(p0 + ((v - v0) / (v1 - v0)) * (p1 - p0));
-  }
-  return 100;
-}
-
-export const LOW_BATTERY_PERCENT = 20;
 
 export interface LatestTelemetry {
   lastOk: typeof telemetrySamples.$inferSelect | null;

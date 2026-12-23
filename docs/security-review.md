@@ -2,7 +2,11 @@
 
 Reviewed 17 December 2026, before the first release. It covers the server, the edge client, the
 edge protocol and the container images. Anything fixed during the review is marked **fixed**, and
-anything accepted is marked **accepted**, with the reason.
+anything accepted is marked **accepted**, with the reason. [A second look](#december-2026-a-second-look)
+found that the first had been too kind to the audit log and to how passwords are handled; the table
+below says what holds now.
+
+To report a problem, see the [security policy](../SECURITY.md).
 
 ## What Atalaya protects
 
@@ -16,17 +20,17 @@ anything accepted is marked **accepted**, with the reason.
 
 ## Design controls
 
-| Area               | Control                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Sign-in            | Better Auth with usernames, no sign-up. Accounts are created by site admins, and the first admin password is generated at startup. Passwords are hashed with scrypt. Sign-in is rate limited per IP through Redis. Session cookies are `HttpOnly` and `SameSite=Lax`, and `Secure` over HTTPS.                                                                                                                                 |
-| Authorization      | Every Server Action and route starts by resolving the session (`actionCtx`, `requireUser`, `requireSiteAdmin`). Repeater access goes through `requireRepeater(ctx, id, capability)`. A missing role gives "not found", so a probe learns nothing. Capabilities are tested in `packages/auth-policy` (31 tests).                                                                                                                |
-| Repeater passwords | A password the user enters is sealed with AES-256-GCM, bound to the command id. It is unsealed only on the replica that holds the edge, and sent once in `credential.set` just before its command. The edge keeps it in memory for that one command. Stored command operations are redacted by the driver, and replies that echo a password (`get guest.password`, `password …`) are redacted before they are stored or shown. |
-| Edge keys          | 256 random bits. Only a SHA-256 hash and an 8-character prefix are stored, and the key is shown once. Revoking or rotating a key closes the edge's connection within a second on every replica. Failed handshakes are limited per IP (429).                                                                                                                                                                                    |
-| Edge protocol      | Every frame is validated against a zod schema and is at most 64 KiB (`maxPayload`). Binary frames are refused. Every message an edge sends (results, acks, test results, link status, discovered nodes, trust reports) is matched against rows that belong to that edge, so an edge cannot report on another edge's commands or radios.                                                                                        |
-| Remote CLI         | Only owners and admins of a repeater can use it. Lines are a single printable line of at most 160 characters. Dangerous commands (`reboot`, `erase`, `set tx`, …) need the repeater's name typed, and each user may send 30 lines a minute.                                                                                                                                                                                    |
-| Audit              | `audit_events` is append-only (a trigger rejects UPDATE and DELETE) and hash-chained. The whole chain is checked every night, and site admins can check it on demand.                                                                                                                                                                                                                                                          |
-| Browser            | A nonce-based CSP with `strict-dynamic`, no inline script, `frame-ancestors 'none'`, `form-action 'self'`, HSTS over HTTPS, `nosniff`, a strict referrer policy, COOP and CORP `same-origin`, and a Permissions-Policy that denies the camera, microphone, geolocation, USB and serial. Server Actions check the Origin header (Next.js).                                                                                      |
-| Containers         | Non-root (`node`, uid 1000). tini runs as PID 1. Both images run with a read-only root filesystem and no Linux capabilities (verified). Multi-arch images get signatures, an SBOM, provenance and a vulnerability scan in CI (see the release workflow).                                                                                                                                                                       |
+| Area               | Control                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Sign-in            | Better Auth with usernames, no sign-up. Accounts are created and changed only through the Users page (Better Auth's own admin endpoints are closed, and no one can sign in as someone else), and the first admin password is generated at startup. Passwords are hashed with scrypt. Sign-in is rate limited per IP through Redis. Session cookies are `HttpOnly` and `SameSite=Lax`, and `Secure` over HTTPS.                                                                                          |
+| Authorization      | Every Server Action and route starts by resolving the session (`actionCtx`, `requireUser`, `requireSiteAdmin`). Repeater access goes through `requireRepeater(ctx, id, capability)`. A missing role gives "not found", so a probe learns nothing. Capabilities are tested in `packages/auth-policy` (31 tests).                                                                                                                                                                                         |
+| Repeater passwords | A password the user enters is sealed with AES-256-GCM, bound to the command id. It is unsealed only on the replica that holds the edge, and sent once in `credential.set` just before its command. The edge keeps it in memory for that one command. Stored command operations are redacted by the driver, and replies and errors that echo a password (`get guest.password`, `password …`) are redacted on the edge, and again on the server for older edges, before they are stored, logged or shown. |
+| Edge keys          | 256 random bits. Only a SHA-256 hash and an 8-character prefix are stored, and the key is shown once. Revoking or rotating a key closes the edge's connection within a second on every replica. Failed handshakes are limited per IP (429).                                                                                                                                                                                                                                                             |
+| Edge protocol      | Every frame is validated against a zod schema and is at most 64 KiB (`maxPayload`). Binary frames are refused. Every message an edge sends (results, acks, test results, link status, discovered nodes, trust reports) is matched against rows that belong to that edge, so an edge cannot report on another edge's commands or radios.                                                                                                                                                                 |
+| Remote CLI         | Only owners and admins of a repeater can use it. Lines are a single printable line of at most 160 characters. Dangerous commands (`reboot`, `erase`, `set tx`, …) need the repeater's name typed, as do the same settings in the form, which editors cannot change, and each user may send 30 lines a minute.                                                                                                                                                                                           |
+| Audit              | `audit_events` is append-only (a trigger rejects UPDATE and DELETE) and hash-chained. The whole chain is checked every night, with the newest entry of the last check, and site admins can check it on demand. It shows changes made through the application or by accident. It is no proof against someone with the database password: see [What the audit log proves](operations.md#what-the-audit-log-proves).                                                                                       |
+| Browser            | A nonce-based CSP with `strict-dynamic`, no inline script, `frame-ancestors 'none'`, `form-action 'self'`, HSTS over HTTPS, `nosniff`, a strict referrer policy, COOP and CORP `same-origin`, and a Permissions-Policy that denies the camera, microphone, geolocation, USB and serial. Server Actions check the Origin header (Next.js).                                                                                                                                                               |
+| Containers         | Non-root (`node`, uid 1000). tini runs as PID 1. Both images run with a read-only root filesystem and no Linux capabilities (verified). Multi-arch images get signatures, an SBOM, provenance and a vulnerability scan in CI (see the release workflow).                                                                                                                                                                                                                                                |
 
 ## Findings
 
@@ -120,6 +124,31 @@ it. They are validated for shape and size and rendered as text (React escaping, 
 defusing in exports), but their content is believed. A hostile edge owner can only falsify
 readings about their own repeaters.
 
+## December 2026: a second look
+
+An outside review of the public repository, and a check of each point, led to these fixes:
+
+- **Better Auth's admin endpoints were reachable.** A site admin could sign in as another user or
+  change accounts without an audit entry. They are closed.
+- **A repeater password could be kept in plain text.** When a `password` line got no reply, the error
+  quoted it, in the edge's log, its outbox and the database. Both sides redact it now, and a migration
+  cleans stored errors.
+- **Editors could cut a repeater off** through TX power, repeating and the flood hop limit. These need
+  the admin role and the repeater's name.
+- **The audit check missed entries removed from the end.** It remembers the newest entry of the last
+  check. What it still cannot show is now written down.
+- **A resend could repeat a dangerous command.** `erase` and `start ota` are sent once, every other
+  line at most four times.
+- **An edge could fill the database** with heard nodes or progress entries. Both have limits, and old
+  records are removed.
+- **Editors saw other people's IP addresses** in the activity export, and sharing revealed whether an
+  account exists.
+- **The example deployment** left Redis without a password, put everyone behind Caddy's address in the
+  rate limits unless a setting was added by hand, and followed `latest`.
+
+Accepted for now: any admin of a repeater can use its CLI, which can also set its passwords, so give
+that role only to people you would trust with the repeater.
+
 ## Checked with no finding
 
 - CSRF: Server Actions check the Origin header. The three GET routes (`/api/health`,
@@ -134,6 +163,7 @@ readings about their own repeaters.
 
 ## Before and after each release
 
-- CI fails the release on Trivy findings rated HIGH or CRITICAL that have a fix available.
+- CI fails pull requests and `main` on Trivy findings rated HIGH or CRITICAL that have a fix
+  available.
 - `pnpm audit --prod` before tagging, with any new advisory triaged here.
 - Re-run the load test when the protocol or the command path changes.

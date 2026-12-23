@@ -1,8 +1,10 @@
 import type { StoredRoute, telemetrySamples } from "@atalaya/db";
-import { timeAgo } from "@/lib/format";
+import { batteryPercent, type BatteryType } from "@/lib/battery";
+import type { ReactNode } from "react";
+import { TimeAgo } from "@/components/time-ago";
+import type { Digits } from "@/lib/locale";
 import { statusOf } from "@/lib/repeater-status";
 import { formatMeasure, type UnitSystem } from "@/lib/units";
-import { batteryPercent } from "@/server/services/telemetry";
 
 type Sample = typeof telemetrySamples.$inferSelect;
 
@@ -15,6 +17,7 @@ export function CurrentState({
   radioName,
   sample,
   units,
+  digits,
 }: {
   repeater: {
     publicKey: string;
@@ -23,29 +26,36 @@ export function CurrentState({
     status: string;
     lastSeenAt: Date | null;
     route: StoredRoute | null;
+    battery: BatteryType;
   };
   radioName: string;
   /** The newest good telemetry sample, if any. */
   sample: Sample | null;
   units: UnitSystem;
+  /** Writes numbers as the viewer's locale does. */
+  digits: Digits;
 }) {
   const none = { value: "—", sub: "no reading yet" };
-  const read = (value: number | null | undefined, show: (v: number) => string, sub: string) =>
+  const read = (value: number | null | undefined, show: (v: number) => string, sub: ReactNode) =>
     sample && value !== null && value !== undefined ? { value: show(value), sub } : none;
-  const charge = batteryPercent(sample?.batteryMv);
+  const charge = batteryPercent(sample?.batteryMv, rep.battery);
   const hops = hopsOf(rep.route);
-  const stats: { label: string; value: string; sub: string }[] = [
+  const stats: { label: string; value: ReactNode; sub: ReactNode }[] = [
     {
       label: "Battery",
       ...read(
         sample?.batteryMv,
-        (mv) => `${(mv / 1000).toFixed(2)} V`,
-        charge === null ? "charge unknown" : `${charge}% charge`,
+        (mv) => `${digits(mv / 1000, 2)} V`,
+        rep.battery === "none"
+          ? "external power"
+          : charge === null
+            ? "charge unknown"
+            : `about ${charge}% charge`,
       ),
     },
     {
       label: "Temperature",
-      ...read(sample?.temperatureC, (c) => formatMeasure("temperature", c, units), "board sensor"),
+      ...read(sample?.temperatureC, (c) => formatMeasure("temperature", c, units, 1, digits), "board sensor"),
     },
     { label: "Uptime", ...read(sample?.uptimeS, uptime, "since last reboot") },
     {
@@ -55,12 +65,20 @@ export function CurrentState({
         (v) => `${v} dBm`,
         sample?.lastSnr === null || sample?.lastSnr === undefined
           ? "SNR unknown"
-          : `SNR ${sample.lastSnr} dB`,
+          : `SNR ${digits(sample.lastSnr, 1)} dB`,
       ),
     },
     {
       label: "Noise floor",
-      ...read(sample?.noiseFloor, (v) => `${v} dBm`, sample ? `read ${timeAgo(sample.collectedAt)}` : ""),
+      ...read(
+        sample?.noiseFloor,
+        (v) => `${v} dBm`,
+        sample ? (
+          <>
+            read <TimeAgo date={sample.collectedAt} />
+          </>
+        ) : null,
+      ),
     },
     {
       label: "Hops",
@@ -73,11 +91,11 @@ export function CurrentState({
     },
     {
       label: "Packets",
-      ...read(sample?.packetsRecv, (n) => n.toLocaleString("en-US"), "received in total"),
+      ...read(sample?.packetsRecv, (n) => digits(n, 0), "received in total"),
     },
     {
       label: "Last heard",
-      value: rep.lastSeenAt ? timeAgo(rep.lastSeenAt) : "never",
+      value: <TimeAgo date={rep.lastSeenAt} />,
       sub: statusOf(rep.status).label.toLowerCase(),
     },
   ];

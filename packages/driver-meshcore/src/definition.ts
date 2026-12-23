@@ -134,7 +134,11 @@ const SECRET_REPLY = /^(password\b|(get|set)\s+guest\.password\b)/i;
  */
 const NOT_REPEATED = /^(reboot|erase|start\s+ota)\b/i;
 const DANGEROUS_COMMANDS =
-  /^(reboot|erase|start\s+ota|password\b|setperm\b|set\s+(radio|freq|bw|sf|cr|repeat|tx|flood\.max)\b|clear\s+stats|region\s+load\b)/i;
+  /^(reboot|erase|start\s+ota|password\b|setperm\b|set\s+(freq|bw|sf|cr)\b|clear\s+stats|region\s+load\b)/i;
+/** Settings the form asks to confirm, by CLI name: `set` lines for them are as dangerous. */
+const DANGEROUS_SETTINGS = new Set(
+  FIELDS.filter((f) => f.danger === "dangerous").flatMap((f) => f.names.map((n) => n.name.toLowerCase())),
+);
 
 export const meshcore: TechnologyDefinition = {
   id: "meshcore",
@@ -386,10 +390,18 @@ export const meshcore: TechnologyDefinition = {
   redactResult(op, result) {
     if (op?.kind !== "cli" || !SECRET_REPLY.test(op.command.trim())) return result;
     const hide = (v: unknown) => (typeof v === "string" ? REDACTED : v);
+    // Older edges name the line, password included, when it gets no reply. The other codes here
+    // come with the edge's own words; anything else may be the repeater's.
+    const error =
+      result.code === "timeout"
+        ? "No reply."
+        : ["unreachable", "untrusted", "auth"].includes(result.code ?? "")
+          ? result.error
+          : REDACTED;
     return {
       ...result,
       ...(result.data !== undefined ? { data: hide(result.data) } : {}),
-      ...(result.error !== undefined ? { error: REDACTED } : {}),
+      ...(result.error !== undefined ? { error } : {}),
     };
   },
 
@@ -413,6 +425,8 @@ export const meshcore: TechnologyDefinition = {
   classifyCli(command) {
     const c = command.trim();
     if (DANGEROUS_COMMANDS.test(c)) return "dangerous";
+    const setting = /^set\s+(\S+)/i.exec(c)?.[1]?.toLowerCase();
+    if (setting && DANGEROUS_SETTINGS.has(setting)) return "dangerous";
     if (READ_COMMANDS.test(c)) return "read";
     return "write";
   },

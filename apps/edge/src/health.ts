@@ -14,7 +14,7 @@ export function edgeHealth(o: { server: string; radios: RadioHealth[]; graceMs: 
 } {
   const now = o.now ?? Date.now();
   const radios: (RadioHealth & { downFor?: number })[] = o.radios.map((r) =>
-    r.state === "connected" ? r : { ...r, downFor: now - r.since },
+    r.state === "connected" ? r : { ...r, downFor: now - (r.downSince ?? r.since) },
   );
   const failing =
     o.graceMs > 0

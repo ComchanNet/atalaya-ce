@@ -10,6 +10,10 @@ export const REDACTED = "••••••";
  * Every step a node may get twice is tried again after no reply: LoRa loses packets. 5 s apart,
  * up to 3 more times.
  */
+// So a CLI line, a login or a request goes over the air at most 4 times: the edge sends it once per
+// try. Enrollment sends each of its messages up to twice per try, 8 times at most. Without a retry
+// (commands from older servers) a message goes out at most 4 times, and one that must not be
+// repeated (`repeatable`) exactly once.
 export const STEP_RETRY: StepRetry = { times: 3, delayMs: 5000 };
 
 export type ConfigValue = string | number | boolean;

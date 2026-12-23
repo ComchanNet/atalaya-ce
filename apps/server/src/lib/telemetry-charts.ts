@@ -2,7 +2,9 @@
 // an area, an optional dashed second series (on its own right-hand axis when its unit differs), and
 // shaded bands where samples are missing. Pure, so the gap rules are testable.
 import { DEFAULT_UNITS, unitOf, type Quantity, type UnitSystem } from "@/lib/units";
-import { batteryPercent, type SeriesPoint } from "@/server/services/telemetry";
+import type { SeriesPoint } from "@/server/services/telemetry";
+import { batteryPercent, type BatteryType } from "./battery";
+import { digitsIn, type Digits } from "./locale";
 
 type Metric = (p: SeriesPoint) => number | null;
 
@@ -38,6 +40,9 @@ export interface Gap {
 export interface ChartLine {
   label: string;
   latest: string;
+  /** The lowest and highest shown; absent when nothing was read. */
+  low?: string;
+  high?: string;
   path: string;
   ticks: string[];
 }
@@ -220,10 +225,10 @@ function scale(values: number[], decimals: number, zeroFloor = false) {
   return { min, max, y: (v: number) => r2(Y_BOTTOM - ((v - min) / (max - min)) * (Y_BOTTOM - Y_TOP)) };
 }
 
-function ticksOf(min: number, max: number, decimals: number): string[] {
+function ticksOf(min: number, max: number, decimals: number, digits: Digits): string[] {
   return [0, 1, 2, 3].map((i) => {
-    const t = (max - ((max - min) * i) / 3).toFixed(decimals);
-    return Number(t) === 0 ? t.replace("-", "") : t; // never "-0"
+    const v = Number((max - ((max - min) * i) / 3).toFixed(decimals));
+    return digits(v === 0 ? 0 : v, decimals, { group: false }); // never "-0"
   });
 }
 
@@ -261,12 +266,26 @@ function linePaths(
   return { line: line.trim(), area: area.trim() };
 }
 
-function latestOf(points: SeriesPoint[], s: SeriesSpec): string {
+function latestOf(points: SeriesPoint[], s: SeriesSpec, digits: Digits): string {
   for (let i = points.length - 1; i >= 0; i--) {
     const v = points[i]!.ok ? s.value(points[i]!) : null;
-    if (v !== null) return `${v.toFixed(s.decimals)}${s.unit}`;
+    if (v !== null) return `${digits(v, s.decimals)}${s.unit}`;
   }
   return "—";
+}
+
+function rangeOf(values: number[], s: SeriesSpec, digits: Digits) {
+  if (!values.length) return {};
+  const text = (v: number) => `${digits(v, s.decimals)}${s.unit}`;
+  return { low: text(Math.min(...values)), high: text(Math.max(...values)) };
+}
+
+/** A chart in words, for those who do not see it. */
+export function chartLabel(c: Chart, period: string): string {
+  const line = (s: ChartLine) =>
+    `${s.label}: ${s.low === undefined ? "nothing read" : `lowest ${s.low}, highest ${s.high}, latest ${s.latest}`}`;
+  const gaps = c.bands.length ? ` ${c.bands.length} gap${c.bands.length === 1 ? "" : "s"}.` : "";
+  return `${c.title} over ${period}. ${[c.s1, ...(c.s2 ? [c.s2] : [])].map(line).join(". ")}.${gaps}`;
 }
 
 /** A series in the viewer's units: converted values (so lines, ticks and latest agree) and suffix. */
@@ -286,6 +305,8 @@ function inUnits(s: SeriesSpec, units: UnitSystem): SeriesSpec {
 export function buildCharts(
   series: { from: number; to: number; stepMs: number; points: SeriesPoint[] },
   units: UnitSystem = DEFAULT_UNITS,
+  battery: BatteryType = "li_ion",
+  digits: Digits = digitsIn("en"),
 ): {
   charts: Chart[];
   gaps: Gap[];
@@ -303,7 +324,11 @@ export function buildCharts(
     const spec = {
       ...chart,
       s1: inUnits(chart.s1, units),
-      ...(chart.s2 ? { s2: inUnits(chart.s2, units) } : {}),
+      ...(chart.key === "battery" && chart.s2
+        ? { s2: { ...chart.s2, value: (p: SeriesPoint) => batteryPercent(p.batteryMv, battery) } }
+        : chart.s2
+          ? { s2: inUnits(chart.s2, units) }
+          : {}),
     };
     const v1 = points
       .filter((p) => p.ok)
@@ -332,18 +357,20 @@ export function buildCharts(
       bands,
       s1: {
         label: spec.s1.label,
-        latest: latestOf(points, spec.s1),
+        latest: latestOf(points, spec.s1, digits),
+        ...rangeOf(v1, spec.s1, digits),
         path: l1.line,
         area: l1.area,
-        ticks: ticksOf(left.min, left.max, spec.s1.decimals),
+        ticks: ticksOf(left.min, left.max, spec.s1.decimals, digits),
       },
       ...(spec.s2 && l2
         ? {
             s2: {
               label: spec.s2.label,
-              latest: latestOf(points, spec.s2),
+              latest: latestOf(points, spec.s2, digits),
+              ...rangeOf(v2, spec.s2, digits),
               path: l2.line,
-              ticks: dual ? ticksOf(right.min, right.max, spec.s2.decimals) : [],
+              ticks: dual ? ticksOf(right.min, right.max, spec.s2.decimals, digits) : [],
             },
           }
         : {}),

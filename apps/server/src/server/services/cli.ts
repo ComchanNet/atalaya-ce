@@ -1,16 +1,16 @@
 // Remote CLI: one line at a time, Owner and Admin only. Every line is audited when it is sent and
 // when it finishes, with passwords redacted from the line and from the reply.
 import type { repeaters } from "@atalaya/db";
-import { appendAuditEvent, commands, users, type Database } from "@atalaya/db";
+import { appendAuditEvent, auditEvents, commands, users, type Database } from "@atalaya/db";
 import type { Operation } from "@atalaya/protocol";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { requireRepeater } from "../dal";
 import { limit, RULES } from "../rate-limit";
 import { definitions } from "../drivers";
 import { audit } from "./audit";
 import { assertNotApplying } from "./config";
 import { ConflictError, type Ctx } from "./edges";
-import { commandRepeater, planContext, TRUSTED, type RepeaterStatus } from "./repeater-core";
+import { commandRepeater, isLate, planContext, TRUSTED, type RepeaterStatus } from "./repeater-core";
 
 /** Room for a line, its login and their retries after no reply (see STEP_RETRY). */
 export const CLI_TIMEOUT_MS = 150_000;
@@ -159,20 +159,37 @@ export async function onCliFinished(
   rep: typeof repeaters.$inferSelect,
 ): Promise<{ reread: string[] }> {
   const { command, reply, error } = cliLineOf(cmd);
-  await appendAuditEvent(db, {
-    actorKind: "system",
-    action: "cli.finished",
-    resourceType: "repeater",
-    resourceId: rep.id,
-    commandId: cmd.id,
-    details: {
-      command,
-      requestedBy: cmd.requestedBy,
-      status: cmd.status,
-      ...(reply !== null ? { reply: reply.slice(0, 500) } : {}),
-      ...(error ? { error: error.slice(0, 500) } : {}),
-    },
-  }).catch(() => undefined);
+  const late = isLate(cmd);
+  // Run again after a failure part-way: the reply is audited once.
+  const [audited] = await db
+    .select({ id: auditEvents.id })
+    .from(auditEvents)
+    .where(
+      and(
+        eq(auditEvents.resourceType, "repeater"),
+        eq(auditEvents.resourceId, rep.id),
+        eq(auditEvents.commandId, cmd.id),
+        eq(auditEvents.action, "cli.finished"),
+        ...(late ? [sql`${auditEvents.details} @> '{"late":true}'::jsonb`] : []),
+      ),
+    )
+    .limit(1);
+  if (!audited)
+    await appendAuditEvent(db, {
+      actorKind: "system",
+      action: "cli.finished",
+      resourceType: "repeater",
+      resourceId: rep.id,
+      commandId: cmd.id,
+      details: {
+        command,
+        requestedBy: cmd.requestedBy,
+        status: cmd.status,
+        ...(late ? { late: true } : {}),
+        ...(reply !== null ? { reply: reply.slice(0, 500) } : {}),
+        ...(error ? { error: error.slice(0, 500) } : {}),
+      },
+    });
   if (cmd.status !== "succeeded") return { reread: [] };
   const driver = definitions.get(rep.technology);
   const plan = planContext(rep);
@@ -184,12 +201,13 @@ export async function onCliFinished(
   );
   const fields = driver.cliTouches(command, plan).filter((k) => readable.has(k));
   if (!fields.length) return { reread: [] };
-  await commandRepeater({ db, redis, userId: rep.ownerId }, rep, {
+  const issued = await commandRepeater({ db, redis, userId: rep.ownerId }, rep, {
     kind: "config.read",
     operations: driver.planConfigRead({ ...plan, fields }),
     priority: "read",
     timeoutMs: 300_000,
     origin: "system",
   }).catch(() => undefined);
-  return { reread: fields };
+  // Not issued (the radio was disabled, say): nothing is being read.
+  return { reread: issued ? fields : [] };
 }

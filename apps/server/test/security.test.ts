@@ -1,4 +1,4 @@
-import { clientIpOf } from "@/server/client-ip";
+import { clientIpOf, undeclaredProxy } from "@/server/client-ip";
 import { describe, expect, it } from "vitest";
 import { contentSecurityPolicy, newNonce } from "@/lib/security-headers";
 
@@ -51,6 +51,20 @@ describe("client address", () => {
   it("falls back to the socket when the header is missing or short", () => {
     expect(clientIpOf(undefined, "10.0.0.5", 1)).toBe("10.0.0.5");
     expect(clientIpOf("203.0.113.9", "10.0.0.2", 3)).toBe("203.0.113.9");
+  });
+
+  it("notices a proxy that was not declared", () => {
+    const from = (remoteAddress: string, forwarded?: string) =>
+      ({ headers: { "x-forwarded-for": forwarded }, socket: { remoteAddress } }) as unknown as Parameters<
+        typeof undeclaredProxy
+      >[0];
+    for (const proxy of ["127.0.0.1", "::1", "172.18.0.3", "::ffff:172.18.0.3", "10.1.2.3", "fd00::3"])
+      expect(undeclaredProxy(from(proxy, "203.0.113.9"), 0), proxy).toBe(true);
+    expect(undeclaredProxy(from("172.18.0.3", "203.0.113.9"), 1)).toBe(false);
+    expect(undeclaredProxy(from("172.18.0.3"), 0)).toBe(false);
+    // Anyone on the internet can send the header.
+    for (const client of ["203.0.113.7", "172.32.0.1", "2001:db8::1"])
+      expect(undeclaredProxy(from(client, "1.2.3.4"), 0), client).toBe(false);
   });
 });
 

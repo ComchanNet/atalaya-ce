@@ -5,7 +5,7 @@ import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 import { z } from "zod";
 import { auditUserAction } from "@/server/audit";
-import { SETUP_MARKER, auth, updateUserFlags } from "@/server/auth/auth";
+import { auth, sendSetupLink, updateUserFlags } from "@/server/auth/auth";
 import { requireSiteAdmin } from "@/server/auth/session";
 import { db } from "@/server/db";
 import { authErrorMessage, type ActionState } from "@/server/errors";
@@ -84,9 +84,7 @@ export async function createUserAction(_prev: ActionState, formData: FormData): 
   let message = `Created ${v.username}. Give them the temporary password; they must change it at first sign-in.`;
   if (v.mode === "link") {
     try {
-      await auth().api.requestPasswordReset({
-        body: { email: v.email, redirectTo: `/reset-password?${SETUP_MARKER}=1` },
-      });
+      await sendSetupLink(v.email);
       message = `Created ${v.username} and emailed a setup link to ${v.email}.`;
     } catch {
       message = `Created ${v.username}, but the setup email failed. Use "Send setup link" to try again.`;
@@ -186,9 +184,7 @@ export async function sendSetupLinkAction(formData: FormData): Promise<ActionSta
   const actor = await requireSiteAdmin();
   const user = await loadTarget(formData);
   try {
-    await auth().api.requestPasswordReset({
-      body: { email: user.email, redirectTo: `/reset-password?${SETUP_MARKER}=1` },
-    });
+    await sendSetupLink(user.email);
   } catch (error) {
     return { ok: false, message: authErrorMessage(error, "The email could not be sent.") };
   }

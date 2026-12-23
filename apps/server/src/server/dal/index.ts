@@ -106,6 +106,7 @@ export async function accessibleRepeaters(db: Database, userId: string) {
       firmwareVersion: repeaters.firmwareVersion,
       lastSeenAt: repeaters.lastSeenAt,
       telemetryIntervalMin: repeaters.telemetryIntervalMin,
+      battery: repeaters.battery,
       ownerId: repeaters.ownerId,
       ownerName: users.name,
       propertyId: repeaters.propertyId,

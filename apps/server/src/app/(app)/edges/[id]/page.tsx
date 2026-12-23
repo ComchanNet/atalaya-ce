@@ -28,7 +28,10 @@ import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
 import { env } from "@/env";
 import { NodesHeard } from "./nodes-heard";
-import { shortKey, timeAgo } from "@/lib/format";
+import { TimeAgo } from "@/components/time-ago";
+import { shortKey } from "@/lib/format";
+import type { Digits } from "@/lib/locale";
+import { viewerDigits } from "@/server/locale";
 import { describeContacts } from "@/lib/radio-contacts";
 import { MuteButton } from "@/components/mute-button";
 import { requireUser } from "@/server/auth/session";
@@ -94,7 +97,7 @@ function StatGrid({ stats }: { stats: { label: string; value: string; sub: strin
   );
 }
 
-function radioStats(info: RadioInfo) {
+function radioStats(info: RadioInfo, digits: Digits) {
   return [
     ...(info.radio
       ? [
@@ -110,18 +113,18 @@ function radioStats(info: RadioInfo) {
         ]
       : []),
     ...(info.batteryMv
-      ? [{ label: "Battery", value: `${(info.batteryMv / 1000).toFixed(2)} V`, sub: "companion" }]
+      ? [{ label: "Battery", value: `${digits(info.batteryMv / 1000, 2)} V`, sub: "companion" }]
       : []),
   ];
 }
 
-function took(ms: number): string {
-  return ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`;
+function took(ms: number, digits: Digits): string {
+  return ms < 1000 ? `${ms} ms` : `${digits(ms / 1000, 1)} s`;
 }
 
 const TIME: Intl.DateTimeFormatOptions = { hour: "2-digit", minute: "2-digit", second: "2-digit" };
 
-function summarize(cmd: { status: string; error: string | null; result: unknown }): string {
+function summarize(cmd: { status: string; error: string | null; result: unknown }, digits: Digits): string {
   if (cmd.error) return cmd.error;
   const results = (cmd.result as { results?: { ok: boolean; data?: unknown; error?: string }[] } | null)
     ?.results;
@@ -133,13 +136,13 @@ function summarize(cmd: { status: string; error: string | null; result: unknown 
   if (last && typeof last === "object") {
     const o = last as Record<string, unknown>;
     if ("batteryMv" in o)
-      return `battery ${(Number(o.batteryMv) / 1000).toFixed(2)} V, noise ${o.noiseFloor} dBm, uptime ${Math.round(Number(o.uptimeS) / 3600)} h`;
+      return `battery ${digits(Number(o.batteryMv) / 1000, 2)} V, noise ${o.noiseFloor} dBm, uptime ${Math.round(Number(o.uptimeS) / 3600)} h`;
   }
   return `${results.length} operation(s) ok`;
 }
 
 export default async function EdgePage({ params }: { params: Promise<{ id: string }> }) {
-  const timeFmt = await viewerTimeFormat(TIME);
+  const [timeFmt, digits] = await Promise.all([viewerTimeFormat(TIME), viewerDigits()]);
   const user = await requireUser();
   const { id } = await params;
   if (!/^[0-9a-f-]{36}$/.test(id)) notFound();
@@ -216,7 +219,7 @@ export default async function EdgePage({ params }: { params: Promise<{ id: strin
           <>
             Key <span className="font-mono text-primary-strong">atl_edge_{edge.keyPrefix}_…</span>
             {edge.agentVersion ? ` · agent ${edge.agentVersion}` : ""} · last seen{" "}
-            {isOnline ? "now" : timeAgo(edge.lastSeenAt)}
+            {isOnline ? "now" : <TimeAgo date={edge.lastSeenAt} />}
             {edge.radioSetAppliedVersion < edge.radioSetVersion ? " · radio changes not yet applied" : ""}
           </>
         }
@@ -347,7 +350,9 @@ export default async function EdgePage({ params }: { params: Promise<{ id: strin
                 connected.
               </Alert>
             ) : null}
-            {showInfo && radioStats(info).length ? <StatGrid stats={radioStats(info)} /> : null}
+            {showInfo && radioStats(info, digits).length ? (
+              <StatGrid stats={radioStats(info, digits)} />
+            ) : null}
             {r.status === "active" && info && (info.pathHashSize || r.settings.pathHashSize) ? (
               <PathHashForm
                 radioId={r.id}
@@ -387,12 +392,11 @@ export default async function EdgePage({ params }: { params: Promise<{ id: strin
                         name: n.name,
                         nodeType: n.nodeType,
                         heardAt: n.lastAdvertAt?.getTime() ?? null,
-                        heard: timeAgo(n.lastAdvertAt),
                         shortKey: shortKey(n.publicKey),
                         check: check ? (
                           <span className="flex flex-wrap items-center gap-2">
                             <CommandStatusBadge status={check.status} />
-                            <span className="text-foreground-2">{summarize(check)}</span>
+                            <span className="text-foreground-2">{summarize(check, digits)}</span>
                           </span>
                         ) : (
                           <span className="text-muted-foreground">—</span>
@@ -493,10 +497,12 @@ export default async function EdgePage({ params }: { params: Promise<{ id: strin
                         <CommandStatusBadge status={c.status} />
                       </TD>
                       <TD className="whitespace-nowrap font-mono text-xs text-foreground-2">
-                        {c.completedAt && c.sentAt ? took(c.completedAt.getTime() - c.sentAt.getTime()) : "…"}
+                        {c.completedAt && c.sentAt
+                          ? took(c.completedAt.getTime() - c.sentAt.getTime(), digits)
+                          : "…"}
                       </TD>
-                      <TD className="max-w-80 truncate text-foreground-2" title={summarize(c)}>
-                        {summarize(c) || "—"}
+                      <TD className="max-w-80 text-foreground-2 [overflow-wrap:anywhere]">
+                        {summarize(c, digits) || "—"}
                       </TD>
                     </TR>
                   );

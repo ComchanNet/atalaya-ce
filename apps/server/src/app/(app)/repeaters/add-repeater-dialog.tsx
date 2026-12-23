@@ -2,13 +2,15 @@
 import { Info, Plus, RefreshCw, Search, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { Dialog } from "radix-ui";
+import Link from "next/link";
 import { useActionState, useState, useTransition } from "react";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input, Select } from "@/components/ui/input";
-import { timeAgo } from "@/lib/format";
+import { TimeAgo } from "@/components/time-ago";
+import { attempt } from "@/lib/attempt";
 import { cn } from "@/lib/utils";
-import { addRepeaterAction, refreshContactsAction } from "./actions";
+import { addOptionsAction, addRepeaterAction, enrolAgainAction, refreshContactsAction } from "./actions";
 
 export interface AddRadio {
   id: string;
@@ -26,17 +28,24 @@ const choice = (on: boolean) =>
     on ? "border-primary-selected bg-primary-soft" : "border-border bg-card hover:border-primary-selected",
   );
 
-export function AddRepeaterDialog({
-  radios,
-  properties,
-}: {
+interface AddOptions {
   radios: AddRadio[];
   properties: { id: string; name: string }[];
-}) {
+}
+
+type AddState = Awaited<ReturnType<typeof addRepeaterAction>>;
+
+/** The radios and what they have heard are loaded when the dialog opens: they can be hundreds. */
+export function AddRepeaterDialog() {
   const router = useRouter();
+  const [options, setOptions] = useState<AddOptions | null>(null);
+  const [loadError, setLoadError] = useState<string>();
+  const { radios, properties } = options ?? { radios: [], properties: [] };
+  // Added, but its password was not sent: the next try only logs in.
+  const [added, setAdded] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const [step, setStep] = useState<1 | 2>(1);
-  const [radioId, setRadioId] = useState(radios[0]?.id ?? "");
+  const [radioId, setRadioId] = useState("");
   const [mode, setMode] = useState<"contacts" | "key">("contacts");
   const [cq, setCq] = useState("");
   const [hideManaged, setHideManaged] = useState(true);
@@ -45,26 +54,36 @@ export function AddRepeaterDialog({
   const [keyName, setKeyName] = useState("");
   const [refreshing, startRefresh] = useTransition();
 
-  const radio = radios.find((r) => r.id === radioId) ?? radios[0];
-  const [state, action, pending] = useActionState(
-    async (prev: Awaited<ReturnType<typeof addRepeaterAction>>, fd: FormData) => {
-      const r = await addRepeaterAction(prev, fd);
-      if (r?.repeaterId) {
-        setOpen(false);
-        router.push(`/repeaters/${r.repeaterId}`);
-      }
-      return r;
-    },
-    null,
-  );
+  const load = async () => {
+    setLoadError(undefined);
+    const r = await attempt(addOptionsAction);
+    if (r.ok) setOptions({ radios: r.radios, properties: r.properties });
+    else setLoadError(r.message);
+  };
 
+  const radio = radios.find((r) => r.id === radioId) ?? radios[0];
   const reset = () => {
     setStep(1);
     setPicked(null);
     setKeyInput("");
     setKeyName("");
     setCq("");
+    setAdded(null);
   };
+
+  const [state, action, pending] = useActionState(async (prev: AddState, fd: FormData): Promise<AddState> => {
+    if (added) fd.set("repeaterId", added);
+    const r: AddState = await attempt(() =>
+      added ? enrolAgainAction(prev, fd) : addRepeaterAction(prev, fd),
+    );
+    const id = added ?? r?.repeaterId;
+    if (r?.ok && id) {
+      setOpen(false);
+      reset();
+      router.push(`/repeaters/${id}`);
+    } else if (id) setAdded(id);
+    return r;
+  }, null);
 
   const needle = cq.trim().toLowerCase();
   const contacts = (radio?.contacts ?? []).filter(
@@ -83,7 +102,8 @@ export function AddRepeaterDialog({
       open={open}
       onOpenChange={(o) => {
         setOpen(o);
-        if (!o) reset();
+        if (o) void load();
+        else reset();
       }}
     >
       <Dialog.Trigger asChild>
@@ -120,7 +140,21 @@ export function AddRepeaterDialog({
               </Dialog.Close>
             </div>
 
-            {radios.length === 0 ? (
+            {loadError ? (
+              <Alert variant="destructive" className="flex flex-wrap items-center justify-between gap-3">
+                <span>{loadError}</span>
+                <Button type="button" size="sm" variant="outline" onClick={() => void load()}>
+                  Try again
+                </Button>
+              </Alert>
+            ) : null}
+            {!options ? (
+              loadError ? null : (
+                <p role="status" className="py-8 text-center text-sm text-muted-foreground">
+                  Loading your radios…
+                </p>
+              )
+            ) : radios.length === 0 ? (
               <Alert>Confirm a radio on one of your edges first. Repeaters are reached through it.</Alert>
             ) : step === 1 ? (
               <div className="flex flex-col gap-5">
@@ -209,9 +243,10 @@ export function AddRepeaterDialog({
                             startRefresh(async () => {
                               const fd = new FormData();
                               fd.set("radioId", radio!.id);
-                              await refreshContactsAction(fd);
+                              const r = await attempt(() => refreshContactsAction(fd));
+                              if (r && !r.ok) return setLoadError(r.message);
                               await new Promise((r) => setTimeout(r, 1500));
-                              router.refresh();
+                              await load();
                             })
                           }
                         >
@@ -260,7 +295,7 @@ export function AddRepeaterDialog({
                                   {c.publicKey.slice(0, 8)}
                                 </span>
                                 {" · heard "}
-                                {timeAgo(c.lastAdvertAt ? new Date(c.lastAdvertAt) : null)}
+                                <TimeAgo date={c.lastAdvertAt} />
                               </span>
                             </span>
                             {c.managed ? (
@@ -336,9 +371,11 @@ export function AddRepeaterDialog({
                       {radio!.name}
                     </span>
                   </span>
-                  <Button type="button" variant="outline" size="sm" onClick={() => setStep(1)}>
-                    Change
-                  </Button>
+                  {added ? null : (
+                    <Button type="button" variant="outline" size="sm" onClick={() => setStep(1)}>
+                      Change
+                    </Button>
+                  )}
                 </div>
 
                 <label className="flex flex-col gap-1.5 text-[13px] font-semibold">
@@ -412,7 +449,23 @@ export function AddRepeaterDialog({
                   </div>
                 </div>
                 {state && !state.ok && state.message ? (
-                  <Alert variant="destructive">{state.message}</Alert>
+                  <Alert variant="destructive">
+                    {state.message}
+                    {added ? (
+                      <>
+                        {" "}
+                        {pickName} is in your list, waiting for its password: try again here, or on{" "}
+                        <Link
+                          href={`/repeaters/${added}`}
+                          onClick={() => setOpen(false)}
+                          className="font-medium underline"
+                        >
+                          its page
+                        </Link>
+                        .
+                      </>
+                    ) : null}
+                  </Alert>
                 ) : null}
               </div>
             )}
@@ -439,11 +492,13 @@ export function AddRepeaterDialog({
                   </>
                 ) : (
                   <>
-                    <Button key="back" type="button" variant="outline" onClick={() => setStep(1)}>
-                      Back
-                    </Button>
+                    {added ? null : (
+                      <Button key="back" type="button" variant="outline" onClick={() => setStep(1)}>
+                        Back
+                      </Button>
+                    )}
                     <Button key="submit" type="submit" disabled={pending}>
-                      {pending ? "Sending…" : "Log in and add"}
+                      {pending ? "Sending…" : added ? "Log in" : "Log in and add"}
                     </Button>
                   </>
                 )}

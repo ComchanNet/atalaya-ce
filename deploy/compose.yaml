@@ -23,7 +23,7 @@ x-logging: &logging
 
 services:
   postgres:
-    image: timescale/timescaledb:latest-pg17
+    image: timescale/timescaledb:2.32.3-pg17
     restart: unless-stopped
     <<: *logging
     environment:
@@ -39,11 +39,22 @@ services:
       retries: 30
 
   redis:
-    image: redis:7-alpine
+    image: redis:7.4.12-alpine
     restart: unless-stopped
     <<: *logging
     # Working state only (see docs/operations.md#redis); append-only shortens recovery after a restart.
-    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    # It also caches sessions, so it asks for a password even on this network.
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --maxmemory-policy
+      - noeviction
+      - --requirepass
+      - ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}
+    environment:
+      # For redis-cli, in the health check and by hand.
+      REDISCLI_AUTH: ${REDIS_PASSWORD}
     volumes:
       - redis:/data
     healthcheck:
@@ -53,7 +64,7 @@ services:
       retries: 30
 
   server:
-    image: ${ATALAYA_SERVER_IMAGE:-ghcr.io/comchannet/atalaya-server:latest}
+    image: ${ATALAYA_SERVER_IMAGE:-ghcr.io/comchannet/atalaya-server:${ATALAYA_VERSION:?set ATALAYA_VERSION in .env}}
     restart: unless-stopped
     <<: [*hardening, *logging]
     # Allow a replica's graceful shutdown (it hands edges to other replicas and finishes jobs).
@@ -63,14 +74,15 @@ services:
       redis: { condition: service_healthy }
     environment:
       DATABASE_URL: postgres://atalaya:${POSTGRES_PASSWORD}@postgres:5432/atalaya
-      REDIS_URL: redis://redis:6379
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
       ATALAYA_PUBLIC_URL: ${ATALAYA_PUBLIC_URL:?set ATALAYA_PUBLIC_URL in .env}
       BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?set BETTER_AUTH_SECRET in .env}
       ATALAYA_ROLE: all
-      # 1 when Caddy (the https profile) or another proxy is in front, 0 when clients connect directly.
-      ATALAYA_TRUSTED_PROXIES: ${ATALAYA_TRUSTED_PROXIES:-0}
+      # Proxies in front. 1 once ATALAYA_DOMAIN is set, for Caddy (the https profile), else 0. Set it
+      # yourself when another proxy is in front.
+      ATALAYA_TRUSTED_PROXIES: ${ATALAYA_TRUSTED_PROXIES:-${ATALAYA_DOMAIN:+1}}
       ATALAYA_ADMIN_PASSWORD: ${ATALAYA_ADMIN_PASSWORD:-}
-      ATALAYA_EDGE_IMAGE: ${ATALAYA_EDGE_IMAGE:-ghcr.io/comchannet/atalaya-edge:latest}
+      ATALAYA_EDGE_IMAGE: ${ATALAYA_EDGE_IMAGE:-ghcr.io/comchannet/atalaya-edge:${ATALAYA_VERSION}}
       POSTAL_URL: ${POSTAL_URL:-}
       POSTAL_API_KEY: ${POSTAL_API_KEY:-}
       MAIL_FROM: ${MAIL_FROM:-}
@@ -80,6 +92,9 @@ services:
       FIREBASE_MESSAGING_SENDER_ID: ${FIREBASE_MESSAGING_SENDER_ID:-}
       FIREBASE_APP_ID: ${FIREBASE_APP_ID:-}
       FIREBASE_VAPID_KEY: ${FIREBASE_VAPID_KEY:-}
+      ATALAYA_KEEP_COMMANDS_DAYS: ${ATALAYA_KEEP_COMMANDS_DAYS:-}
+      ATALAYA_KEEP_TELEMETRY_COMMANDS_DAYS: ${ATALAYA_KEEP_TELEMETRY_COMMANDS_DAYS:-}
+      ATALAYA_KEEP_NOTIFICATIONS_DAYS: ${ATALAYA_KEEP_NOTIFICATIONS_DAYS:-}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       LOG_LEVEL: ${LOG_LEVEL:-info}
     ports:
@@ -88,7 +103,7 @@ services:
 
   caddy:
     profiles: ["https"]
-    image: caddy:2-alpine
+    image: caddy:2.11.9-alpine
     restart: unless-stopped
     <<: *logging
     depends_on: [server]
@@ -107,7 +122,7 @@ services:
   # Usually edges run elsewhere: see docs/edge-raspberry-pi.md.
   edge:
     profiles: ["edge"]
-    image: ${ATALAYA_EDGE_IMAGE:-ghcr.io/comchannet/atalaya-edge:latest}
+    image: ${ATALAYA_EDGE_IMAGE:-ghcr.io/comchannet/atalaya-edge:${ATALAYA_VERSION}}
     restart: unless-stopped
     <<: [*hardening, *logging]
     depends_on: [server]
@@ -131,7 +146,7 @@ services:
   # docker compose run --rm backup  →  ./backups/atalaya-<date>.dump (restore: deploy/README.md)
   backup:
     profiles: ["tools"]
-    image: timescale/timescaledb:latest-pg17
+    image: timescale/timescaledb:2.32.3-pg17
     # Dumps are owned by this user, not root (the default fits the first user on most hosts).
     user: ${ATALAYA_BACKUP_USER:-1000:1000}
     depends_on:

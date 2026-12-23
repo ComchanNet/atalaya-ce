@@ -84,7 +84,7 @@ export function RepeaterMenu({
           )}
         </span>
         <span className="min-w-0">
-          <span className="block truncate font-display text-xl font-semibold tracking-[-0.01em]">
+          <span className="block font-display [overflow-wrap:anywhere] text-xl font-semibold tracking-[-0.01em]">
             {r.name}
           </span>
           <span className={cn("block text-xs font-medium", textTone[s.variant])}>

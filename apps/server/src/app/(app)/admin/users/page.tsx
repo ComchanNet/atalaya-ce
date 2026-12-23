@@ -18,7 +18,7 @@ export const metadata: Metadata = { title: "Users" };
 const DATE: Intl.DateTimeFormatOptions = { dateStyle: "medium" };
 
 export default async function UsersPage() {
-  const dateFmt = await viewerTimeFormat(DATE, "en");
+  const dateFmt = await viewerTimeFormat(DATE);
   const actor = await requireSiteAdmin();
   const rows = await db()
     .select({

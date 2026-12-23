@@ -1,11 +1,15 @@
 "use client";
 import { useRouter } from "next/navigation";
-import { useActionState } from "react";
+import { startTransition, useActionState } from "react";
 import { ActionButton } from "@/components/action-button";
+import { useConfirm } from "@/components/confirm";
 import { KeyReveal } from "@/components/key-reveal";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { attempt } from "@/lib/attempt";
 import { deleteEdgeAction, revokeEdgeAction, rotateEdgeKeyAction } from "../actions";
+
+type RotateState = Awaited<ReturnType<typeof rotateEdgeKeyAction>>;
 
 export function KeyActions({
   edgeId,
@@ -21,7 +25,12 @@ export function KeyActions({
   image: string;
 }) {
   const router = useRouter();
-  const [state, rotate, rotating] = useActionState(rotateEdgeKeyAction, null);
+  const [state, rotate, rotating] = useActionState(
+    async (prev: RotateState, fd: FormData): Promise<RotateState> =>
+      attempt(() => rotateEdgeKeyAction(prev, fd)),
+    null,
+  );
+  const { confirm, dialog } = useConfirm();
 
   if (revoked) {
     return (
@@ -43,19 +52,21 @@ export function KeyActions({
   return (
     <div className="grid max-w-3xl gap-3">
       <div className="flex flex-wrap gap-2">
-        <form
-          method="post"
-          action={rotate}
-          onSubmit={(e) => {
-            if (!window.confirm(`Create a new key for ${name}? The current key stops working at once.`))
-              e.preventDefault();
+        <Button
+          type="button"
+          variant="outline"
+          disabled={rotating}
+          onClick={async () => {
+            const text = `Create a new key for ${name}? The current key stops working at once.`;
+            if (!(await confirm({ text, action: "Rotate key", destructive: true }))) return;
+            const fd = new FormData();
+            fd.set("edgeId", edgeId);
+            startTransition(() => rotate(fd));
           }}
         >
-          <input type="hidden" name="edgeId" value={edgeId} />
-          <Button type="submit" variant="outline" disabled={rotating}>
-            Rotate key
-          </Button>
-        </form>
+          Rotate key
+        </Button>
+        {dialog}
         <ActionButton
           action={revokeEdgeAction}
           fields={{ edgeId }}

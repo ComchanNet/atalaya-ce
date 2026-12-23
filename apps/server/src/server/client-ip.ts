@@ -21,6 +21,19 @@ export function clientIpOf(
   return chain[Math.max(0, chain.length - 1 - trustedProxies)]!;
 }
 
+const PRIVATE = /^(::ffff:)?(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)|^::1$|^f[cd]/i;
+
+/**
+ * Whether the request seems to come through a proxy nobody declared: a neighbor on a private network
+ * says whom it forwards for, and ATALAYA_TRUSTED_PROXIES is 0. Everyone then shares its address, in
+ * the rate limits and the audit log.
+ */
+export function undeclaredProxy(req: IncomingMessage, trustedProxies: number): boolean {
+  return (
+    trustedProxies === 0 && !!req.headers["x-forwarded-for"] && PRIVATE.test(req.socket.remoteAddress ?? "")
+  );
+}
+
 /**
  * Replaces the request's forwarding headers with the one client address, so everything after
  * (Better Auth's rate limits, the audit log, the edge gateway) reads the same, trusted value.

@@ -7,6 +7,6 @@
 	reverse_proxy server:3000 {
 		flush_interval -1
 		# Caddy appends the client's address to X-Forwarded-For; the server trusts one hop
-		# (ATALAYA_TRUSTED_PROXIES=1).
+		# (ATALAYA_TRUSTED_PROXIES, which compose.yaml sets to 1 with ATALAYA_DOMAIN).
 	}
 }

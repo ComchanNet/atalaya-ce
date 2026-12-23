@@ -1,5 +1,7 @@
 "use client";
-import { useOptimistic, useTransition } from "react";
+import { useOptimistic } from "react";
+import { Alert } from "@/components/ui/alert";
+import { useSave } from "@/lib/use-save";
 import { cn } from "@/lib/utils";
 import { Select } from "@/components/ui/input";
 import { setNotificationChannelAction, setUnreachableHoursAction } from "./actions";
@@ -55,22 +57,27 @@ export function EventSwitches({
     (state, change: { event: string; email?: boolean; push?: boolean; unreachableHours?: number }) =>
       state.map((r) => (r.event === change.event ? { ...r, ...change } : r)),
   );
-  const [pending, start] = useTransition();
+  const { pending, error, save } = useSave();
 
   const toggle = (event: string, channel: "email" | "push", on: boolean) =>
-    start(async () => {
-      setShown({ event, [channel]: on });
-      await setNotificationChannelAction(event, channel, on);
-    });
+    save(
+      () => setShown({ event, [channel]: on }),
+      () => setNotificationChannelAction(event, channel, on),
+    );
 
   const setHours = (event: string, unreachableHours: number) =>
-    start(async () => {
-      setShown({ event, unreachableHours });
-      await setUnreachableHoursAction(unreachableHours);
-    });
+    save(
+      () => setShown({ event, unreachableHours }),
+      () => setUnreachableHoursAction(unreachableHours),
+    );
 
   return (
     <div aria-busy={pending} className="grid">
+      {error ? (
+        <Alert variant="destructive" className="mb-3">
+          {error}
+        </Alert>
+      ) : null}
       <div className="flex items-center justify-end gap-4 border-b border-border-soft pb-2 text-xs font-medium text-muted-foreground">
         <span className="w-11 text-center">Email</span>
         {push ? <span className="w-11 text-center">Push</span> : null}

@@ -322,12 +322,19 @@ async function issue(ctx: Ctx, radio: typeof radios.$inferSelect, input: Omit<Co
       .set({
         status: "failed",
         completedAt: new Date(),
+        // The caller hears of it at once and tidies up.
+        settledAt: new Date(),
         error: "The edge is offline. Try again when it is connected.",
       })
       .where(eq(commands.id, cmd!.id))
       .returning();
     command = failed ?? command;
   }
-  await publishUserEvent(ctx.redis, ctx.userId, { kind: "command", id: cmd!.id, edgeId: radio.edgeId });
+  await publishUserEvent(ctx.redis, ctx.userId, {
+    kind: "command",
+    id: cmd!.id,
+    edgeId: radio.edgeId,
+    repeaterId: cmd!.repeaterId,
+  });
   return { command: command!, delivered };
 }

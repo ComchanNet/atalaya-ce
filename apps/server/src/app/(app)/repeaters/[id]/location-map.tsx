@@ -138,7 +138,7 @@ export function LocationMap({ here, others }: { here: Place; others: (Place & { 
         className="pointer-events-none absolute flex -translate-x-1/2 -translate-y-full flex-col items-center"
         style={{ left: "50%", top: "50%" }}
       >
-        <span className="mb-1 max-w-40 truncate rounded-full bg-ink px-2.5 py-1 text-xs font-semibold text-white">
+        <span className="mb-1 max-w-40 rounded-xl bg-ink px-2.5 py-1 text-center text-xs [overflow-wrap:anywhere] font-semibold text-white">
           {here.name}
         </span>
         <svg width="26" height="32" viewBox="0 0 26 32" aria-hidden>
@@ -163,7 +163,7 @@ export function LocationMap({ here, others }: { here: Place; others: (Place & { 
 
       {beyond.length ? (
         <div
-          className="absolute top-3 right-3 max-w-[60%] truncate rounded-lg border border-border bg-card px-2 py-1 text-[11px] text-foreground-2"
+          className="absolute top-3 right-3 max-w-[60%] rounded-lg [overflow-wrap:anywhere] border border-border bg-card px-2 py-1 text-[11px] text-foreground-2"
           title={beyond.map((o) => `${o.name} · ${o.where}`).join("\n")}
         >
           {beyond.length === 1

@@ -89,6 +89,7 @@ export function RegionsEditor({
   // The row just added: its name field takes the focus.
   const [added, setAdded] = useState<number | null>(null);
   const homeName = useId();
+  const problemId = useId();
   const update = (next: Outline) => {
     setOutline(next);
     onChange(textOf(next));
@@ -133,12 +134,13 @@ export function RegionsEditor({
   return (
     <div className="grid gap-2">
       <div
-        role="tree"
+        role="list"
         aria-label="Region scopes"
-        aria-invalid={invalid || !!problem}
+        aria-describedby={problem ? problemId : undefined}
+        data-invalid={invalid || !!problem || undefined}
         className="overflow-hidden rounded-xl border border-border"
       >
-        <RowLayout depth={0} className="bg-muted">
+        <RowLayout depth={0} role="listitem" className="bg-muted">
           <span className="font-mono text-sm font-semibold" title="Floods with no region scope">
             * <span className="font-sans text-xs font-normal text-muted-foreground">no scope</span>
           </span>
@@ -159,8 +161,11 @@ export function RegionsEditor({
           const prev = outline.rows[i - 1];
           const canIndent = !!prev && prev.depth >= r.depth;
           const label = r.name.trim() || "new region";
+          // What the indentation says: the nearest region above it that is one level out.
+          const parent = outline.rows.slice(0, i).findLast((x) => x.depth < r.depth);
+          const where = parent ? `level ${r.depth}, inside ${parent.name.trim() || "new region"}` : "level 1";
           return (
-            <RowLayout key={r.id} depth={r.depth} role="treeitem" aria-level={r.depth}>
+            <RowLayout key={r.id} depth={r.depth} role="listitem">
               <div className="flex min-w-0 items-center gap-1">
                 <IconButton
                   label={`Move ${label} out a level`}
@@ -177,7 +182,7 @@ export function RegionsEditor({
                   →
                 </IconButton>
                 <Input
-                  aria-label="Region name"
+                  aria-label={`Region name, ${where}`}
                   autoFocus={r.id === added}
                   value={r.name}
                   maxLength={maxName + 1}
@@ -205,7 +210,7 @@ export function RegionsEditor({
                   variant="ghost"
                   size="sm"
                   onClick={() => add(i)}
-                  aria-label={`Add a region inside ${label}`}
+                  aria-label={`Add inside ${label}`}
                 >
                   Add inside
                 </Button>
@@ -237,7 +242,11 @@ export function RegionsEditor({
           {outline.rows.length} of {maxRegions} · F allows floods · home marks this repeater&apos;s own region
         </span>
       </div>
-      {problem ? <p className="text-xs text-destructive-fg">{problem}</p> : null}
+      {problem ? (
+        <p id={problemId} role="alert" className="text-xs text-destructive-fg">
+          {problem}
+        </p>
+      ) : null}
     </div>
   );
 }

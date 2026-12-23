@@ -15,7 +15,8 @@
     "migrate": "tsx src/migrate.ts",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit && tsc --noEmit -p sw/tsconfig.json",
-    "test": "vitest run"
+    "test": "vitest run",
+    "e2e": "playwright test"
   },
   "dependencies": {
     "@atalaya/auth-policy": "workspace:*",
@@ -53,6 +54,8 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
+    "@playwright/test": "~1.58.2",
     "@tailwindcss/postcss": "^4.3.5",
     "@testcontainers/postgresql": "^12.2.3",
     "@types/node": "^26.6.12",

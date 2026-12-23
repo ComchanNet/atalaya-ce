@@ -1,6 +1,7 @@
 // The notification events: what each one is called on the settings page, who receives it, its
 // default channels, and its wording. Adding an event is one entry here plus the code that emits it
 // (docs/notifications-plan.md §2). Pure, so it can be tested and imported anywhere.
+import { DEFAULT_LOCALE } from "@/lib/locale";
 import type { Capability } from "@atalaya/auth-policy";
 
 export const CHANNELS = ["email", "push"] as const;
@@ -51,6 +52,8 @@ export interface RenderContext {
   phase: "raised" | "cleared";
   /** The reader's time zone, for clock times. */
   timeZone: string;
+  /** The reader's, for the date and time. British English unless given. */
+  locale?: string;
   now: Date;
 }
 
@@ -100,8 +103,8 @@ const CAN = {
 } as const;
 
 /** A clock time in the reader's zone, with the zone's short name: "21 Dec, 03:12 CST". */
-export function clockTime(iso: string, timeZone: string): string {
-  return new Intl.DateTimeFormat("en-GB", {
+export function clockTime(iso: string, timeZone: string, locale = DEFAULT_LOCALE): string {
+  return new Intl.DateTimeFormat(locale, {
     timeZone,
     day: "numeric",
     month: "short",
@@ -143,7 +146,7 @@ export const CATALOGUE: { [E in NotificationEvent]: EventDef<E> } = {
       c.phase === "raised"
         ? {
             title: `${d.repeaterName} is not answering`,
-            body: `${d.repeaterName} has not answered since ${clockTime(d.since, c.timeZone)} (${since(d.since, c.now)}).`,
+            body: `${d.repeaterName} has not answered since ${clockTime(d.since, c.timeZone, c.locale)} (${since(d.since, c.now)}).`,
             link: pathOf(c.resource),
             email: {
               subject: `${d.repeaterName} is not answering`,
@@ -228,7 +231,7 @@ export const CATALOGUE: { [E in NotificationEvent]: EventDef<E> } = {
       c.phase === "raised"
         ? {
             title: `${d.edgeName} is offline`,
-            body: `${d.edgeName} has been disconnected since ${clockTime(d.since, c.timeZone)}. Its radios and repeaters cannot be reached.`,
+            body: `${d.edgeName} has been disconnected since ${clockTime(d.since, c.timeZone, c.locale)}. Its radios and repeaters cannot be reached.`,
             link: pathOf(c.resource),
             email: {
               subject: `${d.edgeName} is offline`,
@@ -253,7 +256,7 @@ export const CATALOGUE: { [E in NotificationEvent]: EventDef<E> } = {
       c.phase === "raised"
         ? {
             title: `${d.radioName} is disconnected`,
-            body: `${d.radioName} on ${d.edgeName} has been disconnected since ${clockTime(d.since, c.timeZone)}.`,
+            body: `${d.radioName} on ${d.edgeName} has been disconnected since ${clockTime(d.since, c.timeZone, c.locale)}.`,
             link: `/edges/${d.edgeId}`,
             email: {
               subject: `${d.radioName} is disconnected`,

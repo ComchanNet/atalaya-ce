@@ -1,7 +1,6 @@
 # Atalaya
 
 Configuration management and telemetry history for LoRa mesh repeaters, starting with MeshCore.
-The plan lives in [docs/implementation-plan.md](docs/implementation-plan.md).
 
 It ships as two images:
 
@@ -26,7 +25,7 @@ written to the server log.
 
 ### Connect an edge
 
-Under **Edges**, create an edge and copy its key; it is shown once. Run the edge next to your radios
+Under **Connected radios** in the account menu, create an edge and copy its key; it is shown once. Run the edge next to your radios
 with the `docker run` command or the Docker Compose file the page shows, or locally with this
 repository's compose file:
 
@@ -115,12 +114,12 @@ Under **Settings → Properties**, group repeaters into properties (a site, a cu
 property from its page, or a single repeater from its **Sharing** tab, with an existing account by
 username or email; a site admin creates accounts. Roles:
 
-| Role   | Can                                                                                |
-| ------ | ---------------------------------------------------------------------------------- |
-| Viewer | See status and telemetry                                                           |
-| Editor | Also see and re-read settings, change safe settings, send an advert                |
-| Admin  | Also change radio parameters, reboot, use the CLI, see all history, manage sharing |
-| Owner  | Everything, including enrolling, moving, removing and deleting; never a grant      |
+| Role   | Can                                                                                                                                                        |
+| ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Viewer | See status and telemetry                                                                                                                                   |
+| Editor | Also see and re-read settings, change safe settings, send an advert                                                                                        |
+| Admin  | Also change settings that can cut a repeater off (radio parameters, TX power, repeating, flood hops), reboot, use the CLI, see all history, manage sharing |
+| Owner  | Everything, including enrolling, moving, removing and deleting; never a grant                                                                              |
 
 A repeater's role is the higher of its own grant and its property's. **Access Sharing** lists what
 you have shared and what is shared with you. New grantees get an email notice, sent by the worker
@@ -134,13 +133,17 @@ page is sent, so it never flashes. Sign-in pages follow the device.
 
 The same page sets **Units**: Metric or Imperial. Temperatures are stored in °C and shown in °F to
 anyone who picks Imperial, in charts, axes and latest readings alike. Radio and electrical values
-(dBm, dB, volts) are the same in both. New and existing accounts start on Metric.
+(dBm, dB, volts) are the same in both. New and existing accounts start on Metric. **Dates and
+numbers** are written the way the browser asks for, or in a format picked there.
 
 The edge needs no volume: the server sends it its radios each time it connects. An optional `/data`
-volume holds only the outbox of results not yet delivered. Repeater admin
+volume holds the outbox of results not yet delivered and, for simulated radios, what their repeaters
+remember. Repeater admin
 passwords are never stored on the edge or the server: the server relays one sealed for its command
-(AES-256-GCM, keyed from `BETTER_AUTH_SECRET`), and the edge keeps it in memory for at most two
-minutes. If the edge is offline, adding fails instead of queueing the password.
+(AES-256-GCM, keyed from `BETTER_AUTH_SECRET`), and the edge keeps it in memory until the enrollment
+ends, five minutes at most. A login that gets no reply is sent again, up to 8 times, since a wrong
+password and a lost packet look the same. If the edge is offline, adding fails instead of queueing
+the password.
 
 ## Run it in production
 
@@ -151,6 +154,7 @@ minutes. If the edge is offline, adding fails instead of queueing the password.
 - [Running an edge on a Raspberry Pi](docs/edge-raspberry-pi.md).
 - [Security review](docs/security-review.md) and [load test results](docs/load-test.md).
 - [Changelog](CHANGELOG.md).
+- [Reporting a security problem](SECURITY.md).
 
 Every commit to `main` publishes images to GHCR, versioned `YY.MM.CC` (year, month, and the
 commit's number that month: `scripts/version.sh`), for `linux/amd64` and `linux/arm64`, signed
@@ -178,7 +182,13 @@ pnpm dev                            # http://localhost:3000
 | -------------------------------------------- | -------------------------------------------------------------------- |
 | `pnpm lint` / `pnpm typecheck` / `pnpm test` | Checks across the workspace (tests use Testcontainers)               |
 | `pnpm build`                                 | Builds every package                                                 |
+| `pnpm e2e`                                   | The built app in a browser, with a simulated radio (build first)     |
 | `pnpm db:generate`                           | Writes a migration after a schema change in `packages/db/src/schema` |
+
+[Contributing](CONTRIBUTING.md) says how to send a change. Two documents from before the first release
+explain why things are the way they are, and are not kept up to date: the
+[implementation plan](docs/implementation-plan.md) and the
+[notifications plan](docs/notifications-plan.md).
 
 ## Layout
 

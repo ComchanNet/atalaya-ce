@@ -8,7 +8,7 @@ import { EdgeStatusBadge, LinkBadge, RadioStatusBadge } from "@/components/statu
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { env } from "@/env";
-import { timeAgo } from "@/lib/format";
+import { TimeAgo } from "@/components/time-ago";
 import { cn } from "@/lib/utils";
 import { requireUser } from "@/server/auth/session";
 import { db } from "@/server/db";
@@ -103,13 +103,13 @@ export default async function ConnectedRadiosPage() {
               </span>
               <span className="grid min-w-0 flex-1 gap-1">
                 <span className="flex flex-wrap items-baseline justify-between gap-2">
-                  <span className="truncate font-semibold">{e.name}</span>
+                  <span className="min-w-0 font-semibold [overflow-wrap:anywhere]">{e.name}</span>
                   <EdgeStatusBadge online={isOnline} revoked={!!e.revokedAt} everSeen={!!e.lastSeenAt} />
                 </span>
                 <span className="text-xs text-muted-foreground">
                   Edge <span className="font-mono text-primary-strong">atl_edge_{e.keyPrefix}</span>
                   {e.agentVersion ? ` · agent ${e.agentVersion}` : ""} · last seen{" "}
-                  {isOnline ? "now" : timeAgo(e.lastSeenAt)}
+                  {isOnline ? "now" : <TimeAgo date={e.lastSeenAt} />}
                   {e.radioSetAppliedVersion < e.radioSetVersion ? " · radio changes pending" : ""}
                 </span>
                 {mine.length ? (

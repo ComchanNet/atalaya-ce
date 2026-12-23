@@ -1,5 +1,9 @@
 # Atalaya — Implementation Plan
 
+> **Historical.** This plan was written before the work and is not kept up to date: parts of it,
+> such as the audit log's database permissions, differ from what was built. For how Atalaya works now, read the
+> [README](../README.md) and the [operations guide](operations.md).
+
 Atalaya is a hosted service that helps LoRa mesh operators maintain their equipment. It keeps repeater configuration under control and records telemetry over time. MeshCore is supported first. The design keeps every technology-specific concern behind a driver interface, so other mesh stacks (for example Meshtastic) can be added later without touching the core.
 
 **Deliverables:** two Docker images.
@@ -200,11 +204,12 @@ Transport: `wss://<host>/api/edge/v1/ws`. The edge sends `Authorization: Bearer 
 | edge → server | `node.discovered`, `node.advert` | contacts and adverts seen by a radio, with `radioId` |
 | edge → server | `observer.status` | per observer broker of a radio: connecting, connected (with packets sent) or error; never a password |
 | server → edge | `edge.revoke` | key revoked; edge disconnects and stops retrying |
+| server → edge | `received` | the server handled the `cmd.result`, `radio.test.result` or `credential.status` with this id (protocol 6); until then the edge keeps it, and sends it again on its next connection |
 
 Rules:
 
 - **Idempotency:** `commandId` is the idempotency key. The edge remembers recently completed ids and returns the cached result if a command is resent.
-- **Delivery:** commands are persisted in Postgres *before* dispatch. On (re)connect the server replays `queued` and `sent` commands that haven't timed out. The edge persists unsent results to a small outbox file on a volume and flushes it on reconnect.
+- **Delivery:** commands are persisted in Postgres *before* dispatch. On (re)connect the server replays `queued` and `sent` commands that haven't timed out. The edge persists results the server has not confirmed to a small outbox file on a volume and delivers it on reconnect, at most 50 frames a second.
 - **Back-pressure:** the server caps in-flight commands per radio. The edge runs one serial queue per radio, so radios work in parallel, each with priorities: interactive CLI > config apply > config read > telemetry.
 - **Versioning:** `hello` advertises the protocol version. The server supports N and N-1 and rejects older versions with a clear upgrade message shown in the UI. Version 3 added observers; the server sends observer settings only to edges on 3 or later.
 - **Limits:** maximum frame size of 64 KiB, per-key connection limit (one active socket per key, where a newer connection replaces an older one), and rate limiting on handshake failures.
@@ -296,7 +301,7 @@ Notes:
 - **Repeater passwords:** the admin password is stored by neither the server nor the edge. It is used once to enroll the radio with the repeater (§9.2a); from then on the repeater's access list holds the trust. The guest password is an ordinary config setting, hidden from Viewers with the rest of the config and redacted in logs and audit entries. The server keeps only `trust_status`, as the edge reports it.
 - **MQTT brokers:** `mqtt_brokers(id, owner_id → users, name, url, auth ('none'|'password'|'token'), username, password_sealed, token_audience)` and `radio_observer_brokers(radio_id, broker_id)`. A broker belongs to one user. Its password is sealed with AES-256-GCM under a key derived (HKDF) from `BETTER_AUTH_SECRET`, separate from the relay key, and bound to the broker's id; the UI only learns that one is set. Changing `BETTER_AUTH_SECRET` means entering broker passwords again.
 - **Edge API keys:** formatted as `atl_edge_<prefix>_<secret>` with 256 bits of entropy. Only a SHA-256 hash and the display prefix are stored. A key is shown once at creation, and users can rotate or revoke it.
-- **Audit immutability:** the app's DB role gets `INSERT, SELECT` only on `audit_events`. A trigger rejects `UPDATE` and `DELETE`. Each row hashes `prev_hash || canonical(row)`, so tampering is detectable. A verification job checks the chain nightly. Implementation notes (milestone 6): every field is hashed, `null` when absent, with details normalized through JSON and the address as Postgres prints it, so a row verifies from its stored form; rows written before that left absent fields out, and the verifier accepts those forms too. The nightly job (BullMQ scheduler at 03:17 UTC, one run at a time across replicas) walks the whole chain, since a run that resumed from the last good row would miss an older row changed since. The result is kept in Redis and shown to site admins.
+- **Audit immutability:** a trigger rejects `UPDATE` and `DELETE` on `audit_events`. Each row hashes `prev_hash || canonical(row)`, so a change made around the app is detectable. The app and its migrations use one database user, which owns the table: a separate one with `INSERT, SELECT` only was planned, and dropped because each server migrates on start and self-hosters would have two users to keep. So the log guards against mistakes and against changes by someone who does not rebuild the chain, not against whoever holds the database password; the operations guide says so. A verification job checks the chain nightly. Implementation notes (milestone 6): every field is hashed, `null` when absent, with details normalized through JSON and the address as Postgres prints it, so a row verifies from its stored form; rows written before that left absent fields out, and the verifier accepts those forms too. The nightly job (BullMQ scheduler at 03:17 UTC, one run at a time across replicas) walks the whole chain, since a run that resumed from the last good row would miss an older row changed since. It then checks that the newest row of the last intact chain is still there, or a chain cut short would pass. The result is kept in Redis and shown to site admins.
 - **Telemetry (TimescaleDB):** `telemetry_samples` is a hypertable on `collected_at` with 30-day chunks. The continuous aggregate `telemetry_daily` holds min, max and average per metric per repeater per day and serves charts longer than 30 days. Chunks older than 30 days are compressed (segmented by `repeater_id`). A retention policy drops raw rows after 13 months; the daily aggregate is kept. Drizzle migrations set these up in raw SQL (`create_hypertable`, `add_continuous_aggregate_policy`, `add_compression_policy`, `add_retention_policy`).
 
 ---
@@ -368,7 +373,7 @@ Rules:
 3. Later logins use a blank password. From repeater v1.9.1, a blank-password login from a radio in the access list gets that radio's saved rights, so an enrolled radio logs in as admin and Atalaya never needs the guest password. The edge must not log in with a non-empty guest password: through v1.18 that resets the radio's role to guest. The admin password is never sent again.
 4. The edge reports `credential.status`. If the repeater forgets the radio (factory reset, full access list, firmware change), it is marked untrusted and the UI asks the owner to enroll it again.
 5. The CLI `password` command is relayed like `credential.set` and redacted before anything is stored or logged.
-6. Implementation notes (milestone 2): between replicas the password crosses Redis sealed with AES-256-GCM, under a key derived from `BETTER_AUTH_SECRET` and bound to the command id. The gateway sends `credential.set` just before `cmd.request`, only to edges on protocol v2 or later; the edge keeps it for at most two minutes and passes it only to the `enrol` operation. A stored command whose operations were redacted is never replayed. The enroll check refuses repeater firmware older than v1.9.1.
+6. Implementation notes (milestone 2): between replicas the password crosses Redis sealed with AES-256-GCM, under a key derived from `BETTER_AUTH_SECRET` and bound to the command id. The gateway sends `credential.set` just before `cmd.request`, only to edges on protocol v2 or later; the edge keeps it for at most two minutes while it waits for its command, then until that command ends (its timeout is five minutes), and passes it only to the `enrol` operation. A stored command whose operations were redacted is never replayed. The enroll check refuses repeater firmware older than v1.9.1.
 
 ### 9.3 Editing configuration (minimal commands)
 1. The config form is generated from `configFields` and pre-filled from the current snapshot. Dirty-field tracking is client-side.
@@ -477,7 +482,7 @@ Behavior:
 - **Observers:** a radio with an observer in its set publishes what it hears to its brokers while it is connected (§9.7). Broker passwords arrive in `radio.sync` and are held in memory only; logs redact them.
 - Outbox: results that can't be delivered wait in the outbox (size-capped at 1 MB, the oldest half dropped when full) and are flushed on reconnect. With a writable data directory it is `/data/outbox.jsonl`, which also survives a restart; without one it is in memory. A refreshed contact list is reported as one `node.discovered`, never one message per contact: a full list is hundreds of nodes, past the gateway's burst limit.
 - No inbound ports. Structured JSON logs. A local `/healthz` on `127.0.0.1` for Docker `HEALTHCHECK`.
-- **No stored passwords:** a password from `credential.set` is used for one enrollment and then dropped from memory. The edge stores nothing but its optional outbox.
+- **No stored passwords:** a password from `credential.set` is used for one enrollment and dropped from memory when it ends, at its timeout at the latest. A login without a reply is tried again, so it can go over the air up to 8 times. The edge stores nothing but its optional outbox.
 
 Env:
 

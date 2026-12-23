@@ -1,6 +1,7 @@
 // Notifications against real Postgres and Redis: conditions announced once when they start and
 // once when they end, the grace period for edges and radios, battery hysteresis, the sweep for
 // repeaters that stop answering against each user's own threshold, and push delivery to devices.
+import { inbox, markSeen } from "@/server/notifications/inbox";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import type { StartedPostgreSqlContainer } from "@testcontainers/postgresql";
@@ -479,6 +480,43 @@ describe("push", () => {
   });
 });
 
+describe("the bell", () => {
+  const send = async (event: "edge.offline" | "admin.audit_chain_broken", key: string) =>
+    (await db.insert(notifications).values({
+      userId: ids.owner,
+      event,
+      title: key,
+      body: "",
+      dedupKey: `bell:${key}`,
+      ...(event === "edge.offline" ? { resourceType: "edge", resourceId: edgeId } : {}),
+    })) && undefined;
+
+  it("lists what the person may still see, and counts what came since they looked", async () => {
+    await db.delete(notifications).where(eq(notifications.userId, ids.owner));
+    await send("edge.offline", "first");
+    // For site admins only: the person is not one.
+    await send("admin.audit_chain_broken", "secret");
+    let box = await inbox(db, ids.owner);
+    expect(box.items.map((i) => i.title)).toEqual(["first"]);
+    expect(box.unread).toBe(1);
+
+    await markSeen(db, ids.owner, new Date(box.items[0]!.at));
+    expect(await inbox(db, ids.owner)).toMatchObject({ unread: 0, items: [{ unread: false }] });
+    await send("edge.offline", "second");
+    box = await inbox(db, ids.owner);
+    expect(box.items.map((i) => [i.title, i.unread])).toEqual([
+      ["second", true],
+      ["first", false],
+    ]);
+    // Someone else's edge, or one that is gone, is not shown.
+    await db
+      .update(notifications)
+      .set({ resourceId: randomUUID() })
+      .where(eq(notifications.dedupKey, "bell:first"));
+    expect((await inbox(db, ids.owner)).items.map((i) => i.title)).toEqual(["second"]);
+  });
+});
+
 describe("noise control", () => {
   const req = { ip: null, userAgent: null };
   const at = (iso: string) => new Date(iso);
@@ -515,6 +553,21 @@ describe("noise control", () => {
       endsAt: at("2027-03-14T12:00:00Z"),
     });
     expect(quietState(null, at("2026-12-20T05:00:00Z"))).toEqual({ quiet: false });
+  });
+
+  it("ends quiet hours after the hour the clocks skip, and once when they repeat one", () => {
+    const ends = (end: number, now: string) => {
+      const q = quietState({ start: 22 * 60, end, zone: "America/Chicago" }, at(now));
+      return q.quiet ? q.endsAt.toISOString() : "not quiet";
+    };
+    // 8 March 2026: 02:00 becomes 03:00, which is 08:00 UTC.
+    for (const end of [120, 150, 180])
+      for (const now of ["2026-03-08T05:00:00Z", "2026-03-08T07:45:00Z"])
+        expect(ends(end, now)).toBe("2026-03-08T08:00:00.000Z");
+    expect(ends(210, "2026-03-08T05:00:00Z")).toBe("2026-03-08T08:30:00.000Z");
+    // 1 November 2026: 01:00 to 02:00 happens twice. The first 01:30 is 06:30 UTC.
+    expect(ends(90, "2026-11-01T05:00:00Z")).toBe("2026-11-01T06:30:00.000Z");
+    expect(ends(120, "2026-11-01T05:00:00Z")).toBe("2026-11-01T08:00:00.000Z");
   });
 
   it("tells nobody about a muted edge or its radios, until it is unmuted", async () => {

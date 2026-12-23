@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import type { StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import {
+  appendAuditEvent,
   auditEvents,
   commands,
   configSnapshots,
@@ -38,6 +39,7 @@ import {
   unsubscribeKeyFrom,
   unsubscribeToken,
 } from "@/server/notifications/unsubscribe";
+import { repeaterActivity } from "@/server/services/audit";
 import * as edgesSvc from "@/server/services/edges";
 import * as props from "@/server/services/properties";
 import * as reps from "@/server/services/repeaters";
@@ -263,6 +265,14 @@ describe("the owner", () => {
 
   it("only existing, active accounts can be added", async () => {
     const A = { type: "repeater" as const, id: repA };
+    // Someone who may not share hears the same whoever they name.
+    const refusals = await Promise.all(
+      ["nobody@example.com", "stranger", "owner", "banned"].map((who) =>
+        sharing.share(as("editor"), A, who, "viewer").catch((e: Error) => `${e.name}: ${e.message}`),
+      ),
+    );
+    expect(new Set(refusals)).toEqual(new Set([refusals[0]]));
+    expect(refusals[0]).toMatch(/Only the owner and Admins/);
     await expect(sharing.share(as("owner"), A, "nobody@example.com", "viewer")).rejects.toThrow(
       /ask one to add/,
     );
@@ -277,6 +287,26 @@ describe("the owner", () => {
       .where(and(eq(grants.userId, ids.viewer), eq(grants.resourceId, repA)));
     await sharing.removeGrant(as("viewer"), g!.id);
     expect(await reps.repeaterDetail(db, ids.viewer, repA)).toBeNull();
+  });
+});
+
+describe("a repeater's activity", () => {
+  it("shows an editor no one else's address", async () => {
+    for (const who of ["admin", "editor"] as const)
+      await appendAuditEvent(db, {
+        actorKind: "user",
+        actorUserId: ids[who],
+        action: "config.change_requested",
+        resourceType: "repeater",
+        resourceId: repA,
+        ip: who === "admin" ? "192.0.2.1" : "192.0.2.2",
+      });
+    const addresses = async (who: Person, full: boolean) =>
+      (await repeaterActivity(db, { repeaterId: repA, userId: ids[who], full, kind: "settings" })).events
+        .slice(0, 2)
+        .map((e) => e.ip);
+    expect(await addresses("editor", false)).toEqual(["192.0.2.2", null]);
+    expect(await addresses("admin", true)).toEqual(["192.0.2.2", "192.0.2.1"]);
   });
 });
 

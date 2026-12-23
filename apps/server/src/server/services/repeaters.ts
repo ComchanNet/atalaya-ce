@@ -24,20 +24,18 @@ import { queueTelemetryFollowUp, scheduleTelemetry, unscheduleTelemetry } from "
 import { assertNotApplying, onApplyFinished } from "./config";
 import { onCliFinished } from "./cli";
 import { clearCooldown, startCooldown } from "./cooldown";
-import {
-  batteryPercent,
-  LOW_BATTERY_PERCENT,
-  recordTelemetry,
-  TELEMETRY_TIMEOUT_MS,
-  telemetryInFlight,
-} from "./telemetry";
-import { batteryReading, repeaterReplied } from "../notifications/alerts";
+import { latestTelemetry, recordTelemetry, TELEMETRY_TIMEOUT_MS, telemetryInFlight } from "./telemetry";
+import { batteryPercent, LOW_BATTERY_PERCENT, type BatteryType } from "@/lib/battery";
+import { batteryGone, batteryReading, repeaterReplied } from "../notifications/alerts";
 import { requestCommand, type Ctx } from "./edges";
 import {
   commandRepeater,
+  isLate,
+  isSuperseded,
   mergeWithCurrent,
   notifyAudience,
   planContext,
+  saveSnapshot,
   TRUSTED,
   type RepeaterStatus,
   type SnapshotConfig,
@@ -270,6 +268,24 @@ export async function rebootRepeater(ctx: Ctx, repeaterId: string) {
   });
 }
 
+/** Sets what the repeater runs on, and checks its last reading against the new type's alert. */
+export async function setBattery(ctx: Ctx, repeaterId: string, battery: BatteryType) {
+  const { repeater: rep } = await requireRepeater(ctx, repeaterId, "config:write");
+  if (rep.battery === battery) return;
+  await ctx.db.update(repeaters).set({ battery }).where(eq(repeaters.id, rep.id));
+  await audit(ctx, {
+    action: "repeater.battery_changed",
+    resourceType: "repeater",
+    resourceId: rep.id,
+    details: { battery, previousBattery: rep.battery },
+  });
+  const sample = (await latestTelemetry(ctx.db, [rep.id])).get(rep.id)?.lastOk;
+  const percent = batteryPercent(sample?.batteryMv, battery);
+  if (percent !== null) await batteryReading(ctx, rep, percent, LOW_BATTERY_PERCENT);
+  else if (battery === "none") await batteryGone(ctx.db, rep.id);
+  await notifyAudience(ctx.db, ctx.redis, rep.id);
+}
+
 /** Stops managing a repeater. The repeater itself keeps its settings and access list. */
 export async function removeRepeater(ctx: Ctx, repeaterId: string) {
   const { repeater: rep } = await requireRepeater(ctx, repeaterId, "repeater:delete");
@@ -324,7 +340,7 @@ export async function onRepeaterCommandFinished(db: Database, redis: Ctx["redis"
     // A scheduled collection that failed on the mesh is asked again shortly (see FOLLOW_UPS).
     if (cmd.origin === "scheduler" && (sample?.outcome === "timeout" || sample?.outcome === "error"))
       await queueTelemetryFollowUp(redis, rep.id, cmd.id);
-    const percent = batteryPercent(sample?.batteryMv);
+    const percent = batteryPercent(sample?.batteryMv, rep.battery);
     if (percent !== null) await batteryReading({ db, redis }, rep, percent, LOW_BATTERY_PERCENT);
   }
   if (cmd.kind === "cli") {
@@ -344,6 +360,8 @@ export async function onRepeaterCommandFinished(db: Database, redis: Ctx["redis"
     db.update(repeaters).set(values).where(eq(repeaters.id, rep.id));
 
   if (cmd.kind === "enrol") {
+    // Another enrollment has decided since, or is running: this late one no longer matters.
+    if (isLate(cmd) && rep.status !== "untrusted") return;
     if (cmd.status === "succeeded") {
       const data = (results[0]?.data ?? {}) as { firmware?: string; warning?: string };
       const firmware = data.firmware ?? rep.firmwareVersion;
@@ -370,6 +388,7 @@ export async function onRepeaterCommandFinished(db: Database, redis: Ctx["redis"
       });
     }
   } else if (cmd.kind === "config.read") {
+    if (await isSuperseded(db, cmd, rep.currentSnapshotId)) return;
     const loginFailed = results.length === 0 || (results[0] && !results[0].ok);
     if (loginFailed) {
       await set({
@@ -379,16 +398,7 @@ export async function onRepeaterCommandFinished(db: Database, redis: Ctx["redis"
     } else {
       const read = driver.parseConfigRead(cmd.operations as never, results as never, planContext(rep));
       const merged = await mergeWithCurrent(db, rep.currentSnapshotId, read);
-      const [snap] = await db
-        .insert(configSnapshots)
-        .values({
-          repeaterId: rep.id,
-          technology: rep.technology,
-          config: merged as never,
-          source: "read",
-          commandId: cmd.id,
-        })
-        .returning({ id: configSnapshots.id });
+      const snapshotId = await saveSnapshot(db, rep, cmd, "read", merged);
       const name =
         typeof merged.values.name === "string" && merged.values.name ? merged.values.name : rep.name;
       // Collected from now on; reconcile catches anything this misses.
@@ -415,7 +425,7 @@ export async function onRepeaterCommandFinished(db: Database, redis: Ctx["redis"
           }).catch(() => undefined)
         : undefined;
       await set({
-        currentSnapshotId: snap!.id,
+        currentSnapshotId: snapshotId,
         ...known,
         name,
         status: followUp ? "reading" : merged.complete ? "ready" : "partial",

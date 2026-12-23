@@ -3,10 +3,8 @@ import { Eyebrow } from "@/components/ui/badge";
 import { requireUser } from "@/server/auth/session";
 import { accessibleRepeaters } from "@/server/dal";
 import { db } from "@/server/db";
-import { redis } from "@/server/redis";
-import { ownProperties } from "@/server/services/properties";
-import { addOptions } from "@/server/services/repeaters";
-import { batteryPercent, healthOf, latestTelemetry, LOW_BATTERY_PERCENT } from "@/server/services/telemetry";
+import { batteryPercent, LOW_BATTERY_PERCENT } from "@/lib/battery";
+import { healthOf, latestTelemetry } from "@/server/services/telemetry";
 import { AddRepeaterDialog } from "./add-repeater-dialog";
 import { RepeaterList } from "./repeater-list";
 import { PanelSlide, RepeaterMenu } from "./repeater-menu";
@@ -28,18 +26,14 @@ export async function RepeaterWorkspace({
   children: React.ReactNode;
 }) {
   const user = await requireUser();
-  const [list, options, props] = await Promise.all([
-    accessibleRepeaters(db(), user.id),
-    addOptions(db(), user.id),
-    ownProperties({ db: db(), redis: redis(), userId: user.id }),
-  ]);
+  const list = await accessibleRepeaters(db(), user.id);
   const latest = await latestTelemetry(
     db(),
     list.map((r) => r.id),
   );
   const items = list.map((r) => {
     const t = latest.get(r.id);
-    const batteryPct = batteryPercent(t?.lastOk?.batteryMv);
+    const batteryPct = batteryPercent(t?.lastOk?.batteryMv, r.battery);
     return {
       ...r,
       shared: r.ownerId !== user.id,
@@ -64,10 +58,6 @@ export async function RepeaterWorkspace({
           .filter(Boolean)
           .join(" · ");
   const selected = sections ? items.find((r) => r.id === selectedId) : undefined;
-  const radios = options.map((r) => ({
-    ...r,
-    contacts: r.contacts.map((c) => ({ ...c, lastAdvertAt: c.lastAdvertAt?.toISOString() ?? null })),
-  }));
 
   return (
     <div className="-mx-8 -mb-12 -mt-6 flex flex-1 flex-wrap max-sm:-mx-4">
@@ -92,7 +82,7 @@ export async function RepeaterWorkspace({
             {/* Right after the last repeater; on a list taller than the window it stays at the
                 window's bottom edge instead of following the page down. */}
             <div className="sticky bottom-0 z-10 -mx-4 -mb-6 flex justify-end bg-surface/95 px-5 pb-6 pt-2 backdrop-blur-sm">
-              <AddRepeaterDialog radios={radios} properties={props} />
+              <AddRepeaterDialog />
             </div>
           </PanelSlide>
         )}

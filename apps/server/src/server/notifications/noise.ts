@@ -70,6 +70,8 @@ export function quietState(
   if (drift > DAY_MINUTES / 2) drift -= DAY_MINUTES;
   if (drift < -DAY_MINUTES / 2) drift += DAY_MINUTES;
   at = new Date(at.getTime() + drift * 60_000);
+  // No such time on a night the clocks skip it: the first moment after the gap that is not quiet.
+  while (inWindow(minutesOfDay(at, q.zone), q.start, q.end)) at = new Date(at.getTime() + 60_000);
   return { quiet: true, endsAt: at <= now ? new Date(now.getTime() + 60_000) : at };
 }
 

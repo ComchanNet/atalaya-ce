@@ -1,6 +1,8 @@
 "use client";
 import { Check } from "lucide-react";
-import { useOptimistic, useTransition } from "react";
+import { useOptimistic } from "react";
+import { attempt } from "@/lib/attempt";
+import { useSave } from "@/lib/use-save";
 import { cn } from "@/lib/utils";
 import type { ThemePreference } from "@/server/theme";
 import { setThemeAction } from "./actions";
@@ -51,17 +53,22 @@ function Preview({ value }: { value: ThemePreference }) {
 
 export function ThemePicker({ current }: { current: ThemePreference }) {
   const [theme, setOptimistic] = useOptimistic(current);
-  const [pending, start] = useTransition();
+  const { pending, error, save } = useSave();
 
   const choose = (value: ThemePreference) => {
     if (value === theme) return;
-    start(async () => {
-      setOptimistic(value);
-      // Show it at once; the server re-renders <html> with the saved choice.
-      document.documentElement.dataset.theme = value;
-      const r = await setThemeAction(value);
-      if (!r.ok) document.documentElement.dataset.theme = current;
-    });
+    save(
+      () => {
+        setOptimistic(value);
+        // Show it at once; the server re-renders <html> with the saved choice.
+        document.documentElement.dataset.theme = value;
+      },
+      async () => {
+        const r = await attempt(() => setThemeAction(value));
+        if (!r.ok) document.documentElement.dataset.theme = current;
+        return r;
+      },
+    );
   };
 
   return (
@@ -99,6 +106,11 @@ export function ThemePicker({ current }: { current: ThemePreference }) {
           </button>
         );
       })}
+      {error ? (
+        <p role="alert" className="text-xs text-destructive-fg">
+          {error}
+        </p>
+      ) : null}
     </div>
   );
 }

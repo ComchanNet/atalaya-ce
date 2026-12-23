@@ -1,6 +1,7 @@
 "use client";
 import { Search } from "lucide-react";
 import { useState, type ReactNode } from "react";
+import { TimeAgo } from "@/components/time-ago";
 import { Button } from "@/components/ui/button";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
@@ -12,8 +13,6 @@ export interface HeardNode {
   nodeType: string;
   /** When it last advertised (ms since the epoch), for sorting; null when never. */
   heardAt: number | null;
-  /** The same, as the server words it, so the page reads the same before and after it loads. */
-  heard: string;
   shortKey: string;
   check: ReactNode;
   actions: ReactNode;
@@ -122,7 +121,9 @@ export function NodesHeard({ nodes }: { nodes: HeardNode[] }) {
                   <p className="font-mono text-xs text-primary-strong">{n.shortKey}</p>
                 </TD>
                 <TD className="capitalize text-foreground-2">{n.nodeType}</TD>
-                <TD className="whitespace-nowrap text-foreground-2">{n.heard}</TD>
+                <TD className="whitespace-nowrap text-foreground-2">
+                  <TimeAgo date={n.heardAt === null ? null : new Date(n.heardAt)} />
+                </TD>
                 <TD className="max-w-72 text-xs">{n.check}</TD>
                 <TD className="text-right">{n.actions}</TD>
               </TR>

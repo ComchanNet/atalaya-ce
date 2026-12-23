@@ -1,5 +1,6 @@
 // Atalaya's own tables: edges, radios, properties, repeaters, sharing, config, commands,
 // audit and telemetry. Repeater passwords are deliberately absent: they are never stored.
+import { sql } from "drizzle-orm";
 import {
   bigint,
   bigserial,
@@ -99,6 +100,8 @@ export const commandStatus = pgEnum("command_status", [
   "cancelled",
 ]);
 export const commandOrigin = pgEnum("command_origin", ["user", "scheduler", "system"]);
+/** What a repeater runs on: its charge is estimated from the voltage with this type's curve. */
+export const batteryType = pgEnum("battery_type", ["li_ion", "lifepo4", "none"]);
 export const actorKind = pgEnum("actor_kind", ["user", "system", "edge"]);
 export const telemetryOutcome = pgEnum("telemetry_outcome", [
   "ok",
@@ -246,6 +249,7 @@ export const repeaters = pgTable(
     trustStatus: jsonb().$type<Record<string, unknown>>().notNull().default({}),
     telemetryEnabled: boolean().notNull().default(true),
     telemetryIntervalMin: integer().notNull().default(60),
+    battery: batteryType().notNull().default("li_ion"),
     currentSnapshotId: uuid().references((): AnyPgColumn => configSnapshots.id, { onDelete: "set null" }),
     // pending | untrusted | unsupported | reading | ready | partial | read_failed
     status: text().notNull().default("pending"),
@@ -380,6 +384,8 @@ export const notificationSettings = pgTable("notification_settings", {
   quietEnd: integer(),
   /** The zone quiet hours were set in: the user's own, or their browser's when theirs is automatic. */
   quietZone: text(),
+  /** The newest notification the user has seen in the list; later ones are unread. */
+  seenAt: tstz(),
   updatedAt: tstz().notNull().defaultNow(),
 });
 
@@ -471,7 +477,7 @@ export const notifications = pgTable(
     pushStatus: notificationChannelStatus().notNull().default("none"),
     createdAt: createdAt(),
   },
-  (t) => [unique().on(t.userId, t.dedupKey), index().on(t.createdAt)],
+  (t) => [unique().on(t.userId, t.dedupKey), index().on(t.createdAt), index().on(t.userId, t.createdAt)],
 );
 
 export const configSnapshots = pgTable(
@@ -532,10 +538,22 @@ export const commands = pgTable(
     sentAt: tstz(),
     ackedAt: tstz(),
     completedAt: tstz(),
+    /** When what follows the outcome (snapshot, change set, sample) had run. See settle.ts. */
+    settledAt: tstz(),
     result: jsonb(),
     error: text(),
   },
-  (t) => [index().on(t.edgeId, t.status), index().on(t.repeaterId, t.queuedAt)],
+  (t) => [
+    index().on(t.edgeId, t.status),
+    index().on(t.repeaterId, t.queuedAt),
+    // The sweeper looks for these every few seconds, among far more finished commands.
+    index("commands_open_idx")
+      .on(t.queuedAt)
+      .where(sql`${t.status} in ('queued', 'sent', 'acked')`),
+    index("commands_unsettled_idx")
+      .on(t.completedAt)
+      .where(sql`${t.settledAt} is null`),
+  ],
 );
 
 // Append-only and hash-chained. A trigger in migration 0001 rejects UPDATE and DELETE.

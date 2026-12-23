@@ -1,8 +1,8 @@
 "use client";
 import { useEffect, useState, useTransition } from "react";
+import { TimeAgo } from "@/components/time-ago";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { timeAgo } from "@/lib/format";
 import {
   pushSupport,
   savePush,
@@ -153,11 +153,15 @@ export function PushCard({
                   ) : null}
                 </span>
                 <span className="text-[13px] text-muted-foreground">
-                  {d.disabled
-                    ? "Stopped after repeated failures. Turn it on again from that browser."
-                    : d.lastSentAt
-                      ? `Last notification ${timeAgo(d.lastSentAt)}`
-                      : "No notifications yet"}
+                  {d.disabled ? (
+                    "Stopped after repeated failures. Turn it on again from that browser."
+                  ) : d.lastSentAt ? (
+                    <>
+                      Last notification <TimeAgo date={d.lastSentAt} />
+                    </>
+                  ) : (
+                    "No notifications yet"
+                  )}
                 </span>
               </span>
               <Button

@@ -18,6 +18,7 @@ import {
   grants,
   telemetrySamples,
   discoveredNodes,
+  edges,
   mqttBrokers,
   radioObserverBrokers,
   radios,
@@ -148,6 +149,10 @@ async function addActiveRadio(edgeId: string, seed: string, count = 2) {
     technology: "meshcore",
     transport: { kind: "simulated", seed, repeaters: count },
   });
+  // Connected is not enough: the server takes tests for an edge once it has said hello.
+  await waitFor(
+    async () => (await db.select().from(edges).where(eq(edges.id, edgeId)))[0]?.status === "online",
+  );
   expect((await svc.testRadio(ctx, radio.id)).delivered).toBe(true);
   await waitFor(async () => (await radioRow(radio.id)).status === "tested");
   await svc.confirmRadio(ctx, radio.id);
@@ -593,7 +598,11 @@ describe("changing settings", () => {
     if (!first.ok) throw new Error(JSON.stringify(first));
     // While it runs, a second change, a read and a reboot wait.
     await expect(
-      cfg.applyConfig(ctx, repeater.id, { baseSnapshotId: firstSnapshot, values: { tx: "20" } }),
+      cfg.applyConfig(ctx, repeater.id, {
+        baseSnapshotId: firstSnapshot,
+        values: { tx: "20" },
+        confirm: oldName,
+      }),
     ).rejects.toThrow(/being applied/);
     await expect(reps.readConfig(ctx, repeater.id)).rejects.toThrow(/being applied/);
     await expect(reps.rebootRepeater(ctx, repeater.id)).rejects.toThrow(/being applied/);
@@ -648,6 +657,7 @@ describe("changing settings", () => {
     const other = await cfg.applyConfig(ctx, repeater.id, {
       baseSnapshotId: firstSnapshot,
       values: { name: oldName === "Hilltop North" ? "x" : oldName, tx: "20" },
+      confirm: "Hilltop North",
     });
     if (!other.ok) throw new Error(JSON.stringify(other));
     expect((await finished(other.changeSetId)).status).toBe("applied");

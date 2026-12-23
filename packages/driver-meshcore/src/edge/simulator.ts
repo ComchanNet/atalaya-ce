@@ -347,6 +347,8 @@ export class SimulatedCompanion extends Connection {
       legacyContacts?: boolean;
       /** How late a "neighbours-late" reply arrives. */
       lateMs?: number;
+      /** Extra delay (ms) of one reply to a CLI command, by its first word. */
+      delay?: Record<string, number>;
       /** Called for each neighbors request that reaches a repeater. */
       onNeighbours?: (repeater: string, offset: number) => void;
     } = {},
@@ -638,17 +640,25 @@ export class SimulatedCompanion extends Connection {
     const txtType = f[1]!;
     const ts = f.readUInt32LE(3);
     const r = this.#repeater(f.subarray(7, 13));
-    const command = f.subarray(13).toString().trim();
+    const text = f.subarray(13).toString().trim();
     const via = this.#route(r);
     if (!r || !via.arrives || txtType !== TXT_CLI) return;
     const me = this.#world.radioKey.toString("hex");
     if (ts <= (r.lastTs.get(me) ?? 0)) return; // replay: dropped
     r.lastTs.set(me, ts);
     if (((r.sessions.get(me) ?? 0) & 3) !== 3) return; // CLI is for admins only
-    const reply = this.#cli(r, command);
-    if (reply === null || this.#lost(command.split(/\s+/)[0]!)) return;
+    // From v1.9: an optional "ab|" in front of the line comes back in front of the reply.
+    const tag =
+      text.length > 4 && text[2] === "|" && !/^v1\.[0-8]\./.test(r.firmware) ? text.slice(0, 3) : "";
+    const command = text.slice(tag.length);
+    const answer = this.#cli(r, command);
+    const verb = command.split(/\s+/)[0]!;
+    if (answer === null || this.#lost(verb)) return;
+    const reply = `${tag}${answer}`;
+    const extra = this.timing.delay?.[verb] ?? 0;
+    delete this.timing.delay?.[verb];
     via.learn();
-    this.#later(this.#air(), () => {
+    this.#later(this.#air() + extra, () => {
       this.#inbox.push(
         new Out()
           .u8(Code.ContactMsgRecvV3)

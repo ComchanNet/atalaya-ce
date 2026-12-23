@@ -1,7 +1,8 @@
 "use client";
 import { Check } from "lucide-react";
-import { useOptimistic, useTransition } from "react";
+import { useOptimistic } from "react";
 import { formatMeasure, type UnitSystem } from "@/lib/units";
+import { useSave } from "@/lib/use-save";
 import { cn } from "@/lib/utils";
 import { setUnitsAction } from "./actions";
 
@@ -15,14 +16,14 @@ const SAMPLE_C = 21.5;
 
 export function UnitsPicker({ current }: { current: UnitSystem }) {
   const [units, setOptimistic] = useOptimistic(current);
-  const [pending, start] = useTransition();
+  const { pending, error, save } = useSave();
 
   const choose = (value: UnitSystem) => {
     if (value === units) return;
-    start(async () => {
-      setOptimistic(value);
-      await setUnitsAction(value);
-    });
+    save(
+      () => setOptimistic(value),
+      () => setUnitsAction(value),
+    );
   };
 
   return (
@@ -60,6 +61,11 @@ export function UnitsPicker({ current }: { current: UnitSystem }) {
           </button>
         );
       })}
+      {error ? (
+        <p role="alert" className="text-xs text-destructive-fg">
+          {error}
+        </p>
+      ) : null}
     </div>
   );
 }

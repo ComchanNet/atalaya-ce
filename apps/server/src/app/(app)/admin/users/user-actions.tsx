@@ -11,6 +11,8 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
+import { useConfirm } from "@/components/confirm";
+import { attempt } from "@/lib/attempt";
 import type { ActionState } from "@/server/errors";
 import { sendSetupLinkAction, setDisabledAction, setRoleAction, setTemporaryPasswordAction } from "./actions";
 
@@ -27,21 +29,27 @@ export function UserActions({ user, isSelf }: { user: Row; isSelf: boolean }) {
     return r;
   }, null);
 
-  const run = (
+  const { confirm, dialog } = useConfirm();
+  const run = async (
     fn: (fd: FormData) => Promise<ActionState>,
     extra: Record<string, string>,
     confirmText?: string,
   ) => {
-    if (confirmText && !window.confirm(confirmText)) return;
+    if (confirmText) {
+      // Let the menu close first: it takes the focus back as it does.
+      await new Promise((r) => setTimeout(r));
+      if (!(await confirm({ text: confirmText, action: "Disable account", destructive: true }))) return;
+    }
     const fd = new FormData();
     fd.set("userId", user.id);
     for (const [k, v] of Object.entries(extra)) fd.set(k, v);
-    start(async () => setResult(await fn(fd)));
+    start(async () => setResult(await attempt(() => fn(fd))));
   };
 
   const shown = showPassword ? (pwState?.ok ? null : pwState) : result;
   return (
     <div className="grid justify-items-end gap-2">
+      {dialog}
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button

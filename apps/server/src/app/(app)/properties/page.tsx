@@ -36,7 +36,7 @@ export default async function PropertiesPage() {
       <PageHeader
         crumb={
           <>
-            <Link href="/settings" className="text-primary-strong hover:underline">
+            <Link href="/settings" className="text-primary-strong underline hover:no-underline">
               Settings
             </Link>{" "}
             / Properties
@@ -55,7 +55,7 @@ export default async function PropertiesPage() {
             >
               <span className="grid min-w-0 flex-1 gap-0.5">
                 <span className="font-display text-base font-semibold">{p.name}</span>
-                <span className="truncate text-[13px] text-muted-foreground">
+                <span className="text-[13px] [overflow-wrap:anywhere] text-muted-foreground">
                   {[
                     `${countOf.get(p.id) ?? 0} repeater${countOf.get(p.id) === 1 ? "" : "s"}`,
                     p.location,

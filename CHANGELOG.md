@@ -10,15 +10,109 @@ commits; its notes start with the section here headed with that version.
 ### Upgrading
 
 - Upgrade the server before the edges: it refuses an edge with a newer protocol than its own, and
-  edges now speak protocol 5. Edges from protocol 2 on keep working.
+  edges now speak protocol 6. Edges from protocol 2 on keep working.
+- Migration 0016 runs when the first new server replica starts. Back up the database first.
+- If someone changed a repeater's password from the CLI and the repeater did not answer, the new
+  password may be in the edge's log and, until its results were delivered, in its outbox file. The
+  migration removes it from the database. Check old edge logs, and database backups you share.
+- The Compose example in `deploy/` needs two new values in `.env`: `REDIS_PASSWORD` and
+  `ATALAYA_VERSION`. See [Upgrading](deploy/README.md#upgrading). The development stack in `docker/`
+  listens on this computer only; set `ATALAYA_DEV_BIND=0.0.0.0` to reach it from others.
+
+### Commands
+
+- A command for an edge that stays offline now expires when its time is up, instead of leaving the
+  repeater "reading" and its telemetry busy until the edge came back.
+- What follows a command (saving the settings read, closing a settings change, recording a sample)
+  is run again if it failed or the server stopped halfway, and one failure no longer holds up the
+  others.
+- A result that arrives after the server gave up is still taken for reads, settings changes,
+  enrollments and CLI lines. A change shown as failed is corrected when it did go through.
+- A settings change sent again after a reconnect keeps the repeater to itself for its whole time.
+- An edge whose server replica crashed is marked offline after about 90 seconds, so its owner
+  is told.
+
+### Access and audit
+
+- **Editors can no longer change TX power, repeating or the flood hop limit**, which can cut a
+  repeater off. Admins and the owner confirm these with the repeater's name, as from the CLI.
+- Site admins can no longer sign in as another user, and accounts change only through the Users
+  page: `/api/auth/admin/*` is closed. Before, those requests skipped the audit log and the check
+  that keeps the last site admin.
+- The audit check reports when the newest entries were removed. The
+  [operations guide](docs/operations.md#what-the-audit-log-proves) says what the log can and cannot
+  prove.
+- A password reset asked for by anyone always sends the one-hour reset email. Only a site admin can
+  send the 72-hour setup link.
+- Editors no longer see other people's IP addresses in a repeater's activity export, and someone who
+  may not share a repeater no longer learns whether an account exists.
+- The server keeps at most 1,000 heard nodes per radio and one progress entry per step of a
+  command.
+
+### Data and notifications
+
+- Old records are removed every night: commands of scheduled telemetry after 7 days, other commands
+  after a year, notifications and the record of emails after 90 days. Commands that settings history
+  refers to stay. `ATALAYA_KEEP_*` changes these; see
+  [What is kept](docs/operations.md#what-is-kept). **To keep commands longer, set it before
+  upgrading.**
+- Each repeater has a battery type: lithium-ion (as before), LiFePO4, or none. A LiFePO4 pack no
+  longer shows as nearly empty with an alert that never ends. Set it under Device Settings.
+- The one-year chart shows every day that has samples. Days before the summary was last rebuilt were
+  missing; they are filled in within an hour of the upgrade.
+- An email is not sent again because recording it failed, and one the provider refuses for good is
+  tried once.
+- Quiet hours that end at a time the clocks skip end after the gap instead of an hour early.
+
+### Interface
+
+- The bell lists your notifications of the last 90 days and counts the new ones. It shows what you
+  chose to get by email or push, and only about things you can still see.
+- A page that fails, or is not there, says so in the app's design with a way on. A button, switch or
+  menu that could not save says so and goes back, instead of taking the page down.
+- Signing in blames the password only when it was refused, not when the server fails or is not
+  reached.
+- Adding a repeater stays open when the login could not be sent, and the next try only logs in.
+- Destructive actions ask in the app's own dialog, which says what happens. Removing an MQTT broker
+  now asks too, naming the radios that stop publishing to it.
+- "5 minutes ago" keeps counting while a page is open.
+- Dates and numbers follow your browser's language settings, or what you pick under Profile &
+  account. Emails do too.
+- Keys and commands can be copied on a server without HTTPS. Where the browser refuses, the text is
+  selected for you to copy.
+- Pages load less: what each radio has heard is loaded when you add a repeater, and a page reloads
+  only for changes to what it shows, at most once a second.
+- Charts give their lowest, highest and latest values to screen readers, the region editor names each
+  region's level and parent, and long names wrap instead of being cut off.
 
 ### Edges
 
-- Edges speak protocol 5. They can read a repeater's neighbor table in pages (repeater firmware
+- The health check fails for a radio that never connects. Each try to reconnect used to start its
+  grace period over.
+- A password in a `password` or `set guest.password` line no longer appears in an error, the log or
+  the outbox when the repeater does not answer. The server removes it for older edges.
+- `erase` and `start ota` are never sent twice. Every other line is sent at most 4 times; it could be
+  16 when nothing was confirmed.
+- CLI lines carry a tag that the repeater repeats in its reply, so a late reply is never taken for
+  the answer to the next line.
+- Results are kept until the server confirms them, so those sent as the link died are delivered
+  after the edge reconnects. A large backlog is sent at a pace the server accepts.
+- Edges speak protocol 6. They can read a repeater's neighbor table in pages (repeater firmware
   v1.9 on), and can stop reporting the nodes heard by a radio that is only an observer. This
   server does not ask for either yet.
 - A new edge's key is shown with a choice of ways to start the edge: the `docker run` command, or a
   Docker Compose file to copy and paste.
+
+### Deployment
+
+- The Compose example runs the version you name instead of the newest build, with fixed versions of
+  TimescaleDB, Redis and Caddy. Redis asks for a password.
+- Setting `ATALAYA_DOMAIN` for HTTPS is enough for the server to see each client's own address.
+  Behind another proxy, it logs a warning when `ATALAYA_TRUSTED_PROXIES` was forgotten.
+- A server on another port than 3000 no longer asks port 3000 for the page an action leads to.
+- Every commit on `main` is published, also when several merge at once, and `latest` and `YY.MM`
+  always end at the newest.
+- There is a [security policy](SECURITY.md) and a [contributing guide](CONTRIBUTING.md).
 
 ### License
 

@@ -2,12 +2,14 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
+import { BATTERY_TYPES } from "@/lib/battery";
 import { auditUserAction } from "@/server/audit";
 import { actionCtx, actionFailure } from "@/server/action-context";
 import type { ActionState } from "@/server/errors";
 import { applyConfig, type ConflictRecord } from "@/server/services/config";
 import type { Ctx } from "@/server/services/edges";
 import * as cli from "@/server/services/cli";
+import { ownProperties } from "@/server/services/properties";
 import * as svc from "@/server/services/repeaters";
 import * as routes from "@/server/services/routes";
 
@@ -66,6 +68,23 @@ export async function addRepeaterAction(_prev: AddState, formData: FormData): Pr
   }
 }
 
+/** For the Add a repeater dialog: the person's radios with the repeaters each has heard. */
+export async function addOptionsAction() {
+  const c = await ctx();
+  const [radios, properties] = await Promise.all([svc.addOptions(c.db, c.userId), ownProperties(c)]);
+  return {
+    ok: true as const,
+    properties,
+    radios: radios.map(({ id, name, linkStatus, edgeName, contacts }) => ({
+      id,
+      name,
+      linkStatus,
+      edgeName,
+      contacts: contacts.map((n) => ({ ...n, lastAdvertAt: n.lastAdvertAt?.toISOString() ?? null })),
+    })),
+  };
+}
+
 export async function enrolAgainAction(_prev: ActionState, formData: FormData): Promise<ActionState> {
   const c = await ctx();
   const repeaterId = id.parse(formData.get("repeaterId"));
@@ -118,6 +137,21 @@ export async function sendAdvertAction(formData: FormData): Promise<ActionState>
 
 export async function rebootAction(formData: FormData): Promise<ActionState> {
   return simple(formData, svc.rebootRepeater, "repeater.reboot");
+}
+
+export async function setBatteryAction(formData: FormData): Promise<ActionState> {
+  const c = await ctx();
+  try {
+    await svc.setBattery(
+      c,
+      id.parse(formData.get("repeaterId")),
+      z.enum(BATTERY_TYPES).parse(formData.get("battery")),
+    );
+    revalidatePath("/", "layout");
+    return { ok: true };
+  } catch (error) {
+    return failure(error);
+  }
 }
 
 export async function removeRepeaterAction(formData: FormData): Promise<ActionState> {

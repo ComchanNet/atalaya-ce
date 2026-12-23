@@ -1,0 +1,285 @@
+import { randomBytes } from "node:crypto";
+import AxeBuilder from "@axe-core/playwright";
+import { expect, test, type Page } from "@playwright/test";
+import pg from "pg";
+import { startStack, type Stack } from "./stack";
+
+// One person's first hour with Atalaya, a step per test. Each needs the ones before it.
+test.describe.configure({ mode: "serial" });
+
+let stack: Stack;
+let page: Page;
+let edgePath = "";
+let repeaterPath = "";
+/** What the browser complained about: a hydration mismatch, a blocked script, an exception. */
+const complaints: string[] = [];
+
+test.beforeAll(async ({ browser }) => {
+  test.setTimeout(180_000);
+  stack = await startStack();
+  const context = await browser.newContext({ baseURL: stack.url });
+  page = await context.newPage();
+  page.on("pageerror", (e) => complaints.push(`${page.url()}: ${e.message}`));
+  page.on("console", (m) => {
+    // Failed requests are logged by the browser too; the tests that cause them check the page.
+    if (m.type() === "error" && !m.text().startsWith("Failed to load resource"))
+      complaints.push(`${page.url()}: ${m.text()}`);
+  });
+});
+
+test.afterAll(async () => {
+  await page?.context().close();
+  await stack?.stop();
+});
+
+test.afterEach(async ({}, info) => {
+  if (info.status === info.expectedStatus) return;
+  console.log(stack?.logs());
+  if (barriers.size) console.log(`found by axe so far:\n${[...barriers].join("\n")}`);
+});
+
+/** What axe found, on every page and dialog of the story; the last test expects none. */
+const barriers = new Set<string>();
+
+async function accessible() {
+  const { violations } = await new AxeBuilder({ page })
+    .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+    .analyze();
+  const { pathname, search } = new URL(page.url());
+  for (const v of violations)
+    for (const n of v.nodes)
+      barriers.add(`${v.id} at ${pathname}${search}: ${n.target.join(" ")} ${n.html} ${n.failureSummary}`);
+}
+
+test("signs in, and says what is wrong when it cannot", async () => {
+  await page.goto("/");
+  await expect(page).toHaveURL(/\/sign-in/);
+  await accessible();
+  const user = page.getByLabel(/username/i);
+  const password = page.getByLabel("Password", { exact: true });
+  const submit = page.getByRole("button", { name: "Sign in" });
+
+  await user.fill("admin");
+  await password.fill("not the password");
+  await submit.click();
+  await expect(page.getByText("The username or password is incorrect.")).toBeVisible();
+
+  // A server that fails or is not there is not a wrong password.
+  await page.route("**/api/auth/sign-in/**", (r) => r.abort());
+  await submit.click();
+  await expect(page.getByText(/could not be reached/)).toBeVisible();
+  await page.unroute("**/api/auth/sign-in/**");
+  await page.route("**/api/auth/sign-in/**", (r) => r.fulfill({ status: 503, body: "" }));
+  await submit.click();
+  await expect(page.getByText(/had a problem/)).toBeVisible();
+  await page.unroute("**/api/auth/sign-in/**");
+
+  await password.fill(stack.adminPassword);
+  await submit.click();
+  await expect(page).toHaveURL(/\/change-password/);
+  await accessible();
+  const next = randomBytes(12).toString("hex");
+  await page.locator("input[name=currentPassword]").fill(stack.adminPassword);
+  await page.locator("input[name=newPassword]").fill(next);
+  await page.locator("input[name=confirm]").fill(next);
+  await page.locator("button[type=submit]").click();
+  await expect(page.getByRole("button", { name: /^Notifications/ })).toBeVisible();
+  await accessible();
+});
+
+test("adds an edge with a simulated radio", async () => {
+  await page.goto("/edges");
+  await accessible();
+  await page.getByLabel("Name").fill("Test edge");
+  await page.getByRole("button", { name: /Create edge/ }).click();
+  const key = page.locator("code", { hasText: /^atl_edge_/ }).first();
+  await expect(key).toBeVisible();
+  await accessible();
+  await page.getByRole("tab", { name: "Docker Compose" }).click();
+  await accessible();
+  const apiKey = (await key.innerText()).trim();
+  // As over plain HTTP, in a browser that will not copy at all: the text is selected instead.
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
+    document.execCommand = () => false;
+  });
+  await page.getByRole("button", { name: "Copy key" }).click();
+  await expect(page.getByRole("button", { name: "Press Ctrl+C to copy" })).toBeVisible();
+  expect(await page.evaluate(() => getSelection()?.toString().trim())).toBe(apiKey);
+  await page.getByRole("button", { name: "Copy file" }).click();
+  expect(await page.evaluate(() => getSelection()?.toString())).toContain("ATALAYA_API_KEY");
+  stack.startEdge(apiKey);
+
+  await page.getByRole("link", { name: "Open the edge" }).click();
+  await expect(page).toHaveURL(/\/edges\/[0-9a-f-]{36}/);
+  edgePath = new URL(page.url()).pathname;
+  await expect(page.getByText("Online", { exact: true }).first()).toBeVisible();
+  await page.getByLabel("Name").fill("Test radio");
+  await page.getByLabel("Connection").selectOption("simulated");
+  await page.getByLabel("Seed").fill("e2e");
+  await page.getByRole("button", { name: "Add and test" }).click();
+  await page.getByRole("button", { name: /^Confirm radio/ }).click();
+  await expect(page.getByText("Connected", { exact: true }).first()).toBeVisible();
+  await accessible();
+});
+
+test("adds a repeater, and keeps what was typed when that fails", async () => {
+  await page.goto("/");
+  const open = page.getByRole("button", { name: "Add a repeater" });
+  const dialog = page.getByRole("dialog");
+  // The radio reports what it hears a moment after it connects.
+  await expect(async () => {
+    await page.reload();
+    await open.click();
+    await dialog.locator("label", { hasText: "Hilltop" }).first().click({ timeout: 3_000 });
+  }).toPass();
+  await accessible();
+  await dialog.getByRole("button", { name: "Continue" }).click();
+  const password = dialog.getByLabel("Admin password");
+  await password.fill("password");
+  await accessible();
+
+  await page.route("**/*", (r) => (r.request().method() === "POST" ? r.abort() : r.fallback()));
+  await dialog.getByRole("button", { name: "Log in and add" }).click();
+  await expect(dialog.getByText(/could not be reached/)).toBeVisible();
+  await page.unroute("**/*");
+
+  await password.fill("password");
+  await dialog.getByRole("button", { name: "Log in and add" }).click();
+  await expect(page).toHaveURL(/\/repeaters\/[0-9a-f-]{36}/);
+  await expect(dialog).toBeHidden();
+  repeaterPath = new URL(page.url()).pathname;
+  // Nothing is reloaded by hand: the page follows the login and the first read.
+  await expect(page.getByText("Ready", { exact: true }).first()).toBeVisible({ timeout: 40_000 });
+});
+
+test("changes a setting and reads it back", async () => {
+  await page.goto(`${repeaterPath}?tab=settings`);
+  const name = page.getByLabel("Name", { exact: true });
+  await expect(name).toBeVisible({ timeout: 40_000 });
+  await accessible();
+  await name.fill("Hilltop East");
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await accessible();
+  await page.getByRole("button", { name: "Apply 1 change" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Hilltop East" })).toBeVisible({
+    timeout: 40_000,
+  });
+});
+
+test("sends a command, and asks before a dangerous one", async () => {
+  await page.goto(`${repeaterPath}?tab=cli`);
+  const line = page.getByLabel("Command");
+  await line.fill("ver");
+  await line.press("Enter");
+  await expect(
+    page
+      .getByRole("log")
+      .getByText(/v1\.\d+/)
+      .first(),
+  ).toBeVisible();
+  await accessible();
+
+  await line.fill("reboot");
+  await line.press("Enter");
+  const send = page.getByRole("button", { name: "Send anyway" });
+  await expect(send).toBeDisabled();
+  await accessible();
+  await page.getByRole("button", { name: "Cancel" }).click();
+});
+
+test("asks in its own dialog, which the keyboard can leave", async () => {
+  await page.goto(edgePath);
+  const rotate = page.getByRole("button", { name: "Rotate key" });
+  await rotate.click();
+  const dialog = page.getByRole("alertdialog", { name: "Create a new key for Test edge?" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
+  await accessible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(rotate).toBeFocused();
+  await expect(page.getByText("Online", { exact: true }).first()).toBeVisible();
+});
+
+test("lists notifications, and counts the new ones", async () => {
+  const db = new pg.Client({ connectionString: stack.databaseUrl });
+  await db.connect();
+  await db.query(
+    `INSERT INTO notifications (id, user_id, event, title, body, link, dedup_key)
+     SELECT gen_random_uuid(), id, 'edge.offline', 'Test edge is offline', 'Since just now.', $1, 'e2e'
+     FROM users`,
+    [edgePath],
+  );
+  await db.end();
+  await page.goto("/");
+  const bell = page.getByRole("button", { name: "Notifications, 1 unread" });
+  await bell.click();
+  await expect(page.getByRole("link", { name: /Test edge is offline/ })).toBeVisible();
+  await accessible();
+  await page.keyboard.press("Escape");
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Notifications, none unread" })).toBeVisible();
+});
+
+test("writes dates and numbers as the person chose", async () => {
+  await page.goto("/settings/account");
+  await expect(page.getByLabel("Dates and numbers")).toHaveValue("");
+  await page.getByLabel("Dates and numbers").selectOption("de-DE");
+  await expect(page.locator("[aria-busy=true]")).toHaveCount(0);
+  await page.goto(edgePath);
+  await expect(page.getByText(/^\d,\d{2} V$/).first()).toBeVisible();
+  await page.goto("/settings/account");
+  await expect(page.getByLabel("Dates and numbers")).toHaveValue("de-DE");
+
+  // Not saved: the choice goes back, and the page says so.
+  await page.route("**/*", (r) => (r.request().method() === "POST" ? r.abort() : r.fallback()));
+  await page.getByLabel("Dates and numbers").selectOption("fr-FR");
+  await expect(page.getByText(/could not be reached/)).toBeVisible();
+  await expect(page.getByLabel("Dates and numbers")).toHaveValue("de-DE");
+  await page.unroute("**/*");
+});
+
+test("every page passes the accessibility checks, light and dark", async () => {
+  test.setTimeout(180_000);
+  const paths = [
+    "/",
+    ...["telemetry", "settings", "paths", "activity", "sharing"].map((t) => `${repeaterPath}?tab=${t}`),
+    "/admin/audit",
+    "/admin/users",
+    "/edges",
+    "/properties",
+    "/settings",
+    "/settings/account",
+    "/settings/brokers",
+    "/settings/notifications",
+    "/sharing",
+    edgePath,
+  ];
+  for (const colorScheme of ["light", "dark"] as const) {
+    await page.goto("/settings/account");
+    await page.getByRole("radio", { name: colorScheme === "light" ? /^Light/ : /^Dark/ }).click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", colorScheme);
+    await expect(page.locator("[aria-busy=true]")).toHaveCount(0);
+    for (const path of paths) {
+      const response = await page.goto(path);
+      expect(response?.status(), path).toBe(200);
+      await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+      await accessible();
+    }
+  }
+});
+
+test("says when something is not there, or the server fails", async () => {
+  await page.goto(`/repeaters/${"0".repeat(8)}-0000-4000-8000-${"0".repeat(12)}`);
+  await expect(page.getByRole("heading", { name: "Not found" })).toBeVisible();
+  await accessible();
+  // Nothing the browser itself complained about, up to here.
+  expect.soft(complaints).toEqual([]);
+
+  await stack.stopDatabase();
+  await page.goto("/settings/account").catch(() => undefined);
+  await expect(page.getByRole("button", { name: "Try again" })).toBeVisible();
+  await accessible();
+  expect([...barriers]).toEqual([]);
+});

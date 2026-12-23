@@ -1,8 +1,8 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { ActionButton } from "@/components/action-button";
 import { PageHeader } from "@/components/page-header";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { requireUser } from "@/server/auth/session";
 import { db } from "@/server/db";
@@ -76,15 +76,18 @@ export default async function BrokersPage() {
                 <BrokerForm broker={b} />
               </div>
             </details>
-            <form action={deleteBrokerAction}>
-              <input type="hidden" name="brokerId" value={b.id} />
-              <Button type="submit" size="sm" variant="outline">
-                Remove
-              </Button>
-              {b.radios.length ? (
-                <span className="ml-3 text-xs text-muted-foreground">Its radios stop publishing to it.</span>
-              ) : null}
-            </form>
+            <ActionButton
+              action={deleteBrokerAction}
+              fields={{ brokerId: b.id }}
+              variant="destructive-outline"
+              confirm={`Remove ${b.name}? ${
+                b.radios.length
+                  ? `${b.radios.map((r) => r.name).join(", ")} ${b.radios.length === 1 ? "stops" : "stop"} publishing to it.`
+                  : "No radio publishes to it."
+              }`}
+            >
+              Remove
+            </ActionButton>
           </CardContent>
         </Card>
       ))}

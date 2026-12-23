@@ -76,7 +76,10 @@ export async function repeaterActivity(
     .where(and(...where))
     .orderBy(desc(auditEvents.id))
     .limit(limit + 1);
-  const events = rows.slice(0, limit);
+  // Where others connect from is only for those who see everything.
+  const events = rows
+    .slice(0, limit)
+    .map((e) => (opts.full || e.actorUserId === opts.userId ? e : { ...e, ip: null }));
   const ids = new Set<string>();
   for (const e of events) {
     if (e.actorUserId) ids.add(e.actorUserId);

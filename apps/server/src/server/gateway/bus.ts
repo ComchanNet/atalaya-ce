@@ -1,5 +1,6 @@
 // Redis channels and keys shared by the gateway (which owns sockets) and the web code (which
 // only writes rows and publishes). Web code never touches a socket.
+import type { UserEvent } from "@/lib/live-events";
 import type { Redis } from "ioredis";
 
 export const PRESENCE_TTL_S = 60;
@@ -33,11 +34,7 @@ export type ControlMessage = {
   keep?: string;
 };
 
-export type UserEvent = {
-  kind: "edge" | "radio" | "command" | "repeater" | "property";
-  id: string;
-  edgeId?: string;
-};
+export type { UserEvent } from "@/lib/live-events";
 
 export function ownerInstance(ownerValue: string | null): string | null {
   return ownerValue ? (ownerValue.split(":")[0] ?? null) : null;

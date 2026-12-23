@@ -23,6 +23,8 @@ export interface ConnectionOptions {
   hello: () => Promise<Payload<"hello">>;
   onReady: (welcome: Payload<"welcome">) => void;
   onMessage: (msg: Message<ServerToEdgeType>) => void;
+  /** The socket closed, whoever closed it. */
+  onClosed?: () => void;
 }
 
 const REPLACED_RETRY_MS = 5 * 60_000;
@@ -127,6 +129,7 @@ export class ServerConnection {
     ws.on("error", (err) => logger.warn({ err: err.message }, "connection error"));
     ws.on("close", (code, reasonBuf) => {
       clearInterval(this.#heartbeat);
+      this.opts.onClosed?.();
       const reason = reasonBuf.toString();
       if (code === CloseCode.Revoked) {
         this.state = "revoked";

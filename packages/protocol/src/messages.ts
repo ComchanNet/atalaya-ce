@@ -141,6 +141,8 @@ export const payloads = {
    */
   "credential.set": z.object({ commandId: uuid, secret: z.string().min(1).max(64) }),
   "edge.revoke": z.object({ reason: z.enum(["revoked", "rotated"]) }),
+  /** The server handled the CONFIRMED message with this id: the edge need not send it again. */
+  received: z.object({ id: uuid }),
   // both
   ping: z.object({}),
   pong: z.object({}),
@@ -174,9 +176,13 @@ export const SERVER_TO_EDGE = [
   "cmd.cancel",
   "credential.set",
   "edge.revoke",
+  "received",
   "ping",
   "pong",
 ] as const satisfies readonly MessageType[];
+
+/** Messages the edge keeps until the server confirms them. Handling one twice changes nothing. */
+export const CONFIRMED: readonly MessageType[] = ["cmd.result", "radio.test.result", "credential.status"];
 
 export type EdgeToServerType = (typeof EDGE_TO_SERVER)[number];
 export type ServerToEdgeType = (typeof SERVER_TO_EDGE)[number];

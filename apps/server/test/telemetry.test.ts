@@ -18,7 +18,7 @@ import { eq } from "drizzle-orm";
 import { Redis } from "ioredis";
 import pino from "pino";
 import { GenericContainer, type StartedTestContainer } from "testcontainers";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { keys } from "@/server/gateway/bus";
 import {
   FOLLOW_UPS,
@@ -29,8 +29,8 @@ import {
   startTelemetryWorker,
   telemetryQueue,
 } from "@/server/jobs/telemetry";
+import { batteryPercent } from "@/lib/battery";
 import {
-  batteryPercent,
   collectTelemetry,
   healthOf,
   latestTelemetry,
@@ -132,6 +132,15 @@ describe("health and battery", () => {
     expect(batteryPercent(2900)).toBe(0);
     expect(batteryPercent(null)).toBeNull();
   });
+
+  it("reads a LiFePO4 cell with its own curve, and no charge without a battery", () => {
+    expect(batteryPercent(3300)).toBe(5);
+    expect(batteryPercent(3300, "lifepo4")).toBeGreaterThan(50);
+    expect(batteryPercent(3200, "lifepo4")).toBe(25);
+    expect(batteryPercent(3100, "lifepo4")).toBeLessThan(20);
+    expect(batteryPercent(3650, "lifepo4")).toBe(100);
+    expect(batteryPercent(3300, "none")).toBeNull();
+  });
 });
 
 describe("the schedule", () => {
@@ -141,8 +150,17 @@ describe("the schedule", () => {
     const c = await addRepeater("Charlie", "partial");
     await addRepeater("Untrusted", "untrusted");
     await addRepeater("Disabled", "ready", false);
-    const everyMs = 2_000;
+    const everyMs = 1_000;
     const runs: { repeaterId: string; jobId: string; at: number }[] = [];
+    /** Until each of the three has run this often. */
+    const runsReach = (n: number) =>
+      vi.waitFor(
+        () => {
+          for (const rep of [a, b, c])
+            expect(runs.filter((r) => r.repeaterId === rep.id).length).toBeGreaterThanOrEqual(n);
+        },
+        { timeout: 20_000, interval: 50 },
+      );
     const start = () =>
       startTelemetryWorker({
         connection: redis.duplicate({ maxRetriesPerRequest: null }),
@@ -162,7 +180,7 @@ describe("the schedule", () => {
     const q = telemetryQueue(redis);
     const ids = (await q.getJobSchedulers(0, -1)).map((s) => s.key ?? s.id).sort();
     expect(ids).toEqual([a, b, c].map((r) => schedulerId(r.id)).sort());
-    await new Promise((r) => setTimeout(r, 4.5 * everyMs));
+    await runsReach(3);
 
     // Restart both: the schedulers are kept as they are, not re-added.
     await Promise.all(replicas.map((r) => r.close()));
@@ -174,7 +192,7 @@ describe("the schedule", () => {
     });
     replicas = [start(), start()];
     await Promise.all(replicas.map((r) => r.ready));
-    await new Promise((r) => setTimeout(r, 4.5 * everyMs));
+    await runsReach(6);
     await Promise.all(replicas.map((r) => r.close()));
 
     // No iteration ran twice, and runs of one repeater are an interval apart.
@@ -205,6 +223,7 @@ describe("follow-ups after a failed scheduled collection", () => {
         operations: [{ kind: "login", role: "admin" }, { kind: "status" }, { kind: "telemetry" }],
         status,
         origin,
+        sentAt: new Date(),
         completedAt: new Date(),
         result: { results: [{ index: 0, ok: false, code: "timeout", error: "no reply" }] },
       } as typeof commands.$inferInsert)
@@ -303,6 +322,7 @@ describe("collection", () => {
         operations: ops,
         status: "succeeded",
         origin: "scheduler",
+        sentAt: new Date(Date.now() - 70_000),
         completedAt: new Date(Date.now() - 60_000),
         result: {
           results: [
@@ -327,6 +347,7 @@ describe("collection", () => {
         operations: ops,
         status: "timeout",
         origin: "scheduler",
+        sentAt: new Date(Date.now() - 60_000),
         completedAt: new Date(),
         result: { results: [{ index: 0, ok: true }] },
       })
