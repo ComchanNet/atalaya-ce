@@ -375,6 +375,21 @@ describe("MeshCore safety", () => {
     expect(meshcore.classifyCli("reboot")).toBe("dangerous");
   });
 
+  it("knows the lines that change who controls a repeater, or erase it", () => {
+    for (const line of [
+      "password hunter2",
+      " Password x",
+      "password",
+      `setperm ${"ab".repeat(32)} 3`,
+      "SETPERM",
+      "erase",
+      "erase all",
+    ])
+      expect([line, meshcore.controlsNode(line)]).toEqual([line, true]);
+    for (const line of ["start ota", "reboot", "set guest.password x", "get acl", "set radio 869.5,250,11,5"])
+      expect([line, meshcore.controlsNode(line)]).toEqual([line, false]);
+  });
+
   it("repeats any step after no reply, except those that may have landed without a reply", () => {
     for (const op of [
       { kind: "login", role: "admin" },

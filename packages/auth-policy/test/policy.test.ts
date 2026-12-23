@@ -23,6 +23,7 @@ const MATRIX: Record<Capability, [boolean, boolean, boolean, boolean, boolean]> 
   "telemetry:request": [true, true, true, false, false],
   "repeater:reboot": [true, true, false, false, false],
   "cli:use": [true, true, false, false, false],
+  "cli:control": [true, false, false, false, false],
   "history:read": [true, true, false, false, false],
   "history:read:limited": [true, true, true, false, false],
   "repeater:enrol": [true, false, false, false, false],

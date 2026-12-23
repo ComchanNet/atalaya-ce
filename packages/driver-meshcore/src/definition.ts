@@ -135,6 +135,11 @@ const SECRET_REPLY = /^(password\b|(get|set)\s+guest\.password\b)/i;
 const NOT_REPEATED = /^(reboot|erase|start\s+ota)\b/i;
 const DANGEROUS_COMMANDS =
   /^(reboot|erase|start\s+ota|password\b|setperm\b|set\s+(freq|bw|sf|cr)\b|clear\s+stats|region\s+load\b)/i;
+/**
+ * Lines that change the admin password or the access list, or erase the repeater. Matched by how they
+ * start, since the firmware compares only that for some commands.
+ */
+const CONTROL_COMMANDS = /^(password|setperm|erase)/i;
 /** Settings the form asks to confirm, by CLI name: `set` lines for them are as dangerous. */
 const DANGEROUS_SETTINGS = new Set(
   FIELDS.filter((f) => f.danger === "dangerous").flatMap((f) => f.names.map((n) => n.name.toLowerCase())),
@@ -420,6 +425,10 @@ export const meshcore: TechnologyDefinition = {
   repeatable(op) {
     if (op.kind === "reboot") return false;
     return op.kind !== "cli" || !NOT_REPEATED.test(op.command.trim());
+  },
+
+  controlsNode(command) {
+    return CONTROL_COMMANDS.test(command.trim());
   },
 
   classifyCli(command) {

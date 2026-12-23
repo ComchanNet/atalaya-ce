@@ -97,7 +97,7 @@ const pathOf = (r: ResourceRef | undefined) =>
 
 const ROLE = { admin: "an Admin", editor: "an Editor", viewer: "a Viewer" } as const;
 const CAN = {
-  admin: "You can change every setting, reboot, use the CLI and share it with others.",
+  admin: "You can change every setting, reboot, use most CLI commands and share it with others.",
   editor: "You can view telemetry and change settings that cannot strand a repeater.",
   viewer: "You can view its telemetry and status.",
 } as const;
