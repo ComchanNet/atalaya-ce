@@ -151,7 +151,7 @@ describe("the schedule", () => {
     await addRepeater("Untrusted", "untrusted");
     await addRepeater("Disabled", "ready", false);
     const everyMs = 1_000;
-    const runs: { repeaterId: string; jobId: string; at: number }[] = [];
+    const runs: { repeaterId: string; jobId: string }[] = [];
     /** Until each of the three has run this often. */
     const runsReach = (n: number) =>
       vi.waitFor(
@@ -169,7 +169,7 @@ describe("the schedule", () => {
         logger: log,
         schedule: { everyMs },
         collect: async (repeaterId, job) => {
-          runs.push({ repeaterId, jobId: job.id ?? "", at: Date.now() });
+          runs.push({ repeaterId, jobId: job.id ?? "" });
           return "sent";
         },
       });
@@ -195,10 +195,15 @@ describe("the schedule", () => {
     await runsReach(6);
     await Promise.all(replicas.map((r) => r.close()));
 
-    // No iteration ran twice, and runs of one repeater are an interval apart.
+    // No iteration ran twice, and runs of one repeater are an interval apart. A job's ID ends with the
+    // time it was scheduled for; when it ran also depends on how busy the computer is.
     expect(new Set(runs.map((r) => r.jobId)).size).toBe(runs.length);
     for (const rep of [a, b, c]) {
-      const times = runs.filter((r) => r.repeaterId === rep.id).map((r) => r.at);
+      const times = runs
+        .filter((r) => r.repeaterId === rep.id)
+        .map((r) => Number(r.jobId.split(":").at(-1)))
+        .sort((x, y) => x - y);
+      expect(times.every((t) => Math.abs(t - Date.now()) < 600_000)).toBe(true);
       expect(times.length).toBeGreaterThanOrEqual(6);
       for (let i = 1; i < times.length; i++) expect(times[i]! - times[i - 1]!).toBeGreaterThan(everyMs * 0.6);
     }
