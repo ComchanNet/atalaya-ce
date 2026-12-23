@@ -32,9 +32,12 @@ import { audit } from "./audit";
 import type { Ctx } from "./edges";
 import {
   commandRepeater,
+  isLate,
+  isSuperseded,
   mergeWithCurrent,
   notifyAudience,
   planContext,
+  saveSnapshot,
   type SnapshotConfig,
 } from "./repeater-core";
 
@@ -95,6 +98,31 @@ const RELEASE_LOCK = `if redis.call("get", KEYS[1]) == ARGV[1] then return redis
 
 async function releaseLock(redis: Ctx["redis"], repeaterId: string, changeSetId: string) {
   await redis.eval(RELEASE_LOCK, 1, applyLockKey(repeaterId), changeSetId);
+}
+
+/** Renews the lock, or takes it back if it ran out, unless another change holds it. */
+const HOLD_LOCK = `local v = redis.call("get", KEYS[1])
+if v and v ~= ARGV[1] then return 0 end
+redis.call("set", KEYS[1], ARGV[1], "PX", ARGV[2])
+return 1`;
+
+/**
+ * A change sent to the edge again may run from the start (the edge restarted), so its lock has to
+ * last another full timeout. Returns false when a newer change holds the repeater.
+ */
+export async function holdApplyLock(
+  redis: Ctx["redis"],
+  cmd: { repeaterId: string | null; changeSetId: string | null; timeoutMs: number },
+): Promise<boolean> {
+  if (!cmd.repeaterId || !cmd.changeSetId) return true;
+  const ok = await redis.eval(
+    HOLD_LOCK,
+    1,
+    applyLockKey(cmd.repeaterId),
+    cmd.changeSetId,
+    String(cmd.timeoutMs + LOCK_MARGIN_MS),
+  );
+  return ok === 1;
 }
 
 /** Refuses while a settings change is running on the repeater. */
@@ -265,9 +293,14 @@ export async function onApplyFinished(db: Database, redis: Ctx["redis"], command
     .from(configChangeSets)
     .where(eq(configChangeSets.id, cmd.changeSetId))
     .limit(1);
-  if (!set || set.status !== "applying") return;
+  if (!set) return;
   const [rep] = await db.select().from(repeaters).where(eq(repeaters.id, cmd.repeaterId)).limit(1);
   if (!rep) return;
+  // Late: the server had given up and recorded a failure, and the edge had not.
+  const late = isLate(cmd);
+  const open = set.status === "applying" || (late && set.status === "failed");
+  // Already recorded, and run again because something after that failed: only finish the rest.
+  if (!open) return announce(db, redis, rep, set, set.changes as ChangeRecord[], set.status, late);
   const driver = definitions.get(rep.technology);
   const plan = planContext(rep);
   const records = set.changes as ChangeRecord[];
@@ -291,24 +324,26 @@ export async function onApplyFinished(db: Database, redis: Ctx["redis"], command
     const changes: ConfigChange[] = records.map((r) => ({ key: r.key, from: r.from ?? undefined, to: r.to }));
     const applied = driver.interpretApply(changes, cmd.operations as never, results as never, plan);
     outcomes = applied.outcomes;
-    if (Object.keys(applied.verified.fields).length) {
+    if (await isSuperseded(db, cmd, rep.currentSnapshotId)) {
+      // Something newer is on record, and which of the two the repeater holds is not known: ask it.
+      const read = await commandRepeater({ db, redis, userId: rep.ownerId }, rep, {
+        kind: "config.read",
+        operations: driver.planConfigRead(plan),
+        priority: "read",
+        timeoutMs: 300_000,
+        origin: "system",
+      }).catch(() => undefined);
+      if (read && (rep.status === "ready" || rep.status === "partial"))
+        await db.update(repeaters).set({ status: "reading" }).where(eq(repeaters.id, rep.id));
+    } else if (Object.keys(applied.verified.fields).length) {
       const merged = await mergeWithCurrent(db, rep.currentSnapshotId, applied.verified);
-      const [snap] = await db
-        .insert(configSnapshots)
-        .values({
-          repeaterId: rep.id,
-          technology: rep.technology,
-          config: merged as never,
-          source: "apply",
-          commandId: cmd.id,
-        })
-        .returning({ id: configSnapshots.id });
+      const snapshotId = await saveSnapshot(db, rep, cmd, "apply", merged);
       const name =
         typeof merged.values.name === "string" && merged.values.name ? merged.values.name : rep.name;
       await db
         .update(repeaters)
         .set({
-          currentSnapshotId: snap!.id,
+          currentSnapshotId: snapshotId,
           name,
           lastSeenAt: now,
           ...(rep.status === "ready" || rep.status === "partial"
@@ -325,27 +360,44 @@ export async function onApplyFinished(db: Database, redis: Ctx["redis"], command
   const applied = done.filter((r) => r.outcome === "applied").length;
   const status =
     applied === done.length ? "applied" : done.every((r) => r.outcome === "failed") ? "failed" : "partial";
-  await db
-    .update(configChangeSets)
-    .set({ changes: done, status, completedAt: now })
-    .where(and(eq(configChangeSets.id, set.id), eq(configChangeSets.status, "applying")));
-  await releaseLock(redis, rep.id, set.id);
-  await appendAuditEvent(db, {
-    actorKind: "system",
-    action: "config.change_finished",
-    resourceType: "repeater",
-    resourceId: rep.id,
-    commandId: cmd.id,
-    details: {
-      changeSetId: set.id,
-      requestedBy: set.requestedBy,
-      status,
-      outcomes: done.map(({ key, from, to, outcome }) => ({ key, from, to, outcome })),
-    },
+  await db.transaction(async (tx) => {
+    await tx
+      .update(configChangeSets)
+      .set({ changes: done, status, completedAt: now })
+      .where(eq(configChangeSets.id, set.id));
+    await appendAuditEvent(tx, {
+      actorKind: "system",
+      action: "config.change_finished",
+      resourceType: "repeater",
+      resourceId: rep.id,
+      commandId: cmd.id,
+      details: {
+        changeSetId: set.id,
+        requestedBy: set.requestedBy,
+        status,
+        ...(late ? { late: true } : {}),
+        outcomes: done.map(({ key, from, to, outcome }) => ({ key, from, to, outcome })),
+      },
+    });
   });
+  await announce(db, redis, rep, set, done, status, late);
+}
 
+/** Lets the next change start and tells people how this one went. Safe to repeat. */
+async function announce(
+  db: Database,
+  redis: Ctx["redis"],
+  rep: typeof repeaters.$inferSelect,
+  set: typeof configChangeSets.$inferSelect,
+  done: ChangeRecord[],
+  status: (typeof configChangeSets.$inferSelect)["status"],
+  late: boolean,
+) {
+  await releaseLock(redis, rep.id, set.id);
+  if (status !== "applied" && status !== "partial" && status !== "failed") return;
   // Others who can see the settings hear about the change; the requester hears if it did not take.
   const fields = done.map((r) => r.label);
+  const key = late ? `${set.id}:late` : set.id;
   const [by] = set.requestedBy
     ? await db.select({ name: users.name }).from(users).where(eq(users.id, set.requestedBy))
     : [];
@@ -355,7 +407,7 @@ export async function onApplyFinished(db: Database, redis: Ctx["redis"], command
     details: { repeaterName: rep.name, changedBy: by?.name ?? "Someone", fields, status },
     resource,
     ...(set.requestedBy ? { actorId: set.requestedBy } : {}),
-    dedupKey: `repeater.config_changed:${set.id}`,
+    dedupKey: `repeater.config_changed:${key}`,
   });
   if (status !== "applied" && set.requestedBy)
     await emit(redis, {
@@ -363,7 +415,7 @@ export async function onApplyFinished(db: Database, redis: Ctx["redis"], command
       details: { repeaterName: rep.name, fields, status },
       resource,
       userIds: [set.requestedBy],
-      dedupKey: `repeater.apply_failed:${set.id}`,
+      dedupKey: `repeater.apply_failed:${key}`,
     });
 }
 

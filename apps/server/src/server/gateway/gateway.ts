@@ -45,7 +45,9 @@ import { forgetTrace, instruments, observe, traceOf, withSpan } from "../observa
 import { unseal, type SealKey } from "../secrets";
 import { observersForEdge } from "../services/brokers";
 import type { SealedCommand } from "../services/edges";
-import { onRepeaterCommandFinished, onTrustReport } from "../services/repeaters";
+import { holdApplyLock } from "../services/config";
+import { onTrustReport } from "../services/repeaters";
+import { settleCommand, unsettledCommands } from "../services/settle";
 import { edgeConnected, edgeDisconnected, radioLinkChanged } from "../notifications/alerts";
 import { pendingRoute, recordCommandRoute } from "../services/routes";
 import { edgeKeyMatches, parseEdgeKey } from "./keys";
@@ -54,6 +56,12 @@ export const RADIO_TEST_DEADLINE_MS = 30_000;
 const HELLO_TIMEOUT_MS = 10_000;
 const MAX_HANDSHAKE_FAILURES = 20; // per IP per minute
 const SWEEP_INTERVAL_MS = 5_000;
+/** An edge that has said nothing for this long, and that no replica holds, is offline. */
+const EDGE_LOST_MS = (PRESENCE_TTL_S + 30) * 1000;
+/** The server gave up on a command it had sent. Its result is still taken if it comes. */
+const NO_RESULT = "No result from the edge in time";
+/** Kinds whose result matters however late: it says what the repeater holds now. */
+const TAKEN_LATE = ["config.read", "config.apply", "enrol", "cli"] as const;
 
 export interface GatewayDeps {
   db: Database;
@@ -245,14 +253,45 @@ export function createGateway(deps: GatewayDeps): Gateway {
     if (released === 1) {
       // No newer connection took over: the edge is offline and so are its radio links.
       await db.update(edges).set({ status: "offline", lastSeenAt: new Date() }).where(eq(edges.id, c.edgeId));
-      await db
-        .update(radios)
-        .set({ linkStatus: "disconnected", linkError: null, linkChangedAt: new Date() })
-        .where(and(eq(radios.edgeId, c.edgeId), ne(radios.linkStatus, "disconnected")));
-      void notify(c, { kind: "edge", id: c.edgeId });
-      void edgeDisconnected({ db, redis, logger: log }, c.edgeId).catch((err: Error) =>
-        log.warn({ edgeId: c.edgeId, err: err.message }, "could not schedule the offline check"),
-      );
+      await edgeGone(c.edgeId, c.ownerId, new Date());
+    }
+  }
+
+  /** After the edge is marked offline: its radios are unreachable, and its owner may want to know. */
+  async function edgeGone(edgeId: string, ownerId: string, at: Date) {
+    await db
+      .update(radios)
+      .set({ linkStatus: "disconnected", linkError: null, linkChangedAt: new Date() })
+      .where(and(eq(radios.edgeId, edgeId), ne(radios.linkStatus, "disconnected")));
+    void publishUserEvent(redis, ownerId, { kind: "edge", id: edgeId }).catch(() => undefined);
+    void edgeDisconnected({ db, redis, logger: log }, edgeId, at).catch((err: Error) =>
+      log.warn({ edgeId, err: err.message }, "could not schedule the offline check"),
+    );
+  }
+
+  /**
+   * Edges whose replica went away without saying so (a crash) stay "online" in the database, which
+   * is what the alerts read. The replica holding an edge refreshes both its key and `last_seen_at`.
+   */
+  async function markLostEdges() {
+    const before = new Date(Date.now() - EDGE_LOST_MS);
+    const stale = await db
+      .select({ id: edges.id })
+      .from(edges)
+      .where(and(eq(edges.status, "online"), lt(edges.lastSeenAt, before)));
+    if (!stale.length) return;
+    const owners = await redis.mget(stale.map((e) => keys.edgeOwner(e.id)));
+    const lost = stale.filter((_, i) => !owners[i]).map((e) => e.id);
+    if (!lost.length) return;
+    // Checked again in the update: the edge may just have come back, or another replica been here.
+    const marked = await db
+      .update(edges)
+      .set({ status: "offline" })
+      .where(and(inArray(edges.id, lost), eq(edges.status, "online"), lt(edges.lastSeenAt, before)))
+      .returning({ id: edges.id, ownerId: edges.ownerId, lastSeenAt: edges.lastSeenAt });
+    for (const e of marked) {
+      log.warn({ edgeId: e.id }, "edge lost without a disconnect; marked offline");
+      await edgeGone(e.id, e.ownerId, e.lastSeenAt ?? new Date());
     }
   }
 
@@ -539,13 +578,52 @@ export function createGateway(deps: GatewayDeps): Gateway {
         ),
       )
       .returning({ id: commands.id });
+    if (!updated.length && !(await takeLate(c, r, results))) return;
     void notify(c, { kind: "command", id: r.commandId, edgeId: c.edgeId });
-    if (!updated.length) return;
-    await recordFinished([r.commandId]);
+    // Numbers and the route: neither may keep the follow-up from running.
+    if (updated.length)
+      await recordFinished([r.commandId]).catch((err: Error) =>
+        log.warn({ commandId: r.commandId, err: err.message }, "could not count the command"),
+      );
     await recordCommandRoute(db, redis, r).catch((err: Error) =>
       log.error({ commandId: r.commandId, err: err.message }, "could not record the route"),
     );
-    await onRepeaterCommandFinished(db, redis, r.commandId);
+    await settle(r.commandId);
+  }
+
+  /**
+   * A result for a command this server had given up on, such as one kept in the edge's outbox while
+   * the link was down. It replaces the timeout, once. Returns whether it was taken.
+   */
+  async function takeLate(c: Connection, r: Payload<"cmd.result">, results: OperationResult[]) {
+    const taken = await db
+      .update(commands)
+      .set({
+        status: r.status,
+        completedAt: new Date(),
+        settledAt: null,
+        result: sql`coalesce(${commands.result}, '{}'::jsonb) || ${JSON.stringify({ results, late: true })}::jsonb`,
+        error: r.error ?? null,
+      })
+      .where(
+        and(
+          eq(commands.id, r.commandId),
+          eq(commands.edgeId, c.edgeId),
+          eq(commands.status, "timeout"),
+          eq(commands.error, NO_RESULT),
+          inArray(commands.kind, [...TAKEN_LATE]),
+        ),
+      )
+      .returning({ id: commands.id });
+    if (taken.length) log.info({ commandId: r.commandId, status: r.status }, "took a late result");
+    return taken.length > 0;
+  }
+
+  /** Runs a finished command's follow-up. A failure is logged; the sweeper tries again. */
+  async function settle(commandId: string) {
+    await settleCommand(db, redis, commandId).catch((err: Error) =>
+      log.error({ commandId, err: err.message }, "a command's follow-up failed; it will be tried again"),
+    );
   }
 
   async function upsertNodes(c: Connection, radioId: string, nodes: DiscoveredNode[]) {
@@ -627,7 +705,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
       .set({ status: "failed", completedAt: new Date(), error })
       .where(and(eq(commands.id, commandId), inArray(commands.status, ["queued", "sent", "acked"])));
     void notify(c, { kind: "command", id: commandId, edgeId: c.edgeId });
-    await onRepeaterCommandFinished(db, redis, commandId);
+    await settle(commandId);
   }
 
   async function sendCommand(c: Connection, commandId: string, sealed?: SealedCommand) {
@@ -644,6 +722,8 @@ export function createGateway(deps: GatewayDeps): Gateway {
       .limit(1);
     if (!cmd || !cmd.radioId) return;
     const operations = sealed?.operations ?? (cmd.operations as Operation[]);
+    if (cmd.attempts > 0 && !(await holdApplyLock(redis, cmd)))
+      return failCommand(c, cmd.id, "Another settings change started in the meantime.");
     // A stored command with a redacted secret can only run with its sealed original.
     if (!sealed?.operations && JSON.stringify(operations).includes(REDACTED))
       return failCommand(c, cmd.id, "This command carried a secret and cannot be re-sent. Run it again.");
@@ -802,45 +882,84 @@ export function createGateway(deps: GatewayDeps): Gateway {
     }
   }, HEARTBEAT_INTERVAL_MS);
 
-  // Every replica sweeps; the updates are idempotent.
-  const sweeper = setInterval(() => {
-    void (async () => {
-      const timedOut = await db
+  const finished = {
+    id: commands.id,
+    edgeId: commands.edgeId,
+    requestedBy: commands.requestedBy,
+  };
+
+  async function sweepCommands() {
+    const timedOut = [
+      ...(await db
         .update(commands)
-        .set({ status: "timeout", completedAt: new Date(), error: "No result from the edge in time" })
+        .set({ status: "timeout", completedAt: new Date(), error: NO_RESULT })
         .where(
           and(
             inArray(commands.status, ["sent", "acked"]),
             sql`${commands.sentAt} + make_interval(secs => ${commands.timeoutMs} / 1000.0 + 10) < now()`,
           ),
         )
-        .returning({
-          id: commands.id,
-          edgeId: commands.edgeId,
-          requestedBy: commands.requestedBy,
-          repeaterId: commands.repeaterId,
-        });
-      const staleTests = await db
-        .update(radios)
-        .set({ status: "test_failed", lastTestError: "timeout: The edge did not answer the test in time" })
+        .returning(finished)),
+      // Never sent: the edge stayed away past the deadline, and a reconnect no longer replays it.
+      ...(await db
+        .update(commands)
+        .set({
+          status: "timeout",
+          completedAt: new Date(),
+          error: "The edge was offline, so this was not sent.",
+        })
         .where(
           and(
-            eq(radios.status, "testing"),
-            lt(radios.lastTestedAt, new Date(Date.now() - RADIO_TEST_DEADLINE_MS)),
+            eq(commands.status, "queued"),
+            sql`${commands.queuedAt} + make_interval(secs => ${commands.timeoutMs} / 1000.0 + 10) < now()`,
           ),
         )
-        .returning({ id: radios.id, ownerId: radios.ownerId, edgeId: radios.edgeId });
-      for (const t of staleTests)
-        await publishUserEvent(redis, t.ownerId, { kind: "radio", id: t.id, edgeId: t.edgeId });
-      await recordFinished(timedOut.map((t) => t.id));
-      for (const t of timedOut) {
-        void forgetTrace(redis, t.id);
-        if (t.requestedBy)
-          await publishUserEvent(redis, t.requestedBy, { kind: "command", id: t.id, edgeId: t.edgeId });
-        if (t.repeaterId) await onRepeaterCommandFinished(db, redis, t.id);
-      }
-    })().catch((err: Error) => log.warn({ err: err.message }, "sweep failed"));
+        .returning(finished)),
+    ];
+    await recordFinished(timedOut.map((t) => t.id)).catch((err: Error) =>
+      log.warn({ err: err.message }, "could not count the expired commands"),
+    );
+    // One at a time, and each on its own: a failure must not leave the others half done.
+    for (const t of timedOut) {
+      void forgetTrace(redis, t.id);
+      if (t.requestedBy)
+        void publishUserEvent(redis, t.requestedBy, { kind: "command", id: t.id, edgeId: t.edgeId }).catch(
+          () => undefined,
+        );
+      await settle(t.id);
+    }
+    // Follow-ups that failed, or were cut short when a replica stopped.
+    for (const id of await unsettledCommands(db)) await settle(id);
+  }
+
+  // Every replica sweeps; the updates are idempotent.
+  let sweeping = false;
+  const sweeper = setInterval(() => {
+    if (sweeping) return;
+    sweeping = true;
+    const part = (name: string, work: () => Promise<void>) =>
+      work().catch((err: Error) => log.warn({ err: err.message, part: name }, "sweep failed"));
+    void Promise.all([
+      part("commands", sweepCommands),
+      part("edges", markLostEdges),
+      part("radio tests", sweepTests),
+    ]).finally(() => (sweeping = false));
   }, SWEEP_INTERVAL_MS);
+
+  async function sweepTests() {
+    const staleTests = await db
+      .update(radios)
+      .set({ status: "test_failed", lastTestError: "timeout: The edge did not answer the test in time" })
+      .where(
+        and(
+          eq(radios.status, "testing"),
+          lt(radios.lastTestedAt, new Date(Date.now() - RADIO_TEST_DEADLINE_MS)),
+        ),
+      )
+      .returning({ id: radios.id, ownerId: radios.ownerId, edgeId: radios.edgeId });
+    for (const t of staleTests)
+      await publishUserEvent(redis, t.ownerId, { kind: "radio", id: t.id, edgeId: t.edgeId });
+  }
   heartbeat.unref();
   sweeper.unref();
 

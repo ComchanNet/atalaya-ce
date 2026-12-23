@@ -11,6 +11,20 @@ commits; its notes start with the section here headed with that version.
 
 - Upgrade the server before the edges: it refuses an edge with a newer protocol than its own, and
   edges now speak protocol 5. Edges from protocol 2 on keep working.
+- Migration 0016 runs when the first new server replica starts. Back up the database first.
+
+### Commands
+
+- A command for an edge that stays offline now expires when its time is up, instead of leaving the
+  repeater "reading" and its telemetry busy until the edge came back.
+- What follows a command (saving the settings read, closing a settings change, recording a sample)
+  is run again if it failed or the server stopped halfway, and one failure no longer holds up the
+  others.
+- A result that arrives after the server gave up is still taken for reads, settings changes,
+  enrollments and CLI lines. A change shown as failed is corrected when it did go through.
+- A settings change sent again after a reconnect keeps the repeater to itself for its whole time.
+- An edge whose server replica crashed is marked offline after about 90 seconds, so its owner
+  is told.
 
 ### Edges
 

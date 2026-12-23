@@ -1,7 +1,8 @@
 // Helpers shared by the repeater and settings services.
+import type { commands } from "@atalaya/db";
 import { configSnapshots, radios, type Database } from "@atalaya/db";
 import type { ConfigReadResult, ConfigValues, FieldReadState, PlanContext } from "@atalaya/driver-core";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { NotFoundError, repeaterAudience } from "../dal";
 import { publishUserEvent } from "../gateway/bus";
 import { issueCommand, type CommandInput, type Ctx } from "./edges";
@@ -20,6 +21,55 @@ export interface SnapshotConfig {
 
 /** Statuses in which the radio is trusted and the repeater can be read or commanded. */
 export const TRUSTED: RepeaterStatus[] = ["reading", "ready", "partial", "read_failed"];
+
+/** Whether the result came after the server had given up on the command (see gateway.ts). */
+export const isLate = (cmd: { result: unknown }) => (cmd.result as { late?: boolean } | null)?.late === true;
+
+/**
+ * Whether the repeater's settings were read or applied by something else since this command: its
+ * own values are then older than the ones on record. Only a late result, or a follow-up run
+ * again after a failure, can be.
+ */
+export async function isSuperseded(
+  db: Database,
+  cmd: typeof commands.$inferSelect,
+  currentSnapshotId: string | null,
+): Promise<boolean> {
+  const since = isLate(cmd) ? cmd.sentAt : cmd.completedAt;
+  if (!currentSnapshotId || !since) return false;
+  const [current] = await db
+    .select({ commandId: configSnapshots.commandId, capturedAt: configSnapshots.capturedAt })
+    .from(configSnapshots)
+    .where(eq(configSnapshots.id, currentSnapshotId));
+  return !!current && current.commandId !== cmd.id && current.capturedAt > since;
+}
+
+/** Stores what a command read or verified, once however often its follow-up runs. */
+export async function saveSnapshot(
+  db: Database,
+  rep: { id: string; technology: "meshcore" },
+  cmd: { id: string },
+  source: "read" | "apply",
+  config: SnapshotConfig,
+): Promise<string> {
+  const [saved] = await db
+    .select({ id: configSnapshots.id })
+    .from(configSnapshots)
+    .where(and(eq(configSnapshots.repeaterId, rep.id), eq(configSnapshots.commandId, cmd.id)))
+    .limit(1);
+  if (saved) return saved.id;
+  const [snap] = await db
+    .insert(configSnapshots)
+    .values({
+      repeaterId: rep.id,
+      technology: rep.technology,
+      config: config as never,
+      source,
+      commandId: cmd.id,
+    })
+    .returning({ id: configSnapshots.id });
+  return snap!.id;
+}
 
 /** Tells everyone who can see the repeater that it changed. */
 export async function notifyAudience(db: Database, redis: Ctx["redis"], id: string, extra: string[] = []) {

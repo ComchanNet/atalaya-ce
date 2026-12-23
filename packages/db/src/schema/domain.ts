@@ -1,5 +1,6 @@
 // Atalaya's own tables: edges, radios, properties, repeaters, sharing, config, commands,
 // audit and telemetry. Repeater passwords are deliberately absent: they are never stored.
+import { sql } from "drizzle-orm";
 import {
   bigint,
   bigserial,
@@ -532,10 +533,22 @@ export const commands = pgTable(
     sentAt: tstz(),
     ackedAt: tstz(),
     completedAt: tstz(),
+    /** When what follows the outcome (snapshot, change set, sample) had run. See settle.ts. */
+    settledAt: tstz(),
     result: jsonb(),
     error: text(),
   },
-  (t) => [index().on(t.edgeId, t.status), index().on(t.repeaterId, t.queuedAt)],
+  (t) => [
+    index().on(t.edgeId, t.status),
+    index().on(t.repeaterId, t.queuedAt),
+    // The sweeper looks for these every few seconds, among far more finished commands.
+    index("commands_open_idx")
+      .on(t.queuedAt)
+      .where(sql`${t.status} in ('queued', 'sent', 'acked')`),
+    index("commands_unsettled_idx")
+      .on(t.completedAt)
+      .where(sql`${t.settledAt} is null`),
+  ],
 );
 
 // Append-only and hash-chained. A trigger in migration 0001 rejects UPDATE and DELETE.

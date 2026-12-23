@@ -35,9 +35,12 @@ import { batteryReading, repeaterReplied } from "../notifications/alerts";
 import { requestCommand, type Ctx } from "./edges";
 import {
   commandRepeater,
+  isLate,
+  isSuperseded,
   mergeWithCurrent,
   notifyAudience,
   planContext,
+  saveSnapshot,
   TRUSTED,
   type RepeaterStatus,
   type SnapshotConfig,
@@ -344,6 +347,8 @@ export async function onRepeaterCommandFinished(db: Database, redis: Ctx["redis"
     db.update(repeaters).set(values).where(eq(repeaters.id, rep.id));
 
   if (cmd.kind === "enrol") {
+    // Another enrollment has decided since, or is running: this late one no longer matters.
+    if (isLate(cmd) && rep.status !== "untrusted") return;
     if (cmd.status === "succeeded") {
       const data = (results[0]?.data ?? {}) as { firmware?: string; warning?: string };
       const firmware = data.firmware ?? rep.firmwareVersion;
@@ -370,6 +375,7 @@ export async function onRepeaterCommandFinished(db: Database, redis: Ctx["redis"
       });
     }
   } else if (cmd.kind === "config.read") {
+    if (await isSuperseded(db, cmd, rep.currentSnapshotId)) return;
     const loginFailed = results.length === 0 || (results[0] && !results[0].ok);
     if (loginFailed) {
       await set({
@@ -379,16 +385,7 @@ export async function onRepeaterCommandFinished(db: Database, redis: Ctx["redis"
     } else {
       const read = driver.parseConfigRead(cmd.operations as never, results as never, planContext(rep));
       const merged = await mergeWithCurrent(db, rep.currentSnapshotId, read);
-      const [snap] = await db
-        .insert(configSnapshots)
-        .values({
-          repeaterId: rep.id,
-          technology: rep.technology,
-          config: merged as never,
-          source: "read",
-          commandId: cmd.id,
-        })
-        .returning({ id: configSnapshots.id });
+      const snapshotId = await saveSnapshot(db, rep, cmd, "read", merged);
       const name =
         typeof merged.values.name === "string" && merged.values.name ? merged.values.name : rep.name;
       // Collected from now on; reconcile catches anything this misses.
@@ -415,7 +412,7 @@ export async function onRepeaterCommandFinished(db: Database, redis: Ctx["redis"
           }).catch(() => undefined)
         : undefined;
       await set({
-        currentSnapshotId: snap!.id,
+        currentSnapshotId: snapshotId,
         ...known,
         name,
         status: followUp ? "reading" : merged.complete ? "ready" : "partial",

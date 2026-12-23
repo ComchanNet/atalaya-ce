@@ -100,9 +100,12 @@ export async function recordTelemetry(
   const failed = results.find((r) => !r.ok);
   const outcome: TelemetryOutcome = status?.ok
     ? "ok"
-    : cmd.status === "timeout" || failed?.code === "timeout"
-      ? "timeout"
-      : "error";
+    : !cmd.sentAt
+      ? // It never left the server: that says nothing about the repeater.
+        "edge_offline"
+      : cmd.status === "timeout" || failed?.code === "timeout"
+        ? "timeout"
+        : "error";
   const at = cmd.completedAt ?? new Date();
   const t =
     outcome === "ok"

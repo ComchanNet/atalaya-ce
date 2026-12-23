@@ -205,6 +205,7 @@ describe("follow-ups after a failed scheduled collection", () => {
         operations: [{ kind: "login", role: "admin" }, { kind: "status" }, { kind: "telemetry" }],
         status,
         origin,
+        sentAt: new Date(),
         completedAt: new Date(),
         result: { results: [{ index: 0, ok: false, code: "timeout", error: "no reply" }] },
       } as typeof commands.$inferInsert)
@@ -303,6 +304,7 @@ describe("collection", () => {
         operations: ops,
         status: "succeeded",
         origin: "scheduler",
+        sentAt: new Date(Date.now() - 70_000),
         completedAt: new Date(Date.now() - 60_000),
         result: {
           results: [
@@ -327,6 +329,7 @@ describe("collection", () => {
         operations: ops,
         status: "timeout",
         origin: "scheduler",
+        sentAt: new Date(Date.now() - 60_000),
         completedAt: new Date(),
         result: { results: [{ index: 0, ok: true }] },
       })
