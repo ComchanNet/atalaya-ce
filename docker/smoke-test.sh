@@ -65,14 +65,24 @@ fi
 [[ "$kind" == "server" ]] || { echo "unknown kind: $kind" >&2; exit 2; }
 
 docker network create "$run" >/dev/null
+# NO_TS_TUNE: the image sizes the database to the memory it may use, and exits at its first start on
+# a host whose kernel has no memory cgroup, such as a Raspberry Pi with its default settings.
 docker run -d --name "$run-pg" --network "$run" \
-  -e POSTGRES_USER=atalaya -e POSTGRES_PASSWORD=atalaya -e POSTGRES_DB=atalaya \
+  -e POSTGRES_USER=atalaya -e POSTGRES_PASSWORD=atalaya -e POSTGRES_DB=atalaya -e NO_TS_TUNE=true \
   timescale/timescaledb:latest-pg17 >/dev/null
 docker run -d --name "$run-redis" --network "$run" redis:7-alpine >/dev/null
-for _ in $(seq 60); do
-  docker exec "$run-pg" pg_isready -U atalaya -d atalaya -h 127.0.0.1 >/dev/null 2>&1 && break
+pg_ready=false
+for _ in $(seq 120); do
+  docker exec "$run-pg" pg_isready -U atalaya -d atalaya -h 127.0.0.1 >/dev/null 2>&1 && { pg_ready=true; break; }
+  [[ "$(docker inspect -f '{{.State.Running}}' "$run-pg")" == "true" ]] || break
   sleep 1
 done
+if [[ "$pg_ready" != "true" ]]; then
+  docker logs "$run-pg" 2>&1 | tail -n 50
+  docker inspect -f 'database container: {{.State.Status}}, exit code {{.State.ExitCode}}, out of memory: {{.State.OOMKilled}}' "$run-pg"
+  echo "the test database never became ready" >&2
+  exit 1
+fi
 
 docker run -d --name "$run-app" --network "$run" "${harden[@]}" \
   -e DATABASE_URL="postgres://atalaya:atalaya@$run-pg:5432/atalaya" \
