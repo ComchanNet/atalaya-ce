@@ -3,7 +3,9 @@
 #   docker build -f apps/server/Dockerfile .
 ARG NODE_VERSION=24
 
-FROM node:${NODE_VERSION}-bookworm-slim AS base
+# Compiles on the building machine's own architecture, whatever the target: the output is the same
+# JavaScript, and compiling under QEMU is several times slower.
+FROM --platform=$BUILDPLATFORM node:${NODE_VERSION}-bookworm-slim AS base
 ENV PNPM_HOME=/pnpm PATH=/pnpm:$PATH NEXT_TELEMETRY_DISABLED=1
 RUN corepack enable
 WORKDIR /repo
@@ -30,6 +32,10 @@ COPY packages/driver-core packages/driver-core
 COPY packages/driver-meshcore packages/driver-meshcore
 COPY apps/server apps/server
 RUN pnpm --filter @atalaya/server build
+# The native modules in the image are the target's, not those of the machine building it.
+ARG TARGETARCH
+RUN case "$TARGETARCH" in amd64) cpu=x64 ;; *) cpu="$TARGETARCH" ;; esac \
+ && printf '\nsupportedArchitectures:\n  os: [linux]\n  cpu: [%s]\n  libc: [glibc]\n' "$cpu" >> pnpm-workspace.yaml
 # A self-contained copy of the server package with production dependencies only.
 RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
     pnpm --filter @atalaya/server deploy --legacy --prod /out \

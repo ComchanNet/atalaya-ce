@@ -92,10 +92,10 @@ jobs:
           echo "month=$(scripts/version.sh --month)" >> "$GITHUB_OUTPUT"
           echo "Version: $version" >> "$GITHUB_STEP_SUMMARY"
 
-  # Each image is built natively on its own architecture: arm64 on GitHub's Arm runners (no QEMU
-  # emulation, which is several times slower for a Next.js build), then smoke-tested and scanned
-  # there. Set the repository variable ARM64_RUNNER to use another runner label; on an x86 runner
-  # the job falls back to QEMU.
+  # Each image is built natively on its own architecture (arm64 on GitHub's Arm runners), then
+  # smoke-tested and scanned there. Set the repository variable ARM64_RUNNER to use another runner
+  # label: on an x86 runner the image is still compiled natively, and QEMU runs only its last layer
+  # and the smoke test.
   image:
     name: Image (${{ matrix.image }}, ${{ matrix.arch }})
     # A tag releases images main already published, so tags build nothing.
