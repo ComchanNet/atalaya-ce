@@ -3,7 +3,8 @@ import { cn } from "@/lib/utils";
 
 export function Table({ className, ...props }: React.ComponentProps<"table">) {
   return (
-    <div className="w-full overflow-x-auto">
+    // `relative` so that hidden labels (`sr-only` is absolute) scroll with the table, not widen the page.
+    <div className="relative w-full overflow-x-auto">
       <table className={cn("w-full border-collapse text-[13px]", className)} {...props} />
     </div>
   );

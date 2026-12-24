@@ -110,7 +110,7 @@ export async function PathsPanel({
   );
 
   return (
-    <div className="grid gap-5">
+    <div className="grid grid-cols-[minmax(0,1fr)] gap-5">
       <Card>
         <CardHeader>
           <CardTitle className="text-[17px]">Current path</CardTitle>

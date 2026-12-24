@@ -92,6 +92,8 @@ commits; its notes start with the section here headed with that version.
   only for changes to what it shows, at most once a second.
 - Charts give their lowest, highest and latest values to screen readers, the region editor names each
   region's level and parent, and long names wrap instead of being cut off.
+- Pages fit a phone: the users, edge, Paths and Activity tables scroll in their own box instead of
+  widening the page, and each region scope's name has a line of its own above its controls.
 
 ### Edges
 

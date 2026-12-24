@@ -270,34 +270,87 @@ test("writes dates and numbers as the person chose", async () => {
   await page.unroute("**/*");
 });
 
+/** Every page of the story, once there is an edge and a repeater. */
+const paths = () => [
+  "/",
+  ...["telemetry", "settings", "paths", "activity", "sharing"].map((t) => `${repeaterPath}?tab=${t}`),
+  "/admin/audit",
+  "/admin/users",
+  "/edges",
+  "/properties",
+  "/settings",
+  "/settings/account",
+  "/settings/brokers",
+  "/settings/notifications",
+  "/sharing",
+  edgePath,
+];
+
 test("every page passes the accessibility checks, light and dark", async () => {
   test.setTimeout(180_000);
-  const paths = [
-    "/",
-    ...["telemetry", "settings", "paths", "activity", "sharing"].map((t) => `${repeaterPath}?tab=${t}`),
-    "/admin/audit",
-    "/admin/users",
-    "/edges",
-    "/properties",
-    "/settings",
-    "/settings/account",
-    "/settings/brokers",
-    "/settings/notifications",
-    "/sharing",
-    edgePath,
-  ];
   for (const colorScheme of ["light", "dark"] as const) {
     await page.goto("/settings/account");
     await page.getByRole("radio", { name: colorScheme === "light" ? /^Light/ : /^Dark/ }).click();
     await expect(page.locator("html")).toHaveAttribute("data-theme", colorScheme);
     await expect(page.locator("[aria-busy=true]")).toHaveCount(0);
-    for (const path of paths) {
+    for (const path of paths()) {
       const response = await page.goto(path);
       expect(response?.status(), path).toBe(200);
       await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
       await accessible();
     }
   }
+});
+
+test("fits a phone, with nothing to scroll sideways", async () => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  const tooWide: string[] = [];
+  for (const path of paths()) {
+    await page.goto(path);
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+    const over = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    if (over > 0) tooWide.push(`${path} by ${over}px`);
+  }
+  expect.soft(tooWide).toEqual([]);
+
+  // Regions three deep: each name keeps a readable width, and no control covers another.
+  await page.goto(`${repeaterPath}?tab=settings`);
+  const regions = page.getByRole("list", { name: "Region scopes" });
+  await page.getByRole("button", { name: "Add region", exact: true }).click();
+  await regions.getByRole("textbox").last().fill("europe-region");
+  await page.getByRole("button", { name: "Add inside europe-region" }).click();
+  await regions.getByRole("textbox").last().fill("nl-region");
+  await page.getByRole("button", { name: "Add inside nl-region" }).click();
+  await regions.getByRole("textbox").last().fill("utrecht-region");
+  const squeezed = await regions.evaluate((list) => {
+    const found: string[] = [];
+    const edge = list.getBoundingClientRect().right;
+    for (const row of list.querySelectorAll("[role=listitem]")) {
+      const controls = [...row.querySelectorAll("button, input, label")].filter(
+        (el) => !el.parentElement!.closest("label"),
+      );
+      const boxes = controls.map((el) => ({
+        name: el.getAttribute("aria-label") ?? el.getAttribute("title") ?? "",
+        box: el.getBoundingClientRect(),
+      }));
+      boxes.forEach((a, i) => {
+        if (a.box.right > edge) found.push(`${a.name} is cut off`);
+        if (a.name.startsWith("Region name") && a.box.width < 120)
+          found.push(`${a.name} is ${Math.round(a.box.width)}px wide`);
+        for (const b of boxes.slice(i + 1))
+          if (
+            a.box.left < b.box.right - 1 &&
+            b.box.left < a.box.right - 1 &&
+            a.box.top < b.box.bottom - 1 &&
+            b.box.top < a.box.bottom - 1
+          )
+            found.push(`${a.name} overlaps ${b.name}`);
+      });
+    }
+    return found;
+  });
+  expect.soft(squeezed).toEqual([]);
+  await page.setViewportSize({ width: 1280, height: 720 });
 });
 
 test("says when something is not there, or the server fails", async () => {

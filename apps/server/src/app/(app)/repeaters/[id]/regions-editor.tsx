@@ -138,10 +138,10 @@ export function RegionsEditor({
         aria-label="Region scopes"
         aria-describedby={problem ? problemId : undefined}
         data-invalid={invalid || !!problem || undefined}
-        className="overflow-hidden rounded-xl border border-border"
+        className="@container overflow-hidden rounded-xl border border-border"
       >
-        <RowLayout depth={0} role="listitem" className="bg-muted">
-          <span className="font-mono text-sm font-semibold" title="Floods with no region scope">
+        <RowLayout role="listitem" className="bg-muted">
+          <span className="flex-1 font-mono text-sm font-semibold" title="Floods with no region scope">
             * <span className="font-sans text-xs font-normal text-muted-foreground">no scope</span>
           </span>
           <FloodSwitch
@@ -155,7 +155,7 @@ export function RegionsEditor({
             label="No home region"
             pick={() => update({ ...outline, home: 0 })}
           />
-          <span />
+          <span className="hidden @2xl:block" />
         </RowLayout>
         {outline.rows.map((r, i) => {
           const prev = outline.rows[i - 1];
@@ -165,8 +165,12 @@ export function RegionsEditor({
           const parent = outline.rows.slice(0, i).findLast((x) => x.depth < r.depth);
           const where = parent ? `level ${r.depth}, inside ${parent.name.trim() || "new region"}` : "level 1";
           return (
-            <RowLayout key={r.id} depth={r.depth} role="listitem">
-              <div className="flex min-w-0 items-center gap-1">
+            <RowLayout key={r.id} role="listitem">
+              {/* Indented by level, but never so far that the arrows and a short name do not fit. */}
+              <div
+                className="flex w-full min-w-0 items-center gap-1 pl-[min(var(--depth)*0.75rem,100%-12rem)] @2xl:pl-[min(var(--depth)*1.25rem,100%-12rem)]"
+                style={{ "--depth": r.depth } as React.CSSProperties}
+              >
                 <IconButton
                   label={`Move ${label} out a level`}
                   disabled={r.depth <= 1}
@@ -204,11 +208,12 @@ export function RegionsEditor({
                 label={`Make ${label} home`}
                 pick={() => update({ ...outline, home: r.id })}
               />
-              <div className="flex justify-end gap-1">
+              <div className="ml-auto flex justify-end gap-1">
                 <Button
                   type="button"
                   variant="ghost"
                   size="sm"
+                  className="@max-2xl:px-2"
                   onClick={() => add(i)}
                   aria-label={`Add inside ${label}`}
                 >
@@ -218,6 +223,7 @@ export function RegionsEditor({
                   type="button"
                   variant="ghost"
                   size="sm"
+                  className="@max-2xl:px-2"
                   onClick={() => remove(i)}
                   aria-label={`Remove ${label}${branch(outline.rows, i) - i > 1 ? " and the regions inside it" : ""}`}
                 >
@@ -251,20 +257,15 @@ export function RegionsEditor({
   );
 }
 
-function RowLayout({
-  depth,
-  className,
-  children,
-  ...rest
-}: React.HTMLAttributes<HTMLDivElement> & { depth: number }) {
+/** One line where there is room; on a phone, the name on a line of its own and the controls under it. */
+function RowLayout({ className, children, ...rest }: React.HTMLAttributes<HTMLDivElement>) {
   return (
     <div
       {...rest}
       className={cn(
-        "grid grid-cols-[minmax(0,1fr)_auto_auto_auto] items-center gap-3 border-b border-border-soft py-1.5 pr-2 last:border-b-0",
+        "flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border-soft py-1.5 pl-3 pr-2 last:border-b-0 @2xl:grid @2xl:grid-cols-[minmax(0,1fr)_auto_auto_auto]",
         className,
       )}
-      style={{ paddingLeft: `${0.75 + depth * 1.25}rem` }}
     >
       {children}
     </div>
