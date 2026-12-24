@@ -441,7 +441,7 @@ export default async function RepeaterPage({
             )}
           </div>
           <div className="flex flex-wrap items-center gap-3">
-            <h1 className="font-display text-[34px] font-semibold leading-[1.1] tracking-[-0.02em]">
+            <h1 className="font-display text-[34px] font-semibold leading-[1.1] tracking-[-0.02em] [overflow-wrap:anywhere]">
               {rep.name}
             </h1>
             <RepeaterStatusBadge status={rep.status} />

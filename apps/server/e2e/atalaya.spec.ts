@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import pg from "pg";
 import { startStack, type Stack } from "./stack";
 
@@ -41,8 +41,9 @@ test.afterEach(async ({}, info) => {
 /** What axe found, on every page and dialog of the story; the last test expects none. */
 const barriers = new Set<string>();
 
-async function accessible() {
+async function accessible(within = "html") {
   const { violations } = await new AxeBuilder({ page })
+    .include(within)
     .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
     .analyze();
   const { pathname, search } = new URL(page.url());
@@ -418,6 +419,54 @@ test("fits a phone, with nothing to scroll sideways", async () => {
   });
   expect.soft(squeezed).toEqual([]);
   await page.setViewportSize({ width: 1280, height: 720 });
+});
+
+test("folds a repeater's sections into a drop-down on a phone", async () => {
+  const db = new pg.Client({ connectionString: stack.databaseUrl });
+  await db.connect();
+  const rename = (name: string) =>
+    db.query("UPDATE repeaters SET name = $1 WHERE id = $2", [name, repeaterPath.split("/").pop()]);
+  // As long as a name can be, with nowhere to break.
+  const long = "KYBRKCRSRPRMASL239NORTHRIDGE001";
+  const column = page.getByRole("region", { name: "Repeaters" });
+  const menu = page.getByRole("button", { name: /^Section:/ });
+  const height = async (l: Locator) => (await l.boundingBox())!.height;
+  try {
+    await rename(long);
+    await page.goto(`${repeaterPath}?tab=telemetry`);
+    await expect(column.getByRole("link", { name: "Paths" })).toBeVisible();
+    await expect(menu).toBeHidden();
+    expect(await height(column.getByText(long))).toBeLessThan(40);
+
+    await page.setViewportSize({ width: 375, height: 667 });
+    await expect(menu).toHaveText("Section: Telemetry");
+    await expect(column.getByRole("link", { name: "Paths" })).toBeHidden();
+    expect(await height(column)).toBeLessThan(80);
+    const heading = page.getByRole("heading", { level: 1, name: long });
+    expect(await heading.evaluate((h) => h.scrollWidth - h.clientWidth)).toBe(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBe(0);
+
+    await accessible();
+    await menu.click();
+    const list = page.getByRole("menu");
+    await expect(list.getByRole("menuitem", { name: "Telemetry" })).toHaveAttribute("aria-current", "page");
+    expect(await height(list.getByText(long))).toBeLessThan(30);
+    // Only the menu: an open one hides the page behind it and keeps the focus, which axe allows for
+    // dialogs but reports for menus.
+    await accessible('[role="menu"]');
+    await list.getByRole("menuitem", { name: "Paths" }).click();
+    await expect(page).toHaveURL(/tab=paths/);
+    await expect(menu).toHaveText("Section: Paths");
+    await expect(list).toBeHidden();
+    await expect(page.getByRole("heading", { level: 2, name: "Paths", exact: true })).toBeVisible();
+
+    await column.getByRole("link", { name: "All repeaters" }).click();
+    await expect(page).toHaveURL(stack.url + "/");
+  } finally {
+    await rename("Hilltop East");
+    await db.end();
+    await page.setViewportSize({ width: 1280, height: 720 });
+  }
 });
 
 test("says when something is not there, or the server fails", async () => {
