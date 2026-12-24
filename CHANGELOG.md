@@ -11,6 +11,10 @@ commits; its notes start with the section here headed with that version.
 
 - Upgrade the server before the edges: it refuses an edge with a newer protocol than its own, and
   edges now speak protocol 6. Edges from protocol 2 on keep working.
+- **Upgrade the edges too.** Some fixes are in the edge, and upgrading the server does not bring them:
+  until an edge is upgraded it can send `erase` and `start ota` to a repeater more than once, leave a
+  password from an unanswered CLI line in its log or outbox file, and lose results sent as its
+  connection drops. Connected radios marks the edges that are out of date.
 - Migration 0016 runs when the first new server replica starts. Back up the database first.
 - If someone changed a repeater's password from the CLI and the repeater did not answer, the new
   password may be in the edge's log and, until its results were delivered, in its outbox file. The
@@ -104,6 +108,10 @@ commits; its notes start with the section here headed with that version.
 - Edges speak protocol 6. They can read a repeater's neighbor table in pages (repeater firmware
   v1.9 on), and can stop reporting the nodes heard by a radio that is only an observer. This
   server does not ask for either yet.
+- An edge that is older than the server is marked **Out of date** under Connected radios, and its page
+  says what it lacks and how to upgrade it. An edge the server refuses, because it is too old or newer
+  than the server, no longer just looks offline: its page says why. A repeater's Paths section says
+  when the edge is too old to set a path.
 - A new edge's key is shown with a choice of ways to start the edge: the `docker run` command, or a
   Docker Compose file to copy and paste.
 

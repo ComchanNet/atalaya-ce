@@ -261,10 +261,12 @@ repeaters or which radios to use.
 4. Migrations run on the first new replica to start. From 1.0 on, a release's migrations keep
    working with the previous release's code, so old and new replicas can run side by side during
    the roll. A release that cannot do this says so and needs a short stop instead.
-5. Upgrade edges afterwards. The server accepts edges from protocol version 2 upwards and tells
-   an edge that is too old to upgrade. To upgrade an edge, pull the image and re-create the
-   container (see the [Raspberry Pi guide](edge-raspberry-pi.md#upgrading)); a plain
-   `docker restart` keeps the old image.
+5. Upgrade edges afterwards. The server accepts edges from protocol version 2 up to its own, and
+   refuses others; a refused edge stops trying until it is restarted. **Connected radios** marks
+   edges that are out of date or refused, and an edge's page says what it lacks. To upgrade an edge,
+   pull the image and re-create the container (see the
+   [Raspberry Pi guide](edge-raspberry-pi.md#upgrading)); a plain `docker restart` keeps the old
+   image.
 
 Rolling back: start the previous image. If the release had a migration, restore the database from
 just before the upgrade first.

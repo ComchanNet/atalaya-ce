@@ -202,6 +202,35 @@ test("asks in its own dialog, which the keyboard can leave", async () => {
   await expect(page.getByText("Online", { exact: true }).first()).toBeVisible();
 });
 
+test("says when an edge is out of date", async () => {
+  const db = new pg.Client({ connectionString: stack.databaseUrl });
+  await db.connect();
+  const setProtocol = (v: number) => db.query("UPDATE edges SET protocol_version = $1", [v]);
+  const current = (await db.query("SELECT protocol_version AS v FROM edges")).rows[0].v as number;
+  try {
+    await page.goto("/edges");
+    await expect(page.getByText("Online", { exact: true }).first()).toBeVisible();
+    await expect(page.getByText("Out of date", { exact: true })).toHaveCount(0);
+    await setProtocol(2);
+    await page.reload();
+    await expect(page.getByText("Out of date", { exact: true })).toBeVisible();
+    await accessible();
+    await page.goto(edgePath);
+    await expect(page.getByText("This edge is out of date.")).toBeVisible();
+    await expect(page.getByText(/erase and start ota/)).toBeVisible();
+    await accessible();
+    await setProtocol(current + 1);
+    await page.reload();
+    await expect(page.getByText(/This edge is newer than the server/)).toBeVisible();
+    await accessible();
+  } finally {
+    await setProtocol(current);
+    await db.end();
+  }
+  await page.reload();
+  await expect(page.getByText(/This edge is/)).toHaveCount(0);
+});
+
 test("lists notifications, and counts the new ones", async () => {
   const db = new pg.Client({ connectionString: stack.databaseUrl });
   await db.connect();

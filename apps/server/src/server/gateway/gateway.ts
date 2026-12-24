@@ -431,10 +431,16 @@ export function createGateway(deps: GatewayDeps): Gateway {
   async function onHello(c: Connection, hello: Payload<"hello">) {
     if (hello.protocolVersion < MIN_PROTOCOL_VERSION || hello.protocolVersion > PROTOCOL_VERSION) {
       log.warn({ edgeId: c.edgeId, version: hello.protocolVersion }, "unsupported protocol version");
-      return void c.ws.close(
+      c.ws.close(
         CloseCode.UnsupportedVersion,
         `protocol ${hello.protocolVersion} unsupported; upgrade the edge`,
       );
+      // The edge does not try again: its page says why it stays offline.
+      await db
+        .update(edges)
+        .set({ agentVersion: hello.agentVersion, protocolVersion: hello.protocolVersion })
+        .where(eq(edges.id, c.edgeId));
+      return void notify(c, { kind: "edge", id: c.edgeId });
     }
     await db
       .update(edges)

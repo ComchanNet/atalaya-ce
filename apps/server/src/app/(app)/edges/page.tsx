@@ -9,6 +9,7 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { env } from "@/env";
 import { TimeAgo } from "@/components/time-ago";
+import { edgeVersion } from "@/lib/edge-version";
 import { cn } from "@/lib/utils";
 import { requireUser } from "@/server/auth/session";
 import { db } from "@/server/db";
@@ -84,6 +85,7 @@ export default async function ConnectedRadiosPage() {
         ) : null}
         {edgeRows.map((e) => {
           const isOnline = online.has(e.id);
+          const version = e.revokedAt ? null : edgeVersion(e.protocolVersion);
           const mine = radioRows.filter((r) => r.edgeId === e.id);
           return (
             <Link
@@ -104,7 +106,14 @@ export default async function ConnectedRadiosPage() {
               <span className="grid min-w-0 flex-1 gap-1">
                 <span className="flex flex-wrap items-baseline justify-between gap-2">
                   <span className="min-w-0 font-semibold [overflow-wrap:anywhere]">{e.name}</span>
-                  <EdgeStatusBadge online={isOnline} revoked={!!e.revokedAt} everSeen={!!e.lastSeenAt} />
+                  <span className="flex flex-wrap gap-1.5">
+                    {version ? (
+                      <Badge variant={version.state === "outdated" ? "warning" : "destructive"}>
+                        {version.state === "newer" ? "Newer than the server" : "Out of date"}
+                      </Badge>
+                    ) : null}
+                    <EdgeStatusBadge online={isOnline} revoked={!!e.revokedAt} everSeen={!!e.lastSeenAt} />
+                  </span>
                 </span>
                 <span className="text-xs text-muted-foreground">
                   Edge <span className="font-mono text-primary-strong">atl_edge_{e.keyPrefix}</span>
