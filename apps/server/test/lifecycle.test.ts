@@ -508,9 +508,11 @@ describe("what one edge can make the server store", () => {
       (await db.select().from(discoveredNodes).where(eq(discoveredNodes.radioId, s.radio.id))).map(
         (n) => n.publicKey,
       );
-    await waitFor(async () => (await stored()).includes(keyOf(5000)));
-    const left = await stored();
-    expect(left).toHaveLength(MAX_NODES_PER_RADIO + 1);
+    // The nodes past the limit go just after the new ones are saved, so wait for both.
+    const left = await waitFor(async () => {
+      const keys = await stored();
+      return keys.includes(keyOf(5000)) && keys.length === MAX_NODES_PER_RADIO + 1 ? keys : null;
+    });
     expect(left).toContain(added);
     expect(left).toContain(keyOf(MAX_NODES_PER_RADIO + 249));
     expect(left).not.toContain(keyOf(0));
