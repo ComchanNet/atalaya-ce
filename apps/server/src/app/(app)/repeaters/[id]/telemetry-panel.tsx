@@ -121,7 +121,7 @@ export async function TelemetryPanel({
             : `No telemetry in ${long} yet. The first collection runs within the hour.`}
         </p>
       ) : (
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(320px,1fr))] gap-4">
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(min(320px,100%),1fr))] gap-4">
           {charts.map((c) => (
             <ChartCard key={c.key} chart={c} labels={labels} long={long} />
           ))}

@@ -360,6 +360,16 @@ test("every page passes the accessibility checks, light and dark", async () => {
 });
 
 test("fits a phone, with nothing to scroll sideways", async () => {
+  // With a reading, the Telemetry page has charts.
+  const db = new pg.Client({ connectionString: stack.databaseUrl });
+  await db.connect();
+  await db.query(
+    `INSERT INTO telemetry_samples (repeater_id, collected_at, outcome, uptime_s, battery_mv, noise_floor,
+       last_rssi, last_snr, packets_recv, packets_sent, tx_queue_len, err_events)
+     VALUES ($1, now(), 'ok', 800000, 4012, -112, -87, 7.25, 90210, 30114, 0, 0)`,
+    [repeaterPath.split("/").at(-1)],
+  );
+  await db.end();
   await page.setViewportSize({ width: 320, height: 640 });
   const tooWide: string[] = [];
   for (const path of paths()) {
