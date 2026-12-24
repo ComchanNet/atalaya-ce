@@ -65,6 +65,9 @@ commits; its notes start with the section here headed with that version.
 - **Device Settings has tabs:** General, Radio, Routing, Timing and History, instead of one long page.
   Edits stay when you switch, each tab counts its unsaved ones, and they are reviewed and saved
   together. A tab has its own address, so it can be linked to and stays open after a reload.
+- On a phone, a repeater's sections are a drop-down instead of a list that filled the screen above the
+  page. The menu cuts a long repeater name to one line, and the page's heading now wraps one that has
+  nowhere to break instead of running off the side.
 
 ### Data and notifications
 

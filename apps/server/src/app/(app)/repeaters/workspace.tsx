@@ -4,6 +4,7 @@ import { requireUser } from "@/server/auth/session";
 import { accessibleRepeaters } from "@/server/dal";
 import { db } from "@/server/db";
 import { batteryPercent, LOW_BATTERY_PERCENT } from "@/lib/battery";
+import { cn } from "@/lib/utils";
 import { healthOf, latestTelemetry } from "@/server/services/telemetry";
 import { AddRepeaterDialog } from "./add-repeater-dialog";
 import { RepeaterList } from "./repeater-list";
@@ -13,7 +14,7 @@ import { PanelSlide, RepeaterMenu } from "./repeater-menu";
  * The Equipment screen: the repeater list in the middle column and an empty state on the right. Once a
  * repeater is picked, the middle column holds that repeater's sections instead, with a way back to the
  * list, and the right shows the chosen section. The middle column stacks above the right on narrow
- * screens.
+ * screens, where the sections are a drop-down.
  */
 export async function RepeaterWorkspace({
   selectedId,
@@ -63,7 +64,10 @@ export async function RepeaterWorkspace({
     <div className="-mx-8 -mb-12 -mt-6 flex flex-1 flex-wrap max-sm:-mx-4">
       <section
         aria-label="Repeaters"
-        className="flex min-w-0 max-w-[380px] flex-[1_1_320px] flex-col gap-3.5 border-r border-border bg-surface px-4 py-6 max-[900px]:max-w-none max-[900px]:border-r-0 max-[900px]:border-b"
+        className={cn(
+          "flex min-w-0 max-w-[380px] flex-[1_1_320px] flex-col gap-3.5 border-r border-border bg-surface px-4 py-6 max-[900px]:max-w-none max-[900px]:border-r-0 max-[900px]:border-b",
+          selected && "max-[900px]:py-3",
+        )}
       >
         {selected && sections ? (
           <PanelSlide panel="menu">
