@@ -35,6 +35,7 @@ const FULL: Record<string, string> = {
   "get rxdelay": "> 0.0",
   "get txdelay": "> 0.5",
   "get direct.txdelay": "> 0.3",
+  powersaving: "off",
   "get allow.read.only": "> off",
   // Added in v1.14: this v1.12 repeater does not know it.
   "get path.hash.mode": "??: path.hash.mode",
@@ -181,6 +182,58 @@ describe("MeshCore config read", () => {
       { firmware: "1.17.1" },
     );
     expect(read.values["path.hash.mode"]).toBe(1);
+  });
+});
+
+describe("power saving", () => {
+  const ctx = { firmware: "1.19.0" };
+  const changes = meshcore.diffConfig({ powersaving: false }, { powersaving: true });
+  const ops = meshcore.planApplyAndVerify(changes, { powersaving: false }, ctx);
+  const outcome = (replies: Parameters<typeof answer>[1]) =>
+    meshcore.interpretApply(changes, ops, answer(ops, replies), ctx).outcomes.powersaving;
+
+  it("is offered from v1.12, and read with its own command", () => {
+    const keys = (firmware: string) => meshcore.configFields({ firmware }).map((f) => f.key);
+    expect(keys("1.11.0")).not.toContain("powersaving");
+    expect(keys("1.12.0")).toContain("powersaving");
+    const read = meshcore.planConfigRead({ ...ctx, fields: ["powersaving"] });
+    expect(read.map((o) => (o.kind === "cli" ? o.command : o.kind))).toEqual(["login", "ver", "powersaving"]);
+    for (const [reply, value] of [
+      ["on", true],
+      ["off", false],
+    ] as const)
+      expect(meshcore.parseConfigRead(read, answer(read, { ...FULL, powersaving: reply })).values).toEqual({
+        powersaving: value,
+      });
+  });
+
+  it("is turned on and off with its own command, and read back", () => {
+    expect(ops.map((o) => (o.kind === "cli" ? o.command : o.kind))).toEqual([
+      "login",
+      "powersaving on",
+      "powersaving",
+    ]);
+    const off = meshcore.planConfigApply([{ key: "powersaving", from: true, to: false }], {}, ctx);
+    expect(off[1]).toMatchObject({ command: "powersaving off" });
+    // "ok" before v1.16.
+    for (const reply of ["ok", "on - Immediate effect", "on - After 2 minutes"])
+      expect(outcome({ "powersaving on": reply, powersaving: "on" })).toEqual({ outcome: "applied" });
+  });
+
+  it("says why when the board cannot sleep, also through an edge that took the reply for a success", () => {
+    for (const reply of ["Board not supported", "Bridge not supported"])
+      for (const sent of [reply, { error: reply, code: "unsupported" as const }])
+        expect(outcome({ "powersaving on": sent, powersaving: "off" })).toEqual({
+          outcome: "failed",
+          detail: `powersaving on: ${reply}`,
+        });
+  });
+
+  it("is known in CLI lines: the bare command only reads", () => {
+    expect(meshcore.classifyCli("powersaving")).toBe("read");
+    expect(meshcore.classifyCli("powersaving on")).toBe("write");
+    expect(meshcore.cliTouches("powersaving off", ctx)).toEqual(["powersaving"]);
+    expect(meshcore.cliTouches("powersaving", ctx)).toEqual([]);
   });
 });
 

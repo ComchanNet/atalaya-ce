@@ -125,7 +125,7 @@ const TELEMETRY_KEYS: Record<string, keyof Omit<NormalizedTelemetry, "extra">> =
 
 // CLI commands by risk. Anything not listed as read or dangerous is a write.
 const READ_COMMANDS =
-  /^(ver|board|clock|neighbors|neighbours|stats-core|stats-radio|stats-packets|get\s+\S+|region(\s+(home|default))?|region\s+(get|list)\s+\S+)$/i;
+  /^(ver|board|clock|powersaving|neighbors|neighbours|stats-core|stats-radio|stats-packets|get\s+\S+|region(\s+(home|default))?|region\s+(get|list)\s+\S+)$/i;
 /** Commands whose replies can carry a secret: the new password is echoed, or read back. */
 const SECRET_REPLY = /^(password\b|(get|set)\s+guest\.password\b)/i;
 /**
@@ -311,14 +311,18 @@ export const meshcore: TechnologyDefinition = {
       });
       if (!carried.length) return;
       const r = resultAt.get(index);
+      // An older edge takes a refusal it does not know for a success: read the reply here too.
+      const refused = r?.ok && typeof r.data === "string" && classifyReply(r.data) !== "ok";
       const state = !r
         ? { ok: false, detail: "Not sent: the command stopped before this setting." }
-        : r.ok
-          ? { ok: true }
-          : {
-              ok: false,
-              detail: (r.error ?? (r.code === "timeout" ? "No reply." : "Refused.")).slice(0, 200),
-            };
+        : refused
+          ? { ok: false, detail: stripReplyPrefix(String(r.data)).slice(0, 200) }
+          : r.ok
+            ? { ok: true }
+            : {
+                ok: false,
+                detail: (r.error ?? (r.code === "timeout" ? "No reply." : "Refused.")).slice(0, 200),
+              };
       for (const c of carried) {
         // A setting sent as several commands failed if any of them did: keep the first failure.
         if (setResult.get(c.key)?.ok === false) continue;

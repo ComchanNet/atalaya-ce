@@ -236,6 +236,15 @@ describe("MeshCore runtime", () => {
     });
   });
 
+  it("turns a repeater's power saving on and off", async () => {
+    const { rt, nodes } = await radio();
+    await run(rt, nodes[1]!, { kind: "enrol" }, SIM_ADMIN_PASSWORD);
+    const replies = [];
+    for (const command of ["powersaving", "powersaving on", "powersaving", "powersaving off", "powersaving"])
+      replies.push(await run(rt, nodes[1]!, { kind: "cli", command }));
+    expect(replies).toEqual(["off", "on - Immediate effect", "on", "off", "off"]);
+  });
+
   it("changes a repeater's region scopes, verifies them, and keeps them through a reboot", async () => {
     const { rt, nodes } = await radio();
     await run(rt, nodes[1]!, { kind: "enrol" }, SIM_ADMIN_PASSWORD);

@@ -57,6 +57,12 @@ commits; its notes start with the section here headed with that version.
 - The server keeps at most 1,000 heard nodes per radio and one progress entry per step of a
   command.
 
+### Repeaters
+
+- **Power saving** can be turned on and off under Device Settings, for repeaters on firmware v1.12 or
+  later. It shows "Not read" until the repeater's settings are read again. A board that cannot sleep
+  says so when you turn it on.
+
 ### Data and notifications
 
 - Old records are removed every night: commands of scheduled telemetry after 7 days, other commands
