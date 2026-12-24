@@ -49,6 +49,8 @@ export const payloads = {
     technologies: z.array(technologySchema),
     serialPorts: z.array(serialPortSchema).max(64),
     radioSetVersion: z.number().int().min(0),
+    /** EDGE_REVISION of the edge's build. Absent: an edge from before there was one. */
+    edgeRevision: z.number().int().min(1).max(1_000_000).optional(),
   }),
   "edge.inventory": z.object({ serialPorts: z.array(serialPortSchema).max(64) }),
   "radio.test.result": z.discriminatedUnion("ok", [

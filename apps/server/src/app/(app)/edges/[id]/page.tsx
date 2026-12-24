@@ -29,6 +29,7 @@ import { cn } from "@/lib/utils";
 import { env } from "@/env";
 import { NodesHeard } from "./nodes-heard";
 import { TimeAgo } from "@/components/time-ago";
+import { edgeVersion } from "@/lib/edge-version";
 import { shortKey } from "@/lib/format";
 import type { Digits } from "@/lib/locale";
 import { viewerDigits } from "@/server/locale";
@@ -52,6 +53,7 @@ import { AddRadioForm } from "./add-radio-form";
 import { KeyActions } from "./key-actions";
 import { ObserverForm } from "./observer-form";
 import { PathHashForm } from "./path-hash-form";
+import { VersionNotice } from "./version-notice";
 import { viewerTimeFormat } from "@/server/time-zone";
 
 export const metadata: Metadata = { title: "Edge" };
@@ -199,6 +201,7 @@ export default async function EdgePage({ params }: { params: Promise<{ id: strin
   for (const c of recent)
     if (c.targetPublicKey && !lastCheck.has(c.targetPublicKey)) lastCheck.set(c.targetPublicKey, c);
   const revoked = !!edge.revokedAt;
+  const version = revoked ? null : edgeVersion(edge);
 
   const transport = (r: (typeof radioRows)[number]) => transportLabel(r.transportConfig as TransportConfig);
 
@@ -244,6 +247,7 @@ export default async function EdgePage({ params }: { params: Promise<{ id: strin
       {revoked ? (
         <Alert variant="destructive">This edge&apos;s key is revoked. It cannot connect again.</Alert>
       ) : null}
+      {version ? <VersionNotice version={version} /> : null}
 
       {radioRows.length === 0 ? (
         <p className="rounded-[14px] border border-dashed border-primary-selected bg-card p-5 text-[13px] text-muted-foreground">

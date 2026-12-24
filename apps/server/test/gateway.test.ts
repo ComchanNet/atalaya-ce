@@ -32,7 +32,16 @@ import type * as DriverCore from "@atalaya/driver-core";
 import { SIM_ADMIN_PASSWORD, setSimulatedNetwork } from "@atalaya/driver-meshcore/edge";
 import { runMigrations } from "@atalaya/db/migrate";
 import { startTestDatabase } from "@atalaya/db/testing";
-import { EDGE_WS_PATH, encode, PROTOCOL_VERSION, type Payload, type RadioInfo } from "@atalaya/protocol";
+import {
+  CloseCode,
+  EDGE_REVISION,
+  EDGE_WS_PATH,
+  encode,
+  MIN_PROTOCOL_VERSION,
+  PROTOCOL_VERSION,
+  type Payload,
+  type RadioInfo,
+} from "@atalaya/protocol";
 import { Aedes } from "aedes";
 import { eq } from "drizzle-orm";
 import { Redis } from "ioredis";
@@ -101,6 +110,7 @@ async function startEdge(url: string, apiKey: string) {
       technologies: ["meshcore"],
       serialPorts: [],
       radioSetVersion: mgr.version,
+      edgeRevision: EDGE_REVISION,
     }),
     onReady: () => mgr.reportAll(),
     onMessage: (msg) => {
@@ -344,6 +354,61 @@ describe("edge connectivity across replicas", () => {
       ws.on("close", (c) => resolve(c));
     });
     expect(code).toBe(4400);
+  });
+
+  it("refuses an edge too old or newer than itself, and keeps its version for its page", async () => {
+    const { edge, key } = await svc.createEdge(ctx, "mismatched edge");
+    for (const protocolVersion of [MIN_PROTOCOL_VERSION - 1, PROTOCOL_VERSION + 1]) {
+      const code = await new Promise<number>((resolve) => {
+        const ws = new WebSocket(replicas[0]!.url, { headers: { authorization: `Bearer ${key}` } });
+        ws.on("open", () =>
+          ws.send(
+            encode("hello", {
+              protocolVersion,
+              agentVersion: `test-${protocolVersion}`,
+              technologies: ["meshcore"],
+              serialPorts: [],
+              radioSetVersion: 0,
+            }),
+          ),
+        );
+        ws.on("close", (c) => resolve(c));
+      });
+      expect(code).toBe(CloseCode.UnsupportedVersion);
+      const row = await waitFor(async () => {
+        const [e] = await db.select().from(edges).where(eq(edges.id, edge.id));
+        return e?.protocolVersion === protocolVersion && e;
+      });
+      expect(row.agentVersion).toBe(`test-${protocolVersion}`);
+      expect(row.status).not.toBe("online");
+    }
+  });
+
+  it("keeps the revision an edge names, and forgets it when an edge without one takes over", async () => {
+    const { edge, key } = await svc.createEdge(ctx, "revised edge");
+    const revision = async () => {
+      const [e] = await db.select().from(edges).where(eq(edges.id, edge.id));
+      return e!.edgeRevision;
+    };
+    const hello: Payload<"hello"> = {
+      protocolVersion: PROTOCOL_VERSION,
+      agentVersion: "test",
+      technologies: ["meshcore"],
+      serialPorts: [],
+      radioSetVersion: 0,
+    };
+    for (const edgeRevision of [7, undefined]) {
+      const ws = new WebSocket(replicas[0]!.url, { headers: { authorization: `Bearer ${key}` } });
+      const welcomed = new Promise<void>((resolve) =>
+        ws.on("message", (d) => {
+          if (JSON.parse(String(d)).type === "welcome") resolve();
+        }),
+      );
+      ws.on("open", () => ws.send(encode("hello", { ...hello, ...(edgeRevision ? { edgeRevision } : {}) })));
+      await welcomed;
+      expect(await revision()).toBe(edgeRevision ?? null);
+      ws.close();
+    }
   });
 
   it("closes a socket that floods messages, or says hello twice", async () => {

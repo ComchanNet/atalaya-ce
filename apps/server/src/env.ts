@@ -8,6 +8,8 @@ const bool = z
 
 const schema = z.object({
   NODE_ENV: z.enum(["development", "production", "test"]).default("development"),
+  /** The release this image was built as. The image sets it. */
+  ATALAYA_VERSION: z.string().default("dev"),
   PORT: z.coerce.number().int().positive().default(3000),
   DATABASE_URL: z.url(),
   REDIS_URL: z.url(),

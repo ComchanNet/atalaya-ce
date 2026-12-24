@@ -33,6 +33,8 @@ interface Props {
   canManage: boolean;
   /** Commands need a trusted radio. */
   canTest: boolean;
+  /** The edge does not report or set paths: a path chosen here waits until it is updated. */
+  edgeTooOld: boolean;
 }
 
 /** A route as hops: each hop's hash, and the node's name when the radio knows one that fits. */
@@ -89,7 +91,15 @@ const SOURCE: Record<string, string> = {
   added: "Added by hand",
 };
 
-export async function PathsPanel({ db, repeater: rep, radioName, radioHashSize, canManage, canTest }: Props) {
+export async function PathsPanel({
+  db,
+  repeater: rep,
+  radioName,
+  radioHashSize,
+  canManage,
+  canTest,
+  edgeTooOld,
+}: Props) {
   const { rows, names } = await routesOf(db, rep);
   const current = rep.route ? routeKey(rep.route) : undefined;
   const next = rep.routeNext ? routeKey(rep.routeNext) : undefined;
@@ -123,14 +133,23 @@ export async function PathsPanel({ db, repeater: rep, radioName, radioHashSize, 
             </div>
           ) : (
             <p className="text-[13px] text-muted-foreground">
-              Not read yet. It appears after the next command to the repeater.
+              {edgeTooOld
+                ? "Not known: the edge is too old to report it."
+                : "Not read yet. It appears after the next command to the repeater."}
             </p>
           )}
 
+          {edgeTooOld ? (
+            <Alert>
+              The edge is out of date and cannot set paths. A path chosen here is used once the edge is
+              updated.
+            </Alert>
+          ) : null}
           {rep.routeNext ? (
             <Alert variant="info" className="flex flex-wrap items-center justify-between gap-2">
               <span>
-                The next command switches to <Hops route={rep.routeNext} names={names} />
+                {edgeTooOld ? "Once the edge is updated, the" : "The"} next command switches to{" "}
+                <Hops route={rep.routeNext} names={names} />
                 {rep.routeNextReason === "failures"
                   ? `, chosen after ${FAILURES_BEFORE_SWITCH} commands in a row got no reply.`
                   : ", as chosen here."}

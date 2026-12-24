@@ -1,4 +1,4 @@
-import type { RadioInfo } from "@atalaya/protocol";
+import { OBSERVER_PROTOCOL_VERSION, type RadioInfo } from "@atalaya/protocol";
 import { capabilitiesOf, roleLabel } from "@atalaya/auth-policy";
 import {
   describeRegionChanges,
@@ -690,6 +690,13 @@ export default async function RepeaterPage({
               {...(radioHashSize ? { radioHashSize } : {})}
               canManage={caps.has("config:write")}
               canTest={trusted}
+              // Setting paths came without a protocol version of its own, just before observers. An
+              // edge that has reported a path can set one.
+              edgeTooOld={
+                !rep.route &&
+                edge.protocolVersion !== null &&
+                edge.protocolVersion < OBSERVER_PROTOCOL_VERSION
+              }
             />
           ) : tab === "cli" ? (
             <CliConsole
