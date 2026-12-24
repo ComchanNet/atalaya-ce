@@ -62,6 +62,9 @@ commits; its notes start with the section here headed with that version.
 - **Power saving** can be turned on and off under Device Settings, for repeaters on firmware v1.12 or
   later. It shows "Not read" until the repeater's settings are read again. A board that cannot sleep
   says so when you turn it on.
+- **Device Settings has tabs:** General, Radio, Routing, Timing and History, instead of one long page.
+  Edits stay when you switch, each tab counts its unsaved ones, and they are reviewed and saved
+  together. A tab has its own address, so it can be linked to and stays open after a reload.
 
 ### Data and notifications
 

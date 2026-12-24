@@ -167,6 +167,62 @@ test("changes a setting and reads it back", async () => {
   });
 });
 
+test("keeps edits in every tab of Device Settings, and saves them together", async () => {
+  const tab = (name: string) => page.getByRole("tab", { name: new RegExp(`^${name}`) });
+  await page.goto(`${repeaterPath}?tab=settings`);
+  await expect(tab("General")).toHaveAttribute("aria-selected", "true");
+  await tab("Timing").click();
+  await expect(page).toHaveURL(/section=timing/);
+  await tab("General").click();
+  await expect(page).toHaveURL(/section=general/);
+  await page.getByLabel("Latitude").fill("200");
+  // With edits to lose, switching asks nothing of the server, which may be out of reach.
+  await page.context().setOffline(true);
+  await tab("Routing").click();
+  await page.getByLabel("Airtime factor").fill("2");
+  // The region editor keeps what is typed to itself.
+  await page.getByRole("button", { name: "Add region", exact: true }).click();
+  const region = page.getByRole("list", { name: "Region scopes" }).getByRole("textbox").last();
+  await region.fill("kept-region");
+  await tab("Radio").click();
+  await expect(region).toBeHidden();
+  await expect(tab("General")).toHaveAccessibleName("General 1 unsaved change");
+  await expect(tab("Routing")).toHaveAccessibleName("Routing 2 unsaved changes");
+  await page.context().setOffline(false);
+  await accessible();
+
+  // One review for all of them, wherever it is opened. A refused value opens its tab.
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page.getByRole("heading", { name: "Review 3 changes" })).toBeFocused();
+  await page.getByRole("button", { name: "Apply 3 changes" }).click();
+  await expect(tab("General")).toHaveAttribute("aria-selected", "true");
+  await expect(tab("General")).toHaveAccessibleName("General 1 unsaved change, not accepted");
+  await expect(page.getByLabel("Latitude")).toHaveAttribute("aria-invalid", "true");
+  await accessible();
+
+  await page.getByLabel("Latitude").fill("12.5");
+  await tab("Routing").click();
+  await expect(region).toHaveValue("kept-region");
+  await page.getByRole("button", { name: "Apply 3 changes" }).click();
+  // Switching while the change runs does not lose the news that it is done.
+  await tab("History").click();
+  await expect(page).toHaveURL(/section=history/);
+  await expect(page.getByText(/^Airtime factor: 1 → 2$/).first()).toBeVisible({ timeout: 40_000 });
+  await expect(page.getByText("A change is being applied. Wait for it to finish.")).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Compare", exact: true }).click();
+  await expect(page).toHaveURL(/from=/);
+  await expect(tab("History")).toHaveAttribute("aria-selected", "true");
+  await tab("Radio").click();
+  await expect(page).toHaveURL(/section=radio/);
+  await page.reload();
+  await expect(tab("Radio")).toHaveAttribute("aria-selected", "true");
+  await tab("Radio").focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(tab("Routing")).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByLabel("Airtime factor")).toHaveValue("2");
+});
+
 test("sends a command, and asks before a dangerous one", async () => {
   await page.goto(`${repeaterPath}?tab=cli`);
   const line = page.getByLabel("Command");
@@ -274,6 +330,7 @@ test("writes dates and numbers as the person chose", async () => {
 const paths = () => [
   "/",
   ...["telemetry", "settings", "paths", "activity", "sharing"].map((t) => `${repeaterPath}?tab=${t}`),
+  ...["radio", "routing", "timing", "history"].map((s) => `${repeaterPath}?tab=settings&section=${s}`),
   "/admin/audit",
   "/admin/users",
   "/edges",
@@ -314,7 +371,7 @@ test("fits a phone, with nothing to scroll sideways", async () => {
   expect.soft(tooWide).toEqual([]);
 
   // Regions three deep: each name keeps a readable width, and no control covers another.
-  await page.goto(`${repeaterPath}?tab=settings`);
+  await page.goto(`${repeaterPath}?tab=settings&section=routing`);
   const regions = page.getByRole("list", { name: "Region scopes" });
   await page.getByRole("button", { name: "Add region", exact: true }).click();
   await regions.getByRole("textbox").last().fill("europe-region");
