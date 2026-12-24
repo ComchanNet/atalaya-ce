@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Smoke-tests a built image on the machine's own architecture. CI runs it on amd64 and arm64.
+# Smoke-tests a built image, under QEMU if it is for another architecture than the machine's (which
+# needs QEMU registered: docker run --privileged --rm tonistiigi/binfmt --install arm64). CI runs it
+# on the amd64 and arm64 images.
 #
 #   docker/smoke-test.sh server atalaya-server:dev
 #   docker/smoke-test.sh edge   atalaya-edge:dev
@@ -23,6 +25,7 @@ cleanup() {
 trap cleanup EXIT
 
 arch="$(docker image inspect "$image" --format '{{.Architecture}}')"
+harden+=(--platform "linux/$arch")
 echo "smoke-testing $image ($arch)"
 
 if [[ "$kind" == "edge" ]]; then
