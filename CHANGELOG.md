@@ -15,10 +15,10 @@ commits; its notes start with the section here headed with that version.
   until an edge is upgraded it can send `erase` and `start ota` to a repeater more than once, leave a
   password from an unanswered CLI line in its log or outbox file, and lose results sent as its
   connection drops. Connected radios marks the edges that are out of date.
-- Migration 0016 runs when the first new server replica starts. Back up the database first.
+- Migrations 0016 and 0017 run when the first new server replica starts. Back up the database first.
 - If someone changed a repeater's password from the CLI and the repeater did not answer, the new
-  password may be in the edge's log and, until its results were delivered, in its outbox file. The
-  migration removes it from the database. Check old edge logs, and database backups you share.
+  password may be in the edge's log and, until its results were delivered, in its outbox file. Migration
+  0016 removes it from the database. Check old edge logs, and database backups you share.
 - The Compose example in `deploy/` needs two new values in `.env`: `REDIS_PASSWORD` and
   `ATALAYA_VERSION`. See [Upgrading](deploy/README.md#upgrading). The development stack in `docker/`
   listens on this computer only; set `ATALAYA_DEV_BIND=0.0.0.0` to reach it from others.
@@ -112,6 +112,9 @@ commits; its notes start with the section here headed with that version.
   says what it lacks and how to upgrade it. An edge the server refuses, because it is too old or newer
   than the server, no longer just looks offline: its page says why. A repeater's Paths section says
   when the edge is too old to set a path.
+- Only a change worth upgrading an edge for marks it, not every release: a new protocol version, or a
+  new edge revision, which edges now report.
+- Settings and Connected radios show the version the server runs.
 - A new edge's key is shown with a choice of ways to start the edge: the `docker run` command, or a
   Docker Compose file to copy and paste.
 

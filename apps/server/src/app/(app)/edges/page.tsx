@@ -4,6 +4,7 @@ import { asc, desc, eq, inArray } from "drizzle-orm";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { PageHeader } from "@/components/page-header";
+import { ServerVersion } from "@/components/server-version";
 import { EdgeStatusBadge, LinkBadge, RadioStatusBadge } from "@/components/status-badges";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -85,7 +86,7 @@ export default async function ConnectedRadiosPage() {
         ) : null}
         {edgeRows.map((e) => {
           const isOnline = online.has(e.id);
-          const version = e.revokedAt ? null : edgeVersion(e.protocolVersion);
+          const version = e.revokedAt ? null : edgeVersion(e);
           const mine = radioRows.filter((r) => r.edgeId === e.id);
           return (
             <Link
@@ -171,6 +172,7 @@ export default async function ConnectedRadiosPage() {
           An edge is online: open it to add a radio
         </Badge>
       ) : null}
+      <ServerVersion />
     </div>
   );
 }

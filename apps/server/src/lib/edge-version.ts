@@ -1,4 +1,5 @@
-// What to tell the owner of an edge whose protocol is not the server's. Pure.
+// What to tell the owner of an edge that is not of the server's version. Pure. The protocol version
+// and the edge revision decide, not the release: most releases change nothing in the edge.
 import {
   MIN_PROTOCOL_VERSION,
   OBSERVER_PROTOCOL_VERSION,
@@ -25,10 +26,24 @@ const MISSING: [version: number, text: string][] = [
   [OBSERVER_PROTOCOL_VERSION, "It cannot publish to MQTT brokers."],
 ];
 
-/** Null when the edge is up to date, or has never said its version. */
-export function edgeVersion(protocol: number | null): EdgeVersion | null {
-  if (protocol === null || protocol === PROTOCOL_VERSION) return null;
+/**
+ * What an edge older than a revision does wrong or cannot do: a line or more for each EDGE_REVISION
+ * from 2 on, such as `[2, "It can …"]`. None so far.
+ */
+export const REVISIONS: [revision: number, text: string][] = [];
+
+/** Null when the edge lacks nothing worth an upgrade, or has never said its version. */
+export function edgeVersion(
+  edge: { protocolVersion: number | null; edgeRevision: number | null },
+  revisions = REVISIONS,
+): EdgeVersion | null {
+  const protocol = edge.protocolVersion;
+  if (protocol === null) return null;
   if (protocol > PROTOCOL_VERSION) return { state: "newer" };
   if (protocol < MIN_PROTOCOL_VERSION) return { state: "refused" };
-  return { state: "outdated", missing: MISSING.filter(([v]) => protocol < v).map(([, text]) => text) };
+  const revision = edge.edgeRevision ?? 1;
+  const missing = [...revisions.filter(([r]) => revision < r), ...MISSING.filter(([v]) => protocol < v)].map(
+    ([, text]) => text,
+  );
+  return missing.length ? { state: "outdated", missing } : null;
 }

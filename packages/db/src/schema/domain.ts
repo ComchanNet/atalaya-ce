@@ -124,6 +124,8 @@ export const edges = pgTable(
     status: edgeStatus().notNull().default("never_connected"),
     agentVersion: text(),
     protocolVersion: integer(),
+    /** Which edge-only changes its build has (EDGE_REVISION). Null: it did not say. */
+    edgeRevision: integer(),
     inventory: jsonb().$type<unknown[]>().notNull().default([]),
     radioSetVersion: integer().notNull().default(0),
     radioSetAppliedVersion: integer().notNull().default(0),

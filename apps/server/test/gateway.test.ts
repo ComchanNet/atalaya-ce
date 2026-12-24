@@ -34,6 +34,7 @@ import { runMigrations } from "@atalaya/db/migrate";
 import { startTestDatabase } from "@atalaya/db/testing";
 import {
   CloseCode,
+  EDGE_REVISION,
   EDGE_WS_PATH,
   encode,
   MIN_PROTOCOL_VERSION,
@@ -109,6 +110,7 @@ async function startEdge(url: string, apiKey: string) {
       technologies: ["meshcore"],
       serialPorts: [],
       radioSetVersion: mgr.version,
+      edgeRevision: EDGE_REVISION,
     }),
     onReady: () => mgr.reportAll(),
     onMessage: (msg) => {
@@ -379,6 +381,33 @@ describe("edge connectivity across replicas", () => {
       });
       expect(row.agentVersion).toBe(`test-${protocolVersion}`);
       expect(row.status).not.toBe("online");
+    }
+  });
+
+  it("keeps the revision an edge names, and forgets it when an edge without one takes over", async () => {
+    const { edge, key } = await svc.createEdge(ctx, "revised edge");
+    const revision = async () => {
+      const [e] = await db.select().from(edges).where(eq(edges.id, edge.id));
+      return e!.edgeRevision;
+    };
+    const hello: Payload<"hello"> = {
+      protocolVersion: PROTOCOL_VERSION,
+      agentVersion: "test",
+      technologies: ["meshcore"],
+      serialPorts: [],
+      radioSetVersion: 0,
+    };
+    for (const edgeRevision of [7, undefined]) {
+      const ws = new WebSocket(replicas[0]!.url, { headers: { authorization: `Bearer ${key}` } });
+      const welcomed = new Promise<void>((resolve) =>
+        ws.on("message", (d) => {
+          if (JSON.parse(String(d)).type === "welcome") resolve();
+        }),
+      );
+      ws.on("open", () => ws.send(encode("hello", { ...hello, ...(edgeRevision ? { edgeRevision } : {}) })));
+      await welcomed;
+      expect(await revision()).toBe(edgeRevision ?? null);
+      ws.close();
     }
   });
 

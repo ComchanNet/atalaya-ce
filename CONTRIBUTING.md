@@ -26,6 +26,10 @@ You need Node.js 22.12 or later (24 recommended), pnpm 10 and Docker.
   migration must keep the previous release working, since both run side by side during an upgrade.
 - If people will notice the change, add a line under **Unreleased** in the [changelog](CHANGELOG.md),
   and update the guides in `docs/`.
+- If you fix or add something in the edge that its owners should upgrade for, raise `EDGE_REVISION` in
+  `packages/protocol/src/constants.ts` and say what older edges lack in `REVISIONS` in
+  `apps/server/src/lib/edge-version.ts`. The server then marks older edges as out of date. Leave it
+  alone for other changes, and when the protocol version goes up for the same change.
 - Write in plain American English, in the interface, the documentation and commit messages.
 - Start each commit's subject, and the pull request's title, with a
   [conventional commit](https://www.conventionalcommits.org) type, then say in a few words what it does:

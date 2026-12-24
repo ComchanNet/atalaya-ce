@@ -263,10 +263,10 @@ repeaters or which radios to use.
    the roll. A release that cannot do this says so and needs a short stop instead.
 5. Upgrade edges afterwards. The server accepts edges from protocol version 2 up to its own, and
    refuses others; a refused edge stops trying until it is restarted. **Connected radios** marks
-   edges that are out of date or refused, and an edge's page says what it lacks. To upgrade an edge,
-   pull the image and re-create the container (see the
-   [Raspberry Pi guide](edge-raspberry-pi.md#upgrading)); a plain `docker restart` keeps the old
-   image.
+   edges that are out of date or refused, and an edge's page says what it lacks. An edge that is not
+   marked can stay as it is, though its release may be older. To upgrade an edge, pull the image and
+   re-create the container (see the [Raspberry Pi guide](edge-raspberry-pi.md#upgrading)); a plain
+   `docker restart` keeps the old image.
 
 Rolling back: start the previous image. If the release had a migration, restore the database from
 just before the upgrade first.

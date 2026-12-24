@@ -4,6 +4,7 @@ import { ChevronRight } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { PageHeader } from "@/components/page-header";
+import { ServerVersion } from "@/components/server-version";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { isSiteAdmin } from "@/server/auth/access";
@@ -121,6 +122,7 @@ export default async function SettingsPage() {
           />
         ) : null}
       </Card>
+      <ServerVersion />
     </div>
   );
 }

@@ -438,7 +438,11 @@ export function createGateway(deps: GatewayDeps): Gateway {
       // The edge does not try again: its page says why it stays offline.
       await db
         .update(edges)
-        .set({ agentVersion: hello.agentVersion, protocolVersion: hello.protocolVersion })
+        .set({
+          agentVersion: hello.agentVersion,
+          protocolVersion: hello.protocolVersion,
+          edgeRevision: hello.edgeRevision ?? null,
+        })
         .where(eq(edges.id, c.edgeId));
       return void notify(c, { kind: "edge", id: c.edgeId });
     }
@@ -448,6 +452,8 @@ export function createGateway(deps: GatewayDeps): Gateway {
         status: "online",
         agentVersion: hello.agentVersion,
         protocolVersion: hello.protocolVersion,
+        // Cleared when an older edge takes the key over.
+        edgeRevision: hello.edgeRevision ?? null,
         inventory: hello.serialPorts,
         lastSeenAt: new Date(),
       })

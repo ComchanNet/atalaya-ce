@@ -1,7 +1,13 @@
 import { access, constants, mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { configureSimulator } from "@atalaya/driver-meshcore/edge";
-import { encode, PROTOCOL_VERSION, type Message, type ServerToEdgeType } from "@atalaya/protocol";
+import {
+  EDGE_REVISION,
+  encode,
+  PROTOCOL_VERSION,
+  type Message,
+  type ServerToEdgeType,
+} from "@atalaya/protocol";
 import { loadConfig } from "./config";
 import { ServerConnection } from "./connection";
 import { edgeHealth, startHealthServer } from "./health";
@@ -111,6 +117,7 @@ async function main() {
         technologies: ["meshcore"],
         serialPorts,
         radioSetVersion: radios.version,
+        edgeRevision: EDGE_REVISION,
       };
     },
     onReady: () => {

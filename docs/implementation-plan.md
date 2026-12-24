@@ -185,7 +185,7 @@ Transport: `wss://<host>/api/edge/v1/ws`. The edge sends `Authorization: Bearer 
 
 | Direction | Type | Purpose |
 |---|---|---|
-| edge → server | `hello` | agent and protocol version, supported technologies, serial ports it can see, version of the radio set it is running |
+| edge → server | `hello` | agent and protocol version, edge revision, supported technologies, serial ports it can see, version of the radio set it is running |
 | server → edge | `welcome` | edge id, heartbeat interval, limits, feature flags |
 | both | `ping` / `pong` | app-level heartbeat every 25 s (plus WS ping frames) |
 | edge → server | `edge.inventory` | serial ports currently visible (path, by-id name, USB vendor/product), sent on connect and on change |

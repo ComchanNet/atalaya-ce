@@ -211,6 +211,7 @@ test("says when an edge is out of date", async () => {
     await page.goto("/edges");
     await expect(page.getByText("Online", { exact: true }).first()).toBeVisible();
     await expect(page.getByText("Out of date", { exact: true })).toHaveCount(0);
+    await expect(page.getByText(/^Atalaya server \S+$/)).toBeVisible();
     await setProtocol(2);
     await page.reload();
     await expect(page.getByText("Out of date", { exact: true })).toBeVisible();

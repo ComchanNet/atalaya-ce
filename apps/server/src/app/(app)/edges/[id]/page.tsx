@@ -201,7 +201,7 @@ export default async function EdgePage({ params }: { params: Promise<{ id: strin
   for (const c of recent)
     if (c.targetPublicKey && !lastCheck.has(c.targetPublicKey)) lastCheck.set(c.targetPublicKey, c);
   const revoked = !!edge.revokedAt;
-  const version = revoked ? null : edgeVersion(edge.protocolVersion);
+  const version = revoked ? null : edgeVersion(edge);
 
   const transport = (r: (typeof radioRows)[number]) => transportLabel(r.transportConfig as TransportConfig);
 
