@@ -708,7 +708,7 @@ export default async function RepeaterPage({
               {...(trusted ? {} : { disabled: "Enroll the radio first" })}
             />
           ) : (
-            <div className="grid gap-5">
+            <div className="grid grid-cols-[minmax(0,1fr)] gap-5">
               <ActivityPanel db={ctx.db} repeaterId={rep.id} role={role} userId={ctx.userId} sp={sp} />
               {caps.has("history:read:limited") ? (
                 <Card>

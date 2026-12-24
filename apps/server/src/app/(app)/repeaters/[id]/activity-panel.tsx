@@ -48,7 +48,7 @@ export async function ActivityPanel({
   );
 
   return (
-    <div className="grid gap-4">
+    <div className="grid grid-cols-[minmax(0,1fr)] gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-[13px] text-muted-foreground">
           {full
@@ -56,7 +56,11 @@ export async function ActivityPanel({
             : "Your actions and the settings history, newest first."}
         </p>
         <div className="flex flex-wrap items-center gap-2">
-          <div role="group" aria-label="Show" className="flex gap-1 rounded-full border border-border p-1">
+          <div
+            role="group"
+            aria-label="Show"
+            className="flex flex-wrap gap-1 rounded-[22px] border border-border p-1"
+          >
             {kinds.map((k) => (
               <Link
                 key={k}
