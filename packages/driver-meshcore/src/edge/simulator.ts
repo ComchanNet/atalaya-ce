@@ -40,6 +40,8 @@ interface SimRepeater {
   /** What `board` answers. Board-only settings are in `config` only on boards that have them. */
   board: string;
   config: Record<string, string>;
+  /** Set with `powersaving`, which `get` and `set` do not know. */
+  powerSaving: boolean;
   /** Client public key (hex) → ACL permissions. Survives reboots, like the repeater's flash. */
   acl: Record<string, number>;
   /** Client public key (hex) → rights for this power cycle. */
@@ -121,7 +123,12 @@ function world(t: Sim): World {
     try {
       return JSON.parse(readFileSync(f, "utf8")) as Record<
         string,
-        { acl: Record<string, number>; config: Record<string, string>; regions?: SimRegions }
+        {
+          acl: Record<string, number>;
+          config: Record<string, string>;
+          powerSaving?: boolean;
+          regions?: SimRegions;
+        }
       >;
     } catch {
       return {};
@@ -161,6 +168,7 @@ function world(t: Sim): World {
         "guest.password": GUEST_PASSWORD,
         ...keep?.config,
       },
+      powerSaving: keep?.powerSaving ?? false,
       acl: keep?.acl ?? {},
       sessions: new Map(),
       lastTs: new Map(),
@@ -209,7 +217,7 @@ function save(t: Sim, w: World) {
     const out = Object.fromEntries(
       w.repeaters.map((r) => [
         r.key.toString("hex"),
-        { acl: r.acl, config: r.config, regions: r.regionsSaved },
+        { acl: r.acl, config: r.config, powerSaving: r.powerSaving, regions: r.regionsSaved },
       ]),
     );
     writeFileSync(f, JSON.stringify(out));
@@ -700,6 +708,14 @@ export class SimulatedCompanion extends Connection {
         r.config[key] = value;
         save(this.t, this.#world);
         return key === "radio" ? "OK - reboot to apply" : "OK";
+      case "powersaving":
+        if (/^v1\.(\d|1[01])\./.test(r.firmware)) return "Unknown command"; // from v1.12
+        if (key !== "on" && key !== "off") return r.powerSaving ? "on" : "off";
+        r.powerSaving = key === "on";
+        save(this.t, this.#world);
+        if (key === "off") return "off";
+        // An ESP32 board, such as the Heltec, waits before its first sleep.
+        return r.board.startsWith("Heltec") ? "on - After 2 minutes" : "on - Immediate effect";
       case "setperm": {
         const perms = Number(value);
         if (!/^[0-9a-f]{64}$/i.test(key) || !Number.isInteger(perms)) return "Err - bad params";

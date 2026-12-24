@@ -375,6 +375,24 @@ export const FIELDS: FieldSpec[] = [
     parse: num(),
     format: fmtNumber,
   },
+  // Power
+  {
+    key: "powersaving",
+    group: "Power",
+    label: "Power saving",
+    type: "boolean",
+    danger: "caution",
+    help:
+      "Sleeps whenever there is nothing to send, and wakes when a packet arrives. ESP32 boards start " +
+      "2 minutes after a boot. Not for bridges, or boards that cannot sleep.",
+    names: since("powersaving", "1.12.0"),
+    // Its own command, not a `get`/`set` pair.
+    read: "powersaving",
+    parse: bool,
+    format: fmtBool,
+    write: (_from, to) => [`powersaving ${fmtBool(to)}`],
+    writes: /^powersaving\s+(on|off)\b/i,
+  },
   // Access
   {
     key: "allow.read.only",
@@ -491,6 +509,8 @@ export function classifyReply(reply: string): ReplyKind {
   if (/^\?\?|^unknown|unknown (command|config|param)/i.test(r)) return "unsupported";
   // A board without the hardware for a setting, e.g. "Error: unsupported".
   if (/^(err|error)\b[\s:-]*(not\s+)?(unsupported|supported)\b/i.test(r)) return "unsupported";
+  // What `powersaving on` answers there, from v1.16.
+  if (/^(board|bridge) not supported\b/i.test(r)) return "unsupported";
   if (/^(err|error)\b/i.test(r)) return "error";
   return "ok";
 }
