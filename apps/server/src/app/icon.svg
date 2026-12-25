@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="4.5 3 23 25.5" fill="none" stroke-width="2.6" stroke-linecap="round">
+  <style>
+    .mast { stroke: #14122b }
+    @media (prefers-color-scheme: dark) { .arc { stroke: #9b80ff } .mast { stroke: #f4f2ff } .lamp { fill: #2fb9c7 } }
+  </style>
+  <path class="arc" d="M7 15a9 9 0 0 1 18 0M11.5 15a4.5 4.5 0 0 1 9 0" stroke="#6b46f2"/>
+  <path class="mast" d="M16 17v9M12 26h8"/>
+  <circle class="lamp" cx="16" cy="15" r="2.6" fill="#0e8c99"/>
+</svg>

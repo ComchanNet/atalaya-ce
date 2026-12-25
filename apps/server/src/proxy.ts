@@ -55,7 +55,7 @@ export function proxy(request: NextRequest) {
 export const config = {
   matcher: [
     {
-      source: "/((?!_next/static|_next/image|favicon.ico|robots.txt).*)",
+      source: "/((?!_next/static|_next/image|favicon.ico|icon.svg|robots.txt).*)",
       // Prefetches render nothing that runs scripts; skipping them saves a nonce each.
       missing: [
         { type: "header", key: "next-router-prefetch" },
