@@ -134,7 +134,12 @@ export interface TechnologyDefinition {
   // Planning (pure)
   /** A full read, or only `fields` (e.g. to re-read the ones that failed). */
   planConfigRead(ctx?: PlanContext & { fields?: string[] }): Operation[];
-  parseConfigRead(operations: Operation[], results: OperationResult[], ctx?: PlanContext): ConfigReadResult;
+  /** `known`: the values on record, kept where the node only prints them less exactly. */
+  parseConfigRead(
+    operations: Operation[],
+    results: OperationResult[],
+    ctx?: PlanContext & { known?: ConfigValues },
+  ): ConfigReadResult;
   diffConfig(current: ConfigValues, desired: ConfigValues, ctx?: PlanContext): ConfigChange[];
   /** Only the commands for changed fields. */
   planConfigApply(changes: ConfigChange[], current: ConfigValues, ctx?: PlanContext): Operation[];

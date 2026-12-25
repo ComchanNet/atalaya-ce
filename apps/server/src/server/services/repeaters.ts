@@ -25,6 +25,7 @@ import { assertNotApplying, onApplyFinished } from "./config";
 import { onCliFinished } from "./cli";
 import { clearCooldown, startCooldown } from "./cooldown";
 import { latestTelemetry, recordTelemetry, TELEMETRY_TIMEOUT_MS, telemetryInFlight } from "./telemetry";
+import { pointOf } from "@/lib/map-point";
 import { batteryPercent, LOW_BATTERY_PERCENT, type BatteryType } from "@/lib/battery";
 import { batteryGone, batteryReading, repeaterReplied } from "../notifications/alerts";
 import { requestCommand, type Ctx } from "./edges";
@@ -37,6 +38,7 @@ import {
   planContext,
   saveSnapshot,
   TRUSTED,
+  valuesOf,
   type RepeaterStatus,
   type SnapshotConfig,
 } from "./repeater-core";
@@ -396,7 +398,10 @@ export async function onRepeaterCommandFinished(db: Database, redis: Ctx["redis"
         statusDetail: results[0]?.error ?? cmd.error ?? "The read did not finish.",
       });
     } else {
-      const read = driver.parseConfigRead(cmd.operations as never, results as never, planContext(rep));
+      const read = driver.parseConfigRead(cmd.operations as never, results as never, {
+        ...planContext(rep),
+        known: await valuesOf(db, rep.currentSnapshotId),
+      });
       const merged = await mergeWithCurrent(db, rep.currentSnapshotId, read);
       const snapshotId = await saveSnapshot(db, rep, cmd, "read", merged);
       const name =
@@ -551,18 +556,7 @@ export interface Located {
 
 /** A location from a settings read. MeshCore reports 0, 0 when none is set. */
 export function locationOf(values: Record<string, unknown> | undefined): { lat: number; lon: number } | null {
-  const lat = Number(values?.lat);
-  const lon = Number(values?.lon);
-  if (
-    !Number.isFinite(lat) ||
-    !Number.isFinite(lon) ||
-    values?.lat === undefined ||
-    values?.lon === undefined
-  )
-    return null;
-  if (lat === 0 && lon === 0) return null;
-  if (Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
-  return { lat, lon };
+  return pointOf(values?.lat, values?.lon);
 }
 
 /**

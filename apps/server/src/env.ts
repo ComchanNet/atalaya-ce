@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isTileUrl } from "./lib/map-tiles";
 import { KEEP_DAYS } from "./server/services/retention";
 
 const bool = z
@@ -52,6 +53,16 @@ const schema = z.object({
   FIREBASE_APP_ID: z.string().optional(),
   /** The public Web Push certificate key from the Firebase console. */
   FIREBASE_VAPID_KEY: z.string().optional(),
+  /**
+   * Where browsers load the location picker's map images from: an address with {z}, {x} and {y}, or
+   * `none` for no picker. Unset: OpenStreetMap. Browsers see it, so a key in it is public.
+   */
+  MAP_TILE_URL: z
+    .string()
+    .refine((v) => v === "none" || isTileUrl(v), "must be an http(s) address with {z}, {x} and {y}, or none")
+    .optional(),
+  /** The credit shown on the map (HTML). Unset: OpenStreetMap contributors. */
+  MAP_TILE_ATTRIBUTION: z.string().optional(),
   LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).default("info"),
   OTEL_EXPORTER_OTLP_ENDPOINT: z.string().optional(),
 });

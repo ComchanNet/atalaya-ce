@@ -17,11 +17,18 @@ interface Unit {
   convert: (metric: number) => number;
 }
 
+export const KM_PER_MILE = 1.609344;
+
 /** Each quantity, stored in its metric unit, as shown in each system. */
 export const QUANTITIES = {
   temperature: {
     metric: { suffix: " °C", convert: (c) => c },
     imperial: { suffix: " °F", convert: (c) => (c * 9) / 5 + 32 },
+  },
+  /** Stored in kilometers. */
+  distance: {
+    metric: { suffix: " km", convert: (km) => km },
+    imperial: { suffix: " mi", convert: (km) => km / KM_PER_MILE },
   },
 } satisfies Record<string, Record<UnitSystem, Unit>>;
 

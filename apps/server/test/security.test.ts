@@ -32,6 +32,15 @@ describe("content security policy", () => {
     );
   });
 
+  it("lets map images come only from the tile provider", () => {
+    const img = (tiles: string | null) =>
+      contentSecurityPolicy("n", { dev: false, https: true, tiles })
+        .split("; ")
+        .find((x) => x.startsWith("img-src "))!;
+    expect(img(null)).toBe("img-src 'self' data: blob:");
+    expect(img("https://tile.example.org")).toBe("img-src 'self' data: blob: https://tile.example.org");
+  });
+
   it("makes a fresh 128-bit nonce each time", () => {
     const a = newNonce();
     expect(atob(a)).toHaveLength(16);

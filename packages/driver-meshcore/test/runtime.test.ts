@@ -236,6 +236,22 @@ describe("MeshCore runtime", () => {
     });
   });
 
+  it("prints coordinates as the firmware does, less exactly than they were set", async () => {
+    const { rt, nodes } = await radio();
+    await run(rt, nodes[1]!, { kind: "enrol" }, SIM_ADMIN_PASSWORD);
+    const replies = [];
+    for (const command of [
+      "set lat 33.00007",
+      "get lat",
+      "set lon -97.22893",
+      "get lon",
+      "set lat 0",
+      "get lat",
+    ])
+      replies.push(await run(rt, nodes[1]!, { kind: "cli", command }));
+    expect(replies).toEqual(["OK", "> 33.0000686", "OK", "> -97.2289276", "OK", "> 0.0"]);
+  });
+
   it("turns a repeater's power saving on and off", async () => {
     const { rt, nodes } = await radio();
     await run(rt, nodes[1]!, { kind: "enrol" }, SIM_ADMIN_PASSWORD);

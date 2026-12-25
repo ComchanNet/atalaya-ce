@@ -96,6 +96,16 @@ export function planContext(rep: { firmwareVersion: string | null; board: string
   };
 }
 
+/** The values in a snapshot. */
+export async function valuesOf(db: Database, snapshotId: string | null): Promise<ConfigValues> {
+  if (!snapshotId) return {};
+  const [snap] = await db
+    .select({ config: configSnapshots.config })
+    .from(configSnapshots)
+    .where(eq(configSnapshots.id, snapshotId));
+  return (snap?.config as SnapshotConfig | undefined)?.values ?? {};
+}
+
 /** The radio must be active, its edge online and new enough to enroll. */
 /** Fields this read did not address keep the values of the current snapshot. */
 export async function mergeWithCurrent(

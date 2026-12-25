@@ -96,6 +96,8 @@ services:
       ATALAYA_KEEP_TELEMETRY_COMMANDS_DAYS: ${ATALAYA_KEEP_TELEMETRY_COMMANDS_DAYS:-}
       ATALAYA_KEEP_NOTIFICATIONS_DAYS: ${ATALAYA_KEEP_NOTIFICATIONS_DAYS:-}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      MAP_TILE_URL: ${MAP_TILE_URL:-}
+      MAP_TILE_ATTRIBUTION: ${MAP_TILE_ATTRIBUTION:-}
       LOG_LEVEL: ${LOG_LEVEL:-info}
     ports:
       # Loopback only by default: put a proxy in front (the https profile) or change the bind address.
