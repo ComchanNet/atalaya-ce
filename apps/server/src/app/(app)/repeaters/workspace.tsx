@@ -66,7 +66,7 @@ export async function RepeaterWorkspace({
         aria-label="Repeaters"
         className={cn(
           "flex min-w-0 max-w-[380px] flex-[1_1_320px] flex-col gap-3.5 border-r border-border bg-surface px-4 py-6 max-[900px]:max-w-none max-[900px]:border-r-0 max-[900px]:border-b",
-          selected && "max-[900px]:py-3",
+          selected && "max-[900px]:py-2",
         )}
       >
         {selected && sections ? (
