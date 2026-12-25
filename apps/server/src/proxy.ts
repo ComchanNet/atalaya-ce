@@ -1,5 +1,6 @@
 import { getSessionCookie } from "better-auth/cookies";
 import { NextResponse, type NextRequest } from "next/server";
+import { mapTiles, tileSource } from "@/lib/map-tiles";
 import { contentSecurityPolicy, HSTS, newNonce } from "@/lib/security-headers";
 
 const PUBLIC_PREFIXES = [
@@ -27,10 +28,12 @@ export function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
   const nonce = newNonce();
   const https = (process.env.ATALAYA_PUBLIC_URL ?? "").startsWith("https:");
+  const tiles = mapTiles(process.env.MAP_TILE_URL, undefined);
   const csp = contentSecurityPolicy(nonce, {
     dev: process.env.NODE_ENV === "development",
     https,
     push: !!process.env.FIREBASE_PROJECT_ID,
+    tiles: tiles && tileSource(tiles.url),
   });
   const secure = (res: NextResponse) => {
     res.headers.set("Content-Security-Policy", csp);

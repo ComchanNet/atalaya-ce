@@ -9,7 +9,7 @@ export const FIREBASE_PUSH_HOSTS = [
 
 export function contentSecurityPolicy(
   nonce: string,
-  opts: { dev: boolean; https: boolean; push?: boolean },
+  opts: { dev: boolean; https: boolean; push?: boolean; tiles?: string | null },
 ): string {
   const directives: [string, ...string[]][] = [
     ["default-src", "'self'"],
@@ -17,7 +17,8 @@ export function contentSecurityPolicy(
     ["script-src", "'self'", `'nonce-${nonce}'`, "'strict-dynamic'", ...(opts.dev ? ["'unsafe-eval'"] : [])],
     // Style attributes (chart colors) need inline styles; no script can run from them.
     ["style-src", "'self'", "'unsafe-inline'"],
-    ["img-src", "'self'", "data:", "blob:"],
+    // The map's images come from the tile provider, when there is one.
+    ["img-src", "'self'", "data:", "blob:", ...(opts.tiles ? [opts.tiles] : [])],
     ["font-src", "'self'"],
     // Same-origin fetches and the event stream; the dev server's hot reload uses a WebSocket.
     // With push set up, Firebase's token services too.

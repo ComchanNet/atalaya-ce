@@ -17,9 +17,11 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input, Select } from "@/components/ui/input";
 import { atStep } from "@/lib/format";
+import { pointOf } from "@/lib/map-point";
 import { SETTINGS_TABS, tabOfAddress, tabOfGroup, type SettingsTab } from "@/lib/settings-tabs";
 import { cn } from "@/lib/utils";
 import { applyConfigAction, type ApplyConfigState } from "../actions";
+import { LocationPicker, type PickerMap } from "./location-picker";
 import { RegionsEditor, sameRegions } from "./regions-editor";
 
 export interface FieldView extends ConfigFieldDescriptor {
@@ -80,6 +82,7 @@ export function SettingsForm({
   values,
   fields,
   canWrite,
+  map,
   paused,
   general,
   history,
@@ -91,6 +94,8 @@ export function SettingsForm({
   values: ConfigValues;
   fields: FieldView[];
   canWrite: boolean;
+  /** For setting the coordinates on a map; null when the server has no map images. */
+  map: PickerMap | null;
   /** Why changes cannot be sent right now (a read or a change is running), if so. */
   paused?: string;
   /** What General shows below the save bar, which does not save it. */
@@ -191,6 +196,25 @@ export function SettingsForm({
     setResult(null);
   };
 
+  const canEdit = (f: FieldView) => canWrite && !f.locked && f.readState === "ok";
+  const formValue = (f: FieldView) => edits[f.key] ?? initialOf(f, current.values[f.key]);
+  const [lat, lon] = [byKey.get("lat"), byKey.get("lon")];
+  const picker =
+    map && lat && lon && canEdit(lat) && canEdit(lon) ? (
+      <LocationPicker
+        name={repeaterName}
+        value={pointOf(formValue(lat), formValue(lon))}
+        map={map}
+        onPick={(p) => {
+          for (const [f, v] of [
+            [lat, p.lat],
+            [lon, p.lon],
+          ] as const)
+            if (Number(formValue(f)) !== v) edit(f.key, String(v));
+        }}
+      />
+    ) : null;
+
   const groupCard = (g: string) => (
     <fieldset key={g} className="rounded-[20px] border border-border bg-card px-5 pb-3 pt-1">
       <legend className="px-1 font-display text-base font-semibold">{g}</legend>
@@ -200,8 +224,8 @@ export function SettingsForm({
           .map((f) => {
             const id = `cfg-${f.key}`;
             const isDirty = dirty.includes(f);
-            const editable = canWrite && !f.locked && f.readState === "ok";
-            const value = edits[f.key] ?? initialOf(f, current.values[f.key]);
+            const editable = canEdit(f);
+            const value = formValue(f);
             if (f.type === "regions")
               return (
                 <div key={f.key} className="grid gap-2 py-2.5">
@@ -364,6 +388,7 @@ export function SettingsForm({
               </div>
             );
           })}
+        {picker && lon?.group === g ? <div className="py-2.5 sm:text-right">{picker}</div> : null}
       </div>
     </fieldset>
   );

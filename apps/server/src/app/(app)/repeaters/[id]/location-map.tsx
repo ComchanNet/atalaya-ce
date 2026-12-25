@@ -208,7 +208,7 @@ export function NoLocation({ read }: { read: boolean }) {
       className="grid aspect-[30/26] w-full place-items-center rounded-[20px] border border-dashed border-primary-selected bg-surface p-6 text-center text-[13px] text-muted-foreground"
     >
       {read
-        ? "No location set. Enter its latitude and longitude in Device Settings to see it on a map."
+        ? "No location set. Set it in Device Settings to see it on a map."
         : "The map appears once the settings have been read."}
     </section>
   );

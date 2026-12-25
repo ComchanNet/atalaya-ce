@@ -260,6 +260,98 @@ test("shows coordinates as entered, also after a re-read", async () => {
   await expect(page.getByLabel("Longitude")).toHaveValue("-97.22893");
 });
 
+test("sets coordinates on a map, starting from the device's location when there are none", async () => {
+  // The map's images, without asking OpenStreetMap for them.
+  const image = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mM8c+bMfwAGgAL+oL1RkwAAAABJRU5ErkJggg==",
+    "base64",
+  );
+  let images = 0;
+  await page.route("https://tile.openstreetmap.org/**", (r) => {
+    images++;
+    return r.fulfill({ contentType: "image/png", body: image });
+  });
+  await page.context().grantPermissions(["geolocation"]);
+  await page.context().setGeolocation({ latitude: 51.4779, longitude: -0.0015 });
+  const lat = page.getByLabel("Latitude");
+  const lon = page.getByLabel("Longitude");
+  const dialog = page.getByRole("dialog");
+  const map = dialog.getByRole("group", { name: /^Map/ });
+  const open = () => page.getByRole("button", { name: "Set on a map" }).click();
+
+  // It opens at the coordinates in the form. Zooming does not change them, dragging does.
+  await page.goto(`${repeaterPath}?tab=settings`);
+  expect(images).toBe(0);
+  await open();
+  await expect(dialog.getByText("33.00007, -97.22893")).toBeVisible();
+  await expect(dialog.getByText("within 0.8 km of where it really is")).toBeVisible();
+  await expect.poll(() => images).toBeGreaterThan(0);
+  await accessible();
+  const zoomIn = dialog.getByRole("button", { name: "Zoom in" });
+  await zoomIn.click();
+  await expect(map.locator(".leaflet-zoom-anim")).toHaveCount(0);
+  await expect(dialog.getByText("33.00007, -97.22893")).toBeVisible();
+  const drag = async () => {
+    const b = (await map.boundingBox())!;
+    const [x, y] = [b.x + b.width / 2, b.y + b.height / 2];
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x - 60, y + 40, { steps: 5 });
+    // Held still, so that the map does not glide on.
+    await page.waitForTimeout(200);
+    await page.mouse.up();
+  };
+  await drag();
+  await expect(dialog.getByText("33.00007, -97.22893")).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(lat).toHaveValue("33.00007");
+
+  // The spot goes into the form, to be reviewed and saved like any other edit.
+  await open();
+  await drag();
+  await dialog.getByRole("button", { name: "Use this location" }).click();
+  await expect(dialog).toHaveCount(0);
+  // Pulled left and down: the pin is now further east and north.
+  expect(Number(await lat.inputValue())).toBeGreaterThan(33.0001);
+  expect(Number(await lat.inputValue())).toBeLessThan(33.01);
+  expect(Number(await lon.inputValue())).toBeGreaterThan(-97.2289);
+  expect(Number(await lon.inputValue())).toBeLessThan(-97.22);
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page.getByRole("heading", { name: "Review 2 changes" })).toBeVisible();
+  await page.getByRole("button", { name: "Back to editing" }).click();
+
+  // Nothing set: where the device is, and the distance in the viewer's own units.
+  const db = new pg.Client({ connectionString: stack.databaseUrl });
+  await db.connect();
+  try {
+    await db.query("UPDATE users SET units = 'imperial'");
+    await page.reload();
+    await lat.fill("0");
+    await lon.fill("0");
+    await open();
+    await expect(dialog.getByText("51.4779, -0.0015")).toBeVisible();
+    await expect(dialog.getByText("within 0.5 mi of where it really is")).toBeVisible();
+    await dialog.getByRole("button", { name: "Close" }).click();
+
+    // A device that does not say: the map is still there to move, with nothing chosen yet.
+    await page.evaluate(() => {
+      navigator.geolocation.getCurrentPosition = (_ok, refused) =>
+        refused?.({ code: 1, message: "denied" } as GeolocationPositionError);
+    });
+    await open();
+    await expect(dialog.getByText(/location is not available/)).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "Use this location" })).toBeDisabled();
+    await map.focus();
+    await page.keyboard.press("ArrowUp");
+    await expect(dialog.getByRole("button", { name: "Use this location" })).toBeEnabled();
+    await page.keyboard.press("Escape");
+  } finally {
+    await db.query("UPDATE users SET units = 'metric'");
+    await db.end();
+  }
+  await page.unroute("https://tile.openstreetmap.org/**");
+});
+
 test("sends a command, and asks before a dangerous one", async () => {
   await page.goto(`${repeaterPath}?tab=cli`);
   const line = page.getByLabel("Command");

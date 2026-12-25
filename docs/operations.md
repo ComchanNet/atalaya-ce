@@ -56,12 +56,30 @@ variable.
 | `ATALAYA_DEV_RADIOS`                        |          | `false`                                  | Lets users add simulated radios. Leave it off in production.                                                                                                                                                                                                                                                                    |
 | `POSTAL_URL`, `POSTAL_API_KEY`, `MAIL_FROM` |          |                                          | Mail through [Postal](https://docs.postalserver.io). Without them, emails are written to the log.                                                                                                                                                                                                                               |
 | `FIREBASE_*`                                |          |                                          | Push notifications. See [Push notifications](#push-notifications).                                                                                                                                                                                                                                                              |
+| `MAP_TILE_URL`                              |          | OpenStreetMap                            | Where browsers load the images of the location map from, or `none`. See [Map images](#map-images).                                                                                                                                                                                                                              |
+| `MAP_TILE_ATTRIBUTION`                      |          | © OpenStreetMap contributors             | The credit on the map, as HTML                                                                                                                                                                                                                                                                                                  |
 | `LOG_LEVEL`                                 |          | `info`                                   | `fatal` … `trace`                                                                                                                                                                                                                                                                                                               |
 | `ATALAYA_KEEP_COMMANDS_DAYS`                |          | `365`                                    | How many days finished commands are kept. See [What is kept](#what-is-kept).                                                                                                                                                                                                                                                    |
 | `ATALAYA_KEEP_TELEMETRY_COMMANDS_DAYS`      |          | `7`                                      | The same for the commands of scheduled telemetry, whose readings are in the samples.                                                                                                                                                                                                                                            |
 | `ATALAYA_KEEP_NOTIFICATIONS_DAYS`           |          | `90`                                     | The same for notifications and the record of emails sent.                                                                                                                                                                                                                                                                       |
 | `OTEL_EXPORTER_OTLP_ENDPOINT`               |          |                                          | Turns on OpenTelemetry export (see [Observability](#observability)).                                                                                                                                                                                                                                                            |
 | `PORT`                                      |          | `3000`                                   |                                                                                                                                                                                                                                                                                                                                 |
+
+### Map images
+
+**Set on a map**, under a repeater's Device Settings, shows OpenStreetMap. Each viewer's browser loads
+the images from `tile.openstreetmap.org`, and only while that map is open. OpenStreetMap so learns the
+viewer's IP address, your site's address and which area is shown, which is around the repeater. It is
+not sent names, the chosen coordinates or the page's address.
+
+Its servers run on donations under a [usage policy](https://operations.osmfoundation.org/policies/tiles/).
+To use another provider, or your own tile server, set `MAP_TILE_URL` to its address, such as
+`https://tiles.example.org/{z}/{x}/{y}.png`, and `MAP_TILE_ATTRIBUTION` to the credit it asks for.
+Browsers see the address, so restrict any key in it to your site. The Content Security Policy allows
+images from that host only. `MAP_TILE_URL=none` removes the button; coordinates can still be typed.
+
+The map opens where the viewer's device is when the repeater has no coordinates. Browsers ask first,
+and tell it only to sites on HTTPS (or `localhost`). The server is not told until the change is saved.
 
 ### Push notifications
 

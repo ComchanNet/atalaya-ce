@@ -121,3 +121,65 @@
     animation: none;
   }
 }
+
+/*
+ * The maps (Leaflet). Its stylesheet is not in a layer, so these are not either, and each starts
+ * with .at-map.leaflet-container to win over it.
+ */
+.at-map.leaflet-container {
+  background: var(--color-surface);
+  font: inherit;
+  font-size: 12px;
+}
+.at-map.leaflet-container a {
+  color: var(--color-primary-strong);
+}
+.at-map.leaflet-container .leaflet-popup-content-wrapper,
+.at-map.leaflet-container .leaflet-popup-tip {
+  background: var(--color-card);
+  color: var(--color-foreground);
+  box-shadow: var(--shadow-pop);
+}
+.at-map.leaflet-container .leaflet-popup-content {
+  margin: 10px 26px 10px 14px;
+}
+.at-map.leaflet-container .leaflet-bar {
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.at-map.leaflet-container .leaflet-bar a {
+  width: 36px;
+  height: 36px;
+  line-height: 36px;
+  background: var(--color-card);
+  border-color: var(--color-border);
+  color: var(--color-foreground-2);
+}
+.at-map.leaflet-container .leaflet-bar a:hover {
+  background: var(--color-muted);
+}
+.at-map.leaflet-container .leaflet-bar a.leaflet-disabled {
+  opacity: 0.4;
+}
+.at-map.leaflet-container .leaflet-control-attribution,
+.at-map.leaflet-container .leaflet-control-scale-line {
+  background: color-mix(in srgb, var(--color-card) 88%, transparent);
+  border-color: var(--color-foreground-2);
+  color: var(--color-foreground-2);
+  text-shadow: none;
+}
+.at-map.leaflet-container .at-map-pin {
+  display: grid;
+  place-items: center;
+  border-radius: 9999px;
+}
+/* The tiles are light; in the dark theme they are inverted, with the hues turned back. */
+html[data-theme="dark"] .at-map .leaflet-tile-pane {
+  filter: invert(1) hue-rotate(180deg) brightness(0.9) contrast(0.9);
+}
+@media (prefers-color-scheme: dark) {
+  html[data-theme="system"] .at-map .leaflet-tile-pane {
+    filter: invert(1) hue-rotate(180deg) brightness(0.9) contrast(0.9);
+  }
+}

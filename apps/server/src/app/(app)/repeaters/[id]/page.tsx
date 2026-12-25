@@ -46,6 +46,9 @@ import {
   repeaterDetail,
   type SnapshotConfig,
 } from "@/server/services/repeaters";
+import { mapTiles } from "@/lib/map-tiles";
+import { formatMeasure, KM_PER_MILE } from "@/lib/units";
+import { env } from "@/env";
 import { unitsOf } from "@/server/unit-system";
 import {
   readConfigAction,
@@ -61,6 +64,7 @@ import { CliConsole } from "./cli-console";
 import { EnrolForm } from "./enrol-form";
 import { PropertySelect } from "./property-select";
 import { SettingsForm, type FieldView } from "./settings-form";
+import type { PickerMap } from "./location-picker";
 import { LocationMap, NoLocation } from "./location-map";
 import { PathsPanel } from "./paths-panel";
 import { isRange, TelemetryPanel } from "./telemetry-panel";
@@ -233,6 +237,12 @@ export default async function RepeaterPage({
   const applying = latest?.status === "applying";
   const recent = latest && (applying || finishedWithin(latest.completedAt, 15 * 60_000)) ? latest : undefined;
   const canWrite = caps.has("config:write");
+  const tiles = mapTiles(env().MAP_TILE_URL, env().MAP_TILE_ATTRIBUTION);
+  const pickerMap: PickerMap | null = tiles && {
+    tiles,
+    units,
+    nearby: formatMeasure("distance", 0.5 * KM_PER_MILE, units, 1, await viewerDigits()),
+  };
   const formFields: FieldView[] = driver
     .configFields(plan)
     .filter((f) => canWrite || !f.writeOnly)
@@ -600,6 +610,7 @@ export default async function RepeaterPage({
                     values={values}
                     fields={formFields}
                     canWrite={canWrite}
+                    map={pickerMap}
                     {...(paused ? { paused } : {})}
                     general={ownSettings}
                     history={settingsHistory}

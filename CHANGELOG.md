@@ -68,6 +68,11 @@ commits; its notes start with the section here headed with that version.
 - A repeater's latitude and longitude are shown as you entered them. The repeater keeps them exactly but
   prints them rounded, so 33.00007 came back as 33.0000686 and the change as "Read back differently".
   Coordinates read before the upgrade are corrected at the next read of the settings.
+- **A repeater's coordinates can be set on a map**, with Set on a map under Device Settings. Drag the map
+  until the pin marks the place. Without coordinates it opens where your device is, if you allow it. For
+  privacy, choose a point near the repeater, not the exact spot. While the map is open, your browser loads
+  its images from OpenStreetMap, which so sees your address and the area shown. `MAP_TILE_URL` points at
+  another provider, or turns the map off; see [Map images](docs/operations.md#map-images).
 - On a phone, a repeater's sections are a drop-down instead of a list that filled the screen above the
   page. The menu cuts a long repeater name to one line, and the page's heading now wraps one that has
   nowhere to break instead of running off the side.
