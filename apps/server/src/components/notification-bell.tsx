@@ -56,7 +56,7 @@ export function NotificationBell() {
     <Popover.Root open={open} onOpenChange={(o) => void onOpenChange(o)}>
       <Popover.Trigger
         aria-label={`Notifications, ${unread || "none"} unread`}
-        className="relative grid size-11 place-items-center rounded-xl border border-border bg-card text-foreground-2 hover:bg-muted data-[state=open]:bg-primary-soft"
+        className="relative grid size-11 place-items-center rounded-xl border border-border bg-card text-foreground-2 hover:bg-muted data-[state=open]:bg-primary-soft max-sm:border-transparent max-sm:bg-transparent max-sm:data-[state=open]:bg-primary-soft"
       >
         <Bell className="size-5" strokeWidth={1.7} aria-hidden />
         {unread ? (

@@ -1,5 +1,5 @@
 import { LiveRefresh } from "@/components/live-refresh";
-import { SideNav, type MenuRadio } from "@/components/side-nav";
+import { MobileMenu, SideNav, type MenuRadio } from "@/components/side-nav";
 import { TopBar } from "@/components/top-bar";
 
 export function AppShell({
@@ -20,7 +20,7 @@ export function AppShell({
       <LiveRefresh />
       <SideNav initialCollapsed={menuCollapsed} radios={radios} />
       <div className="flex min-w-0 flex-[999_1_560px] flex-col">
-        <TopBar user={user} siteAdmin={siteAdmin} />
+        <TopBar menu={<MobileMenu radios={radios} />} user={user} siteAdmin={siteAdmin} />
         <main className="flex min-w-0 flex-1 flex-col gap-5 px-8 pb-12 pt-6 max-sm:px-4">{children}</main>
       </div>
     </div>

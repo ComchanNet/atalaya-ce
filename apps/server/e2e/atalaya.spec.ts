@@ -597,6 +597,54 @@ test("folds a repeater's sections into a drop-down on a phone", async () => {
   }
 });
 
+test("opens the main menu from the top bar on a phone", async () => {
+  const button = page.getByRole("button", { name: "Open menu" });
+  const beside = page.getByRole("navigation", { name: "Main" });
+  const menu = page.getByRole("dialog", { name: "Menu" });
+  await page.goto(`${repeaterPath}?tab=telemetry`);
+  await expect(beside).toBeVisible();
+  await expect(button).toBeHidden();
+  try {
+    await page.setViewportSize({ width: 320, height: 640 });
+    await expect(button).toBeVisible();
+    await expect(beside).toBeHidden();
+    // One row for the menu, bell and account, and one for the repeater's sections.
+    const column = (await page.getByRole("region", { name: "Repeaters" }).boundingBox())!;
+    expect(column.y).toBeLessThan(60);
+    expect(column.y + column.height).toBeLessThan(125);
+    await accessible();
+
+    await button.click();
+    await expect(menu.getByRole("link", { name: "Equipment" })).toHaveAttribute("aria-current", "page");
+    await expect(menu.getByText("Connected radios")).toBeVisible();
+    await expect(menu.locator(`a[href="${edgePath}"]`)).toBeVisible();
+    // Fully in place, so that axe does not measure colors halfway through the fade.
+    await menu.evaluate((m) => Promise.all(m.getAnimations().map((a) => a.finished)));
+    await accessible();
+    await page.keyboard.press("Escape");
+    await expect(menu).toBeHidden();
+    await expect(button).toBeFocused();
+
+    // It closes on the way to another page, and for the page that is open already.
+    await button.click();
+    await menu.getByRole("link", { name: "Settings" }).click();
+    await expect(page).toHaveURL(/\/settings$/);
+    await expect(menu).toBeHidden();
+    await button.click();
+    await menu.getByRole("link", { name: "Settings" }).click();
+    await expect(menu).toBeHidden();
+
+    // So does the browser's back button.
+    await button.click();
+    await expect(menu).toBeVisible();
+    await page.goBack();
+    await expect(page).toHaveURL(/tab=telemetry/);
+    await expect(menu).toBeHidden();
+  } finally {
+    await page.setViewportSize({ width: 1280, height: 720 });
+  }
+});
+
 test("says when something is not there, or the server fails", async () => {
   await page.goto(`/repeaters/${"0".repeat(8)}-0000-4000-8000-${"0".repeat(12)}`);
   await expect(page.getByRole("heading", { name: "Not found" })).toBeVisible();
