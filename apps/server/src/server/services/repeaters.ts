@@ -37,6 +37,7 @@ import {
   planContext,
   saveSnapshot,
   TRUSTED,
+  valuesOf,
   type RepeaterStatus,
   type SnapshotConfig,
 } from "./repeater-core";
@@ -396,7 +397,10 @@ export async function onRepeaterCommandFinished(db: Database, redis: Ctx["redis"
         statusDetail: results[0]?.error ?? cmd.error ?? "The read did not finish.",
       });
     } else {
-      const read = driver.parseConfigRead(cmd.operations as never, results as never, planContext(rep));
+      const read = driver.parseConfigRead(cmd.operations as never, results as never, {
+        ...planContext(rep),
+        known: await valuesOf(db, rep.currentSnapshotId),
+      });
       const merged = await mergeWithCurrent(db, rep.currentSnapshotId, read);
       const snapshotId = await saveSnapshot(db, rep, cmd, "read", merged);
       const name =

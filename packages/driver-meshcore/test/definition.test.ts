@@ -339,6 +339,54 @@ describe("MeshCore config changes", () => {
     expect(verified.values).toMatchObject({ name: "North", tx: 22, "radio.sf": 8 });
   });
 
+  describe("coordinates, which the repeater prints as 32-bit floats", () => {
+    const from = { lat: 32.8245925, lon: -97.4210205 };
+    const set = (to: { lat: number; lon: number }, lat: string, lon: string) => {
+      const changes = meshcore.diffConfig(from, to);
+      const ops = meshcore.planApplyAndVerify(changes, from);
+      const replies = { "get lat": lat, "get lon": lon };
+      const results = answer(ops, {
+        [`set lat ${to.lat}`]: "OK",
+        [`set lon ${to.lon}`]: "OK",
+        ...replies,
+      });
+      return meshcore.interpretApply(changes, ops, results);
+    };
+    const reread = (lat: string, lon: string, known?: Record<string, number>) => {
+      const ops = meshcore.planConfigRead({ fields: ["lat", "lon"] });
+      return meshcore.parseConfigRead(ops, answer(ops, { "get lat": lat, "get lon": lon }), { known }).values;
+    };
+
+    it("takes the rounded reading of what was set as applied, and keeps what was set", () => {
+      const to = { lat: 33.00007, lon: -97.22893 };
+      const { outcomes, verified } = set(to, "> 33.0000686", "> -97.2289276");
+      expect(outcomes).toEqual({ lat: { outcome: "applied" }, lon: { outcome: "applied" } });
+      expect(verified.values).toEqual(to);
+    });
+
+    it("keeps more decimals than the repeater prints", () => {
+      const to = { lat: 33.0000712345, lon: -122.419416 };
+      const { outcomes, verified } = set(to, "> 33.0000724", "> -122.4194183");
+      expect(outcomes).toEqual({ lat: { outcome: "applied" }, lon: { outcome: "applied" } });
+      expect(verified.values).toEqual(to);
+      expect(reread("> 33.0000724", "> -122.4194183", to)).toEqual(to);
+    });
+
+    it("reads the coordinate with the fewest decimals, also over a rounded one on record", () => {
+      const to = { lat: 33.00007, lon: -97.22893 };
+      expect(reread("> 33.0000686", "> -97.2289276")).toEqual(to);
+      expect(reread("> 33.0000686", "> -97.2289276", { lat: 33.0000686, lon: -97.2289276 })).toEqual(to);
+      expect(reread("> 0.0", "> 0.2999999")).toEqual({ lat: 0, lon: 0.3 });
+    });
+
+    it("still tells a coordinate that did not take, or moved", () => {
+      const { outcomes } = set({ lat: 33.00007, lon: -97.22893 }, "> 33.0000801", "> -97.2289276");
+      expect(outcomes.lat).toEqual({ outcome: "mismatch", detail: "Read back as 33.00008." });
+      expect(outcomes.lon).toEqual({ outcome: "applied" });
+      expect(reread("> 33.0000801", "> -97.2289276", { lat: 33.00007 })).toMatchObject({ lat: 33.00008 });
+    });
+  });
+
   it("marks changes the command never reached as failed", () => {
     const changes = meshcore.diffConfig(current, { name: "North", tx: 20 });
     const ops = meshcore.planApplyAndVerify(changes, current);

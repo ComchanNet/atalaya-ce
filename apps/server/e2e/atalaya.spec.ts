@@ -56,6 +56,15 @@ test("signs in, and says what is wrong when it cannot", async () => {
   await page.goto("/");
   await expect(page).toHaveURL(/\/sign-in/);
   await accessible();
+  // Its icons are served before signing in.
+  for (const [path, type] of [
+    ["/icon.svg", "image/svg+xml"],
+    ["/favicon.ico", "image/x-icon"],
+  ] as const) {
+    await expect(page.locator(`link[rel="icon"][href^="${path}"]`).first()).toBeAttached();
+    const res = await page.request.get(path, { maxRedirects: 0 });
+    expect([res.status(), res.headers()["content-type"]]).toEqual([200, type]);
+  }
   const user = page.getByLabel(/username/i);
   const password = page.getByLabel("Password", { exact: true });
   const submit = page.getByRole("button", { name: "Sign in" });
@@ -222,6 +231,33 @@ test("keeps edits in every tab of Device Settings, and saves them together", asy
   await page.keyboard.press("ArrowRight");
   await expect(tab("Routing")).toHaveAttribute("aria-selected", "true");
   await expect(page.getByLabel("Airtime factor")).toHaveValue("2");
+});
+
+test("shows coordinates as entered, also after a re-read", async () => {
+  // The repeater prints these as 33.0000686 and -97.2289276.
+  await page.goto(`${repeaterPath}?tab=settings`);
+  await page.getByLabel("Latitude").fill("33.00007");
+  await page.getByLabel("Longitude").fill("-97.22893");
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await page.getByRole("button", { name: "Apply 2 changes" }).click();
+  // "Last change" lists each setting with what became of it.
+  for (const change of [/^Latitude.* → 33\.00007\s*Applied$/, /^Longitude.* → -97\.22893\s*Applied$/])
+    await expect(page.getByRole("listitem").filter({ hasText: change })).toBeVisible({ timeout: 40_000 });
+
+  const db = new pg.Client({ connectionString: stack.databaseUrl });
+  await db.connect();
+  try {
+    const reads = async () =>
+      (await db.query("SELECT count(*)::int AS n FROM config_snapshots WHERE source = 'read'")).rows[0].n;
+    const before = await reads();
+    await page.getByRole("button", { name: "Re-read settings" }).click();
+    await expect.poll(reads, { timeout: 40_000 }).toBeGreaterThan(before);
+  } finally {
+    await db.end();
+  }
+  await page.reload();
+  await expect(page.getByLabel("Latitude")).toHaveValue("33.00007");
+  await expect(page.getByLabel("Longitude")).toHaveValue("-97.22893");
 });
 
 test("sends a command, and asks before a dangerous one", async () => {

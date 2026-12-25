@@ -38,6 +38,7 @@ const describe = (f: FieldSpec): ConfigFieldDescriptor => {
     format: _format,
     read: _r,
     raw: _raw,
+    same: _same,
     write: _w,
     writes: _ws,
     alsoRead: _a,
@@ -81,6 +82,7 @@ function parseCommand(
   reply: string,
   values: ConfigValues,
   states: Record<string, FieldReadState>,
+  known: ConfigValues = {},
 ) {
   const kind = classifyReply(reply);
   const body = stripReplyPrefix(reply);
@@ -97,7 +99,11 @@ function parseCommand(
     const raw = f.raw ? reply : parts[f.part ?? 0];
     try {
       if (raw === undefined) throw new Error("missing value");
-      values[f.key] = f.parse(raw);
+      const value = f.parse(raw);
+      const before = known[f.key];
+      // Not a value that is itself such a rounded reading, as older snapshots hold.
+      const keep = before !== undefined && String(before) !== raw.trim() && f.same?.(before, value);
+      values[f.key] = keep ? before : value;
       states[f.key] = { status: "ok" };
     } catch (err) {
       const message = (err as Error).message;
@@ -217,7 +223,13 @@ export const meshcore: TechnologyDefinition = {
         for (const f of specs)
           fields[f.key] = { status, ...(r.error ? { detail: r.error.slice(0, 200) } : {}) };
       } else {
-        parseCommand(specs, typeof r.data === "string" ? r.data : String(r.data ?? ""), values, fields);
+        parseCommand(
+          specs,
+          typeof r.data === "string" ? r.data : String(r.data ?? ""),
+          values,
+          fields,
+          ctx.known,
+        );
       }
     });
     const onBoard = board ?? ctx.board;
@@ -345,8 +357,9 @@ export const meshcore: TechnologyDefinition = {
       } else if (f?.writeOnly) {
         outcomes[c.key] = { outcome: "applied" };
       } else if (verified.fields[c.key]?.status === "ok") {
-        const back = verified.values[c.key];
-        outcomes[c.key] = sameConfigValue(back, c.to)
+        const back = verified.values[c.key]!;
+        if (f?.same?.(back, c.to)) verified.values[c.key] = c.to;
+        outcomes[c.key] = sameConfigValue(verified.values[c.key], c.to)
           ? { outcome: "applied" }
           : { outcome: "mismatch", detail: `Read back as ${String(back)}.` };
       } else {

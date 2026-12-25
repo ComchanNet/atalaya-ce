@@ -32,6 +32,9 @@ const PLACES = [
   "Bridge",
 ];
 
+/** Prints a number as the firmware does: a 32-bit float, cut after 7 decimals. */
+const ftoa = (n: number) => (Math.trunc(Math.fround(n) * 1e7) / 1e7).toFixed(7).replace(/(\.\d+?)0+$/, "$1");
+
 const digest = (text: string) => createHash("sha256").update(text).digest();
 
 interface SimRepeater {
@@ -702,6 +705,7 @@ export class SimulatedCompanion extends Connection {
         r.regions = cloneRegions(r.regionsSaved); // what was not saved is gone
         return null; // reboots without answering
       case "get":
+        if (key === "lat" || key === "lon") return `> ${ftoa(Number(r.config[key]))}`;
         return key in r.config ? `> ${r.config[key]}` : `??: ${key}`;
       case "set":
         if (!(key in r.config) || !value) return `unknown config: ${key}`;

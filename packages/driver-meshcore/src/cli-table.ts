@@ -41,6 +41,11 @@ export interface FieldSpec extends ConfigFieldDescriptor {
   format(value: ConfigValue): string;
   /** Reads with this command instead of `get <name>`. */
   read?: string;
+  /**
+   * For values the repeater prints less exactly than it keeps them: whether it would print both the
+   * same. A value known to be there is then kept over the rounded one a read gives.
+   */
+  same?(a: ConfigValue, b: ConfigValue): boolean;
   /** `parse` gets the reply as it came, not trimmed: to tell a reply cut short. */
   raw?: boolean;
   /**
@@ -92,6 +97,24 @@ const num =
     return n;
   };
 
+/**
+ * Whether the repeater prints two coordinates the same. It keeps and advertises them as doubles, but
+ * `get lat` prints a 32-bit float cut after 7 decimals: 33.00007 reads back as 33.0000686. That is
+ * under a meter off, and the margin is for the cut (under 5 cm).
+ */
+const sameCoordinate = (a: ConfigValue, b: ConfigValue): boolean =>
+  Math.abs(Math.fround(Number(a)) - Math.fround(Number(b))) < 4e-7;
+
+/** The coordinate with the fewest decimals that the repeater prints this way: most likely the one set. */
+const coordinate = (raw: string): number => {
+  const n = num()(raw);
+  for (let decimals = 0; decimals <= 6; decimals++) {
+    const short = Number(n.toFixed(decimals));
+    if (sameCoordinate(short, n)) return short;
+  }
+  return n;
+};
+
 const bool = (raw: string): boolean => {
   const v = raw.trim().toLowerCase();
   if (["on", "true", "1", "yes"].includes(v)) return true;
@@ -132,7 +155,8 @@ export const FIELDS: FieldSpec[] = [
     step: 0.000001,
     danger: "safe",
     names: since("lat"),
-    parse: num(),
+    parse: coordinate,
+    same: sameCoordinate,
     format: fmtNumber,
   },
   {
@@ -145,7 +169,8 @@ export const FIELDS: FieldSpec[] = [
     step: 0.000001,
     danger: "safe",
     names: since("lon"),
-    parse: num(),
+    parse: coordinate,
+    same: sameCoordinate,
     format: fmtNumber,
   },
   // Radio: one `radio` command carries frequency, bandwidth, spreading factor and coding rate.
