@@ -102,8 +102,9 @@ export async function fanOut(deps: NotifyDeps, job: NotificationJob, now = new D
       email: users.email,
       role: users.role,
       banned: users.banned,
-      timeZone: users.timeZone,
-      locale: users.locale,
+      // Picked in Profile & account, else what their browser last said.
+      timeZone: sql<string | null>`coalesce(${users.timeZone}, ${users.browserTimeZone})`,
+      locale: sql<string | null>`coalesce(${users.locale}, ${users.browserLocale})`,
     })
     .from(users)
     .where(inArray(users.id, ids));

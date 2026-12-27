@@ -22,11 +22,15 @@ export async function setLocale(database: Database, userId: string, locale: stri
   await database.update(users).set({ locale }).where(eq(users.id, userId));
 }
 
+/** The locale the browser asks for, or null if it names none this runtime knows. */
+export const browserLocale = async (): Promise<string | null> =>
+  localeFrom((await headers()).get("accept-language"));
+
 /** The locale for this request. */
 export const viewerLocale = cache(async (): Promise<string> => {
   const session = await getSession();
   const chosen = session ? await localeOf(db(), session.user.id) : null;
-  return chosen ?? localeFrom((await headers()).get("accept-language")) ?? DEFAULT_LOCALE;
+  return chosen ?? (await browserLocale()) ?? DEFAULT_LOCALE;
 });
 
 export const viewerDigits = async (): Promise<Digits> => digitsIn(await viewerLocale());

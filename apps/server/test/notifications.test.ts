@@ -43,6 +43,7 @@ import {
   repeaterReplied,
   sweepUnreachable,
 } from "@/server/notifications/alerts";
+import { rememberBrowser } from "@/server/browser";
 import { clockTime, duration, renderEvent } from "@/server/notifications/catalogue";
 import { setPreference, setUnreachableHours } from "@/server/notifications/preferences";
 import { notificationsQueue, pendingNotifications, pendingReleases } from "@/server/notifications/queue";
@@ -259,6 +260,35 @@ describe("repeaters that stop answering", () => {
     const owner = rows.find((r) => r.userId === ids.owner)!;
     expect(owner.title).toBe("Hilltop is not answering");
     expect(owner.body).toContain(clockTime(new Date(lastReply).toISOString(), "America/Chicago"));
+  });
+
+  it("follows the browser's time zone and locale for someone who picked neither", async () => {
+    const at = "2026-12-20T19:50:00Z";
+    let n = 0;
+    const bodyFor = async (userId: string) => {
+      const dedupKey = `browser-zone-${++n}`;
+      await fanOut(notifyDeps(), {
+        event: "repeater.unreachable",
+        details: { repeaterName: "Hilltop", since: at },
+        resource: { type: "repeater", id: repId },
+        userIds: [userId],
+        dedupKey,
+      });
+      const [row] = await db.select().from(notifications).where(eq(notifications.dedupKey, dedupKey));
+      await db.delete(notifications).where(eq(notifications.dedupKey, dedupKey));
+      return row!.body;
+    };
+    // Before a browser has said, UTC.
+    expect(await bodyFor(ids.friend)).toContain("20 Dec, 19:50 UTC");
+    await rememberBrowser(db, ids.friend, { timeZone: "America/New_York", locale: "en-US" });
+    expect(await bodyFor(ids.friend)).toContain(clockTime(at, "America/New_York", "en-US"));
+    // A browser that says nothing changes nothing.
+    await rememberBrowser(db, ids.friend, { timeZone: null, locale: null });
+    await rememberBrowser(db, ids.friend, { timeZone: "Asia/Kolkata", locale: null });
+    expect(await bodyFor(ids.friend)).toContain(clockTime(at, "Asia/Kolkata", "en-US"));
+    // What the owner picked wins over their browser.
+    await rememberBrowser(db, ids.owner, { timeZone: "Asia/Kolkata", locale: null });
+    expect(await bodyFor(ids.owner)).toContain(clockTime(at, "America/Chicago"));
   });
 
   it("does not count a repeater whose edge is offline now", async () => {

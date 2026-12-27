@@ -2,16 +2,20 @@ import { edges, radios } from "@atalaya/db";
 import type { TransportConfig } from "@atalaya/protocol";
 import { and, asc, eq, inArray } from "drizzle-orm";
 import { cookies } from "next/headers";
+import { after } from "next/server";
 import { AppShell } from "@/components/app-shell";
 import { PushKeeper } from "@/components/push-keeper";
 import type { MenuRadio } from "@/components/side-nav";
 import { MENU_COOKIE } from "@/lib/menu";
 import { isSiteAdmin } from "@/server/auth/access";
 import { requireUser } from "@/server/auth/session";
+import { rememberBrowser } from "@/server/browser";
 import { db } from "@/server/db";
 import { edgesOnline } from "@/server/gateway/bus";
 import { pushWebConfig } from "@/server/push";
+import { browserLocale } from "@/server/locale";
 import { redis } from "@/server/redis";
+import { browserTimeZone } from "@/server/time-zone";
 
 const transportName = { usb: "USB", tcp: "TCP", simulated: "Simulated" } as const;
 
@@ -46,7 +50,14 @@ async function menuRadios(userId: string): Promise<MenuRadio[]> {
 
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
   const user = await requireUser();
-  const [jar, radioList] = await Promise.all([cookies(), menuRadios(user.id)]);
+  const [jar, radioList, timeZone, locale] = await Promise.all([
+    cookies(),
+    menuRadios(user.id),
+    browserTimeZone(),
+    browserLocale(),
+  ]);
+  // Notifications are written with no browser to ask. A page is not worth failing for this.
+  after(() => rememberBrowser(db(), user.id, { timeZone, locale }).catch(() => undefined));
   return (
     <AppShell
       user={{ name: user.name, email: user.email, username: user.username }}

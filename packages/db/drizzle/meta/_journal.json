@@ -127,6 +127,13 @@
       "when": 1798081307892,
       "tag": "0017_edge_revision",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1798339507938,
+      "tag": "0018_browser_time_zone",
+      "breakpoints": true
     }
   ]
 }

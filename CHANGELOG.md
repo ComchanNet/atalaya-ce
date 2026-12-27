@@ -15,7 +15,7 @@ commits; its notes start with the section here headed with that version.
   until an edge is upgraded it can send `erase` and `start ota` to a repeater more than once, leave a
   password from an unanswered CLI line in its log or outbox file, and lose results sent as its
   connection drops. Connected radios marks the edges that are out of date.
-- Migrations 0016 and 0017 run when the first new server replica starts. Back up the database first.
+- Migrations 0016 to 0018 run when the first new server replica starts. Back up the database first.
 - If someone changed a repeater's password from the CLI and the repeater did not answer, the new
   password may be in the edge's log and, until its results were delivered, in its outbox file. Migration
   0016 removes it from the database. Check old edge logs, and database backups you share.
@@ -90,6 +90,10 @@ commits; its notes start with the section here headed with that version.
   missing; they are filled in within an hour of the upgrade.
 - An email is not sent again because recording it failed, and one the provider refuses for good is
   tried once.
+- Times in notifications are in your browser's time zone, and written as it writes dates, when Time
+  zone and Dates and numbers under Profile & account are left on Automatic. They were in UTC, with
+  British dates. This starts once you have opened Atalaya after the upgrade; notifications already sent
+  keep their text.
 - Quiet hours that end at a time the clocks skip end after the gap instead of an hour early.
 
 ### Interface

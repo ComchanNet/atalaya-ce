@@ -93,8 +93,8 @@ export default async function AccountPage() {
           <CardTitle>Time zone and formats</CardTitle>
           <CardDescription>
             The clock times are shown on, and written in when you export a CSV, and how dates and numbers are
-            written. Automatic follows the browser you are using. Emails use UTC and British dates unless you
-            choose here.
+            written. Automatic follows the browser you are using; notifications and emails follow the one you
+            used last.
           </CardDescription>
         </CardHeader>
         <CardContent className="grid gap-4">

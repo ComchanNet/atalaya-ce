@@ -40,6 +40,12 @@ export const users = pgTable("users", {
   timeZone: text(),
   /** BCP 47 locale for writing dates and numbers, e.g. "en-US"; null follows the browser. */
   locale: text(),
+  /**
+   * What the browser last said, for notifications written while no browser is there to ask. Used
+   * where `timeZone` or `locale` is null.
+   */
+  browserTimeZone: text(),
+  browserLocale: text(),
   ...timestamps,
 });
 

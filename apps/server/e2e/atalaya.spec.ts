@@ -437,6 +437,20 @@ test("lists notifications, and counts the new ones", async () => {
   await expect(page.getByRole("button", { name: "Notifications, none unread" })).toBeVisible();
 });
 
+test("remembers the browser's time zone and locale, for notifications", async () => {
+  const zone = await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
+  const db = new pg.Client({ connectionString: stack.databaseUrl });
+  await db.connect();
+  try {
+    // Saved after the page was sent.
+    const saved = async () =>
+      (await db.query("SELECT time_zone, browser_time_zone, browser_locale FROM users")).rows;
+    await expect.poll(saved).toEqual([{ time_zone: null, browser_time_zone: zone, browser_locale: "en-GB" }]);
+  } finally {
+    await db.end();
+  }
+});
+
 test("writes dates and numbers as the person chose", async () => {
   await page.goto("/settings/account");
   await expect(page.getByLabel("Dates and numbers")).toHaveValue("");
