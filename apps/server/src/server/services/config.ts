@@ -20,6 +20,7 @@ import {
   sameConfigValue,
   type ChangeOutcome,
   type ConfigChange,
+  type ConfigFieldDescriptor,
   type ConfigValue,
   type DangerLevel,
 } from "@atalaya/driver-core";
@@ -93,6 +94,31 @@ export type ApplyOutcome =
   | { ok: true; changeSetId: string; changes: ChangeRecord[] }
   | { ok: false; fieldErrors: Record<string, string> }
   | { ok: false; conflicts: ConflictRecord[]; changeSetId: string };
+
+/** A change as it is stored and shown. */
+export function changeRecord(
+  f: ConfigFieldDescriptor,
+  to: ConfigValue,
+  from: ConfigValue | undefined,
+): ChangeRecord {
+  return {
+    key: f.key,
+    label: f.label,
+    group: f.group,
+    from: f.writeOnly ? null : (from ?? null),
+    to: f.writeOnly ? REDACTED : to,
+    ...(f.unit ? { unit: f.unit } : {}),
+    danger: f.danger,
+    needsReboot: !!f.needsReboot,
+    writeOnly: !!f.writeOnly,
+  };
+}
+
+/** How a finished change went as a whole. */
+export function changeStatus(done: ChangeRecord[]): "applied" | "partial" | "failed" {
+  if (done.every((r) => r.outcome === "applied")) return "applied";
+  return done.every((r) => r.outcome === "failed") ? "failed" : "partial";
+}
 
 const RELEASE_LOCK = `if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("del", KEYS[1]) else return 0 end`;
 
@@ -172,20 +198,8 @@ export async function applyConfig(ctx: Ctx, repeaterId: string, input: ApplyInpu
   if (dangerous.length && input.confirm?.trim() !== rep.name)
     return { ok: false, fieldErrors: { confirm: `Type ${rep.name} to confirm.` } };
 
-  const record = (c: ConfigChange, from: ConfigValue | undefined): ChangeRecord => {
-    const f = byKey.get(c.key)!;
-    return {
-      key: c.key,
-      label: f.label,
-      group: f.group,
-      from: f.writeOnly ? null : (from ?? null),
-      to: f.writeOnly ? REDACTED : c.to,
-      ...(f.unit ? { unit: f.unit } : {}),
-      danger: f.danger,
-      needsReboot: !!f.needsReboot,
-      writeOnly: !!f.writeOnly,
-    };
-  };
+  const record = (c: ConfigChange, from: ConfigValue | undefined) =>
+    changeRecord(byKey.get(c.key)!, c.to, from);
 
   // Optimistic concurrency: a newer read that moved a field this edit touches is a conflict.
   const now = current.config.values;
@@ -357,9 +371,7 @@ export async function onApplyFinished(db: Database, redis: Ctx["redis"], command
   }
 
   const done = records.map((r) => ({ ...r, ...(outcomes[r.key] ?? { outcome: "failed" as const }) }));
-  const applied = done.filter((r) => r.outcome === "applied").length;
-  const status =
-    applied === done.length ? "applied" : done.every((r) => r.outcome === "failed") ? "failed" : "partial";
+  const status = changeStatus(done);
   await db.transaction(async (tx) => {
     await tx
       .update(configChangeSets)

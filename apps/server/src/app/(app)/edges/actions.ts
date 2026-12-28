@@ -135,6 +135,27 @@ export async function createRadioAction(_prev: ActionState, formData: FormData):
   return { ok: true, message: "Radio added. Testing it now." };
 }
 
+/** Attaches a device's own radio, or moves it here from the edge that has it. */
+export async function attachDeviceRadioAction(formData: FormData): Promise<ActionState> {
+  const c = await ctx();
+  const edgeId = id.parse(formData.get("edgeId"));
+  let done: Awaited<ReturnType<typeof svc.attachDeviceRadio>>;
+  try {
+    done = await svc.attachDeviceRadio(c, edgeId);
+  } catch (error) {
+    return failure(error);
+  }
+  const { radio, moved, movedFrom } = done;
+  await auditUserAction(c.userId, {
+    action: moved ? "radio.moved" : "radio.attached",
+    resourceType: "radio",
+    resourceId: radio.id,
+    details: { edgeId, name: radio.name, ...(movedFrom ? { from: movedFrom } : {}) },
+  });
+  revalidatePath("/edges/[id]", "page");
+  return { ok: true, message: moved ? `Moved ${radio.name} here.` : `Attached ${radio.name}.` };
+}
+
 const radioAction = (
   action: string,
   run: (c: svc.Ctx, radioId: string, formData: FormData) => Promise<unknown>,

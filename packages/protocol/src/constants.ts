@@ -4,9 +4,15 @@
  * 4: `reportNodes` in radio.sync: observer-only radios stop reporting the nodes they hear.
  * 5: the `neighbours` operation reads a repeater's neighbor table in pages.
  * 6: the server confirms the messages it must not miss (`received`), so the edge can keep them.
+ * 7: edges that run on the radio itself (`device` in hello, the `onboard` transport). Nothing
+ *    changed for the others, which lack nothing for being on 6.
  */
-export const PROTOCOL_VERSION = 6;
-/** The oldest version the server accepts. */
+export const PROTOCOL_VERSION = 7;
+/**
+ * The oldest version the server accepts. Devices with an edge in their firmware send the lowest
+ * version that has what they use, and are seldom updated: keep this at 7 or below for as long as a
+ * supported firmware sends 7.
+ */
 export const MIN_PROTOCOL_VERSION = 2;
 /** The first version whose edges can enroll repeaters. */
 export const ENROL_PROTOCOL_VERSION = 2;
@@ -18,6 +24,13 @@ export const REPORT_NODES_PROTOCOL_VERSION = 4;
 export const NEIGHBOURS_PROTOCOL_VERSION = 5;
 /** The first version whose edges wait for `received`. */
 export const RECEIVED_PROTOCOL_VERSION = 6;
+/** The first version whose edges can run on the radio itself. */
+export const FIRMWARE_EDGE_PROTOCOL_VERSION = 7;
+/** Features a device can list in its `hello` that the server acts on. */
+export const DEVICE_FEATURES = {
+  /** Commands to other nodes, and reports of the nodes it hears. */
+  nodes: "nodes",
+} as const;
 /**
  * Counts the edge changes worth an upgrade that the protocol version does not show, such as a fix
  * inside the edge. The server tells the owner of an edge with a lower one to upgrade it, and never

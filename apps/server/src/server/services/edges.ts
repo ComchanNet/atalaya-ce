@@ -7,6 +7,7 @@ import { instruments, rememberTrace, withSpan } from "../observability";
 import { commands, edges, radios, repeaters, type Database } from "@atalaya/db";
 import type {
   CommandPriority,
+  EdgeDevice,
   Operation,
   RadioSettings,
   TechnologyId,
@@ -20,6 +21,7 @@ import { definitions } from "../drivers";
 import { kickEdge, publishUserEvent, sendToEdgeOwner } from "../gateway/bus";
 import { generateEdgeKey } from "../gateway/keys";
 import { seal, type SealKey } from "../secrets";
+import { deviceRadio, insertDeviceRadio, ONBOARD, transportProblem } from "./device-radio";
 
 export { ConflictError, ForbiddenError, NotFoundError } from "../dal/errors";
 
@@ -45,7 +47,7 @@ async function ownedEdge({ db, userId }: Ctx, edgeId: string) {
   return edge;
 }
 
-async function ownedRadio({ db, userId }: Ctx, radioId: string) {
+export async function ownedRadio({ db, userId }: Ctx, radioId: string) {
   const [radio] = await db
     .select()
     .from(radios)
@@ -55,7 +57,7 @@ async function ownedRadio({ db, userId }: Ctx, radioId: string) {
   return radio;
 }
 
-const notifyRadio = (ctx: Ctx, radio: { id: string; edgeId: string }) =>
+export const notifyRadio = (ctx: Ctx, radio: { id: string; edgeId: string }) =>
   publishUserEvent(ctx.redis, ctx.userId, { kind: "radio", id: radio.id, edgeId: radio.edgeId });
 
 // ---- edges ---------------------------------------------------------------------------------
@@ -113,6 +115,10 @@ export interface RadioInput {
 export async function createRadio(ctx: Ctx, edgeId: string, input: RadioInput) {
   const edge = await ownedEdge(ctx, edgeId);
   if (edge.revokedAt) throw new ConflictError("This edge is revoked.");
+  if (input.transport.kind === "onboard")
+    throw new ConflictError("A device's own radio attaches itself when the device connects.");
+  const problem = transportProblem(edge.device, input.transport.kind);
+  if (problem) throw new ConflictError(problem);
   const [radio] = await ctx.db
     .insert(radios)
     .values({
@@ -127,10 +133,63 @@ export async function createRadio(ctx: Ctx, edgeId: string, input: RadioInput) {
   return radio!;
 }
 
+/**
+ * Attaches the radio of a device whose owner removed it before, or moves it here from the edge that
+ * had it. A moved radio keeps its name, settings and repeaters: they trust its key, which is the same.
+ */
+export async function attachDeviceRadio(ctx: Ctx, edgeId: string) {
+  const edge = await ownedEdge(ctx, edgeId);
+  if (edge.revokedAt) throw new ConflictError("This edge is revoked.");
+  const at = await deviceRadio(ctx.db, edge);
+  if (!at) throw new ConflictError("This edge has no radio of its own.");
+  if (at.state === "attached") throw new ConflictError("The device's radio is attached already.");
+  if (at.state === "changed")
+    throw new ConflictError(
+      "This device has another public key than the radio attached here. Remove that radio first.",
+    );
+  const info = (edge.device as EdgeDevice).radio;
+  if (at.state !== "elsewhere") {
+    const radio = await insertDeviceRadio(ctx.db, edge, info);
+    if (!radio) throw new ConflictError("This radio was attached in the meantime.");
+    await sendToEdgeOwner(ctx.redis, edgeId, { type: "radio.sync", edgeId });
+    await notifyRadio(ctx, radio);
+    return { radio, moved: false, movedFrom: null };
+  }
+  const now = new Date();
+  const [radio] = await ctx.db
+    .update(radios)
+    .set({
+      edgeId,
+      transport: ONBOARD.kind,
+      transportConfig: ONBOARD,
+      selfInfo: info,
+      status: "active",
+      lastTestError: null,
+      confirmedBy: ctx.userId,
+      confirmedAt: now,
+      linkStatus: "connecting",
+      linkError: null,
+      linkChangedAt: now,
+      observerStatus: [],
+    })
+    .where(and(eq(radios.id, at.radioId), eq(radios.edgeId, at.edgeId)))
+    .returning();
+  if (!radio) throw new ConflictError("This radio was changed in the meantime. Try again.");
+  await ctx.db.update(edges).set({ deviceRadioRemovedAt: null }).where(eq(edges.id, edgeId));
+  // The edge it leaves first, so that both never hold it at once for longer than they must.
+  if (at.edgeId !== edgeId) await bumpRadioSet(ctx, at.edgeId);
+  await bumpRadioSet(ctx, edgeId);
+  await notifyRadio(ctx, radio);
+  if (at.edgeId !== edgeId) await notifyRadio(ctx, { id: radio.id, edgeId: at.edgeId });
+  return { radio, moved: true, movedFrom: at.edgeId === edgeId ? null : at.edgeName };
+}
+
 /** Asks the edge to probe the radio. Fails at once if the edge is offline. */
 export async function testRadio(ctx: Ctx, radioId: string) {
   const radio = await ownedRadio(ctx, radioId);
   if (radio.status === "active") throw new ConflictError("Disable the radio before testing it again.");
+  const problem = transportProblem((await ownedEdge(ctx, radio.edgeId)).device, radio.transport);
+  if (problem) throw new ConflictError(problem);
   const testId = crypto.randomUUID();
   await ctx.db
     .update(radios)
@@ -216,6 +275,9 @@ export async function removeRadio(ctx: Ctx, radioId: string) {
   if ((r?.n ?? 0) > 0) throw new ConflictError("Remove this radio's repeaters first.");
   await ctx.db.delete(commands).where(eq(commands.radioId, radioId));
   await ctx.db.delete(radios).where(eq(radios.id, radioId));
+  // Or the device would attach it again the next time it connects.
+  if (radio.transport === "onboard")
+    await ctx.db.update(edges).set({ deviceRadioRemovedAt: new Date() }).where(eq(edges.id, radio.edgeId));
   if (radio.status === "active") await bumpRadioSet(ctx, radio.edgeId);
   await notifyRadio(ctx, radio);
 }
@@ -230,6 +292,8 @@ export interface SealedCommand {
 }
 
 export interface CommandInput {
+  /** The command's id, for a caller that records it before the command is sent. */
+  id?: string;
   radioId: string;
   kind: (typeof commands.$inferInsert)["kind"];
   operations: Operation[];
@@ -294,6 +358,7 @@ async function issue(ctx: Ctx, radio: typeof radios.$inferSelect, input: Omit<Co
   const [cmd] = await ctx.db
     .insert(commands)
     .values({
+      ...(input.id ? { id: input.id } : {}),
       edgeId: radio.edgeId,
       radioId: radio.id,
       repeaterId: input.repeaterId ?? null,

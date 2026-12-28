@@ -42,7 +42,6 @@ export function KeyActions({
         }}
         fields={{ edgeId }}
         variant="destructive"
-        size="default"
         confirm={`Delete ${name}? This cannot be undone.`}
       >
         Delete edge
@@ -55,6 +54,7 @@ export function KeyActions({
         <Button
           type="button"
           variant="outline"
+          size="sm"
           disabled={rotating}
           onClick={async () => {
             const text = `Create a new key for ${name}? The current key stops working at once.`;
@@ -71,7 +71,6 @@ export function KeyActions({
           action={revokeEdgeAction}
           fields={{ edgeId }}
           variant="destructive-outline"
-          size="default"
           confirm={`Revoke ${name}'s key? The edge is disconnected and cannot reconnect with it.`}
         >
           Revoke

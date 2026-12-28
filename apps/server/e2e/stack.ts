@@ -8,7 +8,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startTestDatabase } from "@atalaya/db/testing";
+import { EDGE_WS_PATH, type EdgeDevice } from "@atalaya/protocol";
 import { GenericContainer } from "testcontainers";
+import { startSimulatedDevice, type SimulatedDevice } from "../test/simulated-device";
 
 const at = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 
@@ -51,6 +53,12 @@ export interface Stack {
   adminPassword: string;
   /** Runs the edge client with a key from the page. */
   startEdge: (apiKey: string) => void;
+  /** Connects a simulated MeshCore device that runs the edge itself. */
+  startDevice: (
+    apiKey: string,
+    device: EdgeDevice,
+    answer?: Parameters<typeof startSimulatedDevice>[3],
+  ) => SimulatedDevice;
   /** The database goes away, as when its host fails. */
   stopDatabase: () => Promise<void>;
   logs: () => string;
@@ -80,7 +88,9 @@ export async function startStack(): Promise<Stack> {
     }),
   ];
   const logs = () => running.map((r) => `--- ${r.name}\n${r.log()}`).join("\n");
+  const devices: SimulatedDevice[] = [];
   const stopAll = async () => {
+    for (const d of devices) d.stop();
     // The edge first, then the server, then what it needs.
     for (const r of running.toReversed()) await stop(r.child);
     await Promise.all([pg.stop(), redis.stop(), rm(dataDir, { recursive: true, force: true })]);
@@ -115,6 +125,11 @@ export async function startStack(): Promise<Stack> {
           LOG_LEVEL: "info",
         }),
       ),
+    startDevice: (apiKey, device, answer) => {
+      const d = startSimulatedDevice(url.replace("http", "ws") + EDGE_WS_PATH, apiKey, device, answer);
+      devices.push(d);
+      return d;
+    },
     stopDatabase: async () => {
       await pg.stop();
     },

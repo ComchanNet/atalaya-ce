@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import pg from "pg";
+import { companionConsole, heltecV4 } from "../test/simulated-device";
 import { startStack, type Stack } from "./stack";
 
 // One person's first hour with Atalaya, a step per test. Each needs the ones before it.
@@ -657,6 +658,185 @@ test("opens the main menu from the top bar on a phone", async () => {
   } finally {
     await page.setViewportSize({ width: 1280, height: 720 });
   }
+});
+
+test("shows the radio of a MeshCore device that connects by itself, with nothing to add", async () => {
+  await page.goto("/edges");
+  await page.getByLabel("Name").fill("Roof device");
+  await page.getByRole("button", { name: /Create edge/ }).click();
+  const key = page.locator("code", { hasText: /^atl_edge_/ }).first();
+  await page.getByRole("tab", { name: "On a MeshCore device" }).click();
+  await expect(page.getByText("set atalaya.enabled on")).toBeVisible();
+  await accessible();
+  await page.setViewportSize({ width: 320, height: 640 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  const apiKey = (await key.innerText()).trim();
+  await page.getByRole("link", { name: "Open the edge" }).click();
+  await expect(page.getByRole("heading", { name: "Add a radio" })).toBeVisible();
+
+  const devicePath = new URL(page.url()).pathname;
+
+  // The header's buttons stand in one row, all of one height.
+  const heights = await Promise.all(
+    ["Mute notifications", "Rotate key", "Revoke"].map(
+      async (name) => (await page.getByRole("button", { name }).boundingBox())!.height,
+    ),
+  );
+  expect(heights).toEqual([36, 36, 36]);
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/edge-header.png` });
+
+  // The page follows by itself: nobody presses anything.
+  const device = companionConsole();
+  stack.startDevice(apiKey, heltecV4(randomBytes(32).toString("hex")), device.answer);
+  const radio = page.getByRole("region", { name: "Ridge companion" });
+  await expect(radio.getByText("Connected", { exact: true })).toBeVisible();
+  await expect(radio.getByText(/Heltec V4 OLED · firmware 1\.19\.0/)).toBeVisible();
+  await expect(radio.getByText("910.525 MHz")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Add a radio" })).toBeHidden();
+  await accessible();
+
+  // Its own settings and status came with it; a change is sent, read back and restarted for.
+  const own = radio.getByRole("region", { name: "Device", exact: true });
+  await expect(own.getByText(/^4[.,]12 V$/)).toBeVisible();
+  await own.getByLabel("Time zone").fill("-5");
+  await own.getByRole("tab", { name: /^Radio/ }).click();
+  await expect(own.getByLabel("Spreading factor")).toHaveValue("7");
+  await own.getByLabel("Spreading factor").fill("8");
+  await accessible();
+  await own.getByRole("button", { name: "Save changes" }).click();
+  await expect(own.getByText(/hears no other node/)).toBeVisible();
+  await own.getByLabel(/^Type Ridge companion to confirm/).fill("Ridge companion");
+  await accessible();
+  await own.getByRole("button", { name: "Apply 2 changes" }).click();
+  await expect(own.getByText("Spreading factor takes effect after the device restarts.")).toBeVisible();
+  expect(device.settings).toMatchObject({ radio: "910.525,62.5,8,5", "tz.offset": "-5" });
+  // The CLI has its own tab, without the settings' save bar. It opens at the last line, and keeps what
+  // was typed while another tab is open.
+  const cli = own.getByRole("region", { name: "Device console" });
+  await expect(cli).toBeHidden();
+  await own.getByRole("tab", { name: "CLI" }).click();
+  await expect(page).toHaveURL(/section=cli/);
+  await expect(own.getByRole("button", { name: "Save changes" })).toBeHidden();
+  const lines = cli.getByRole("log").getByText("> 910.525,62.5,8,5");
+  for (let n = 1; n <= 9; n++) {
+    await cli.getByLabel("Command").fill("get radio");
+    await cli.getByRole("button", { name: "Send" }).click();
+    await expect(lines).toHaveCount(n);
+  }
+  await own.getByRole("tab", { name: /^Radio/ }).click();
+  await expect(cli).toBeHidden();
+  await expect(own.getByRole("button", { name: "Save changes" })).toBeVisible();
+  await expect(page).toHaveURL(/section=radio/);
+  await page.reload();
+  await expect(own.getByLabel("Spreading factor")).toBeVisible();
+  await own.getByRole("tab", { name: "CLI" }).click();
+  const position = () =>
+    cli.getByRole("log").evaluate((el) => {
+      const end = el.scrollHeight - el.clientHeight;
+      return end > 20 && end - el.scrollTop < 2 ? "last line" : `${el.scrollTop} of ${end}`;
+    });
+  await expect.poll(position).toBe("last line");
+  await cli.getByLabel("Command").fill("get tx");
+  await own.getByRole("tab", { name: "General" }).click();
+  await own.getByRole("tab", { name: "CLI" }).click();
+  await expect(cli.getByLabel("Command")).toHaveValue("get tx");
+  await accessible();
+  await page.setViewportSize({ width: 320, height: 640 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  await cli.getByRole("button", { name: "Send" }).scrollIntoViewIfNeeded();
+  await expect(cli.getByRole("button", { name: "Send" })).toBeInViewport({ ratio: 1 });
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/phone.png`, fullPage: true });
+  await page.setViewportSize({ width: 1280, height: 720 });
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/desk.png`, fullPage: true });
+  await own.getByRole("button", { name: "Restart now" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Restart now" }).click();
+  await expect(own.getByText(/takes effect after the device restarts/)).toBeHidden();
+  expect(device.restarts()).toBe(1);
+
+  // It keeps only repeaters on its contact list, like any radio, and its observer has a tab too.
+  await expect(radio.getByText(/adds repeaters only, and replaces the oldest when full/)).toBeVisible();
+  await expect(radio.getByLabel("Add a known service")).toBeHidden();
+  await own.getByRole("tab", { name: "Observer" }).click();
+  await expect(own.getByRole("button", { name: "Save changes" })).toBeHidden();
+  // A known service is one choice, with no broker to add first; a refused one adds nothing.
+  await radio.getByLabel("Add a known service").selectOption("comchan");
+  await radio.getByLabel("Region (airport code)").fill("TEST");
+  await radio.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(radio.getByText(/does not take the region TEST/)).toBeVisible();
+  await expect(radio.getByLabel("comchan")).toHaveCount(0);
+  await expect(radio.getByLabel("Add a known service")).toHaveValue("comchan");
+  await radio.getByLabel("Region (airport code)").fill("AUS");
+  await radio.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(radio.getByLabel("comchan")).toBeChecked();
+  await expect(radio.getByText("· connected")).toBeVisible();
+  await expect(radio.getByLabel("Add a known service")).toHaveValue("");
+  await accessible();
+  await page.setViewportSize({ width: 320, height: 640 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  const right = async (l: Locator) => l.evaluate((el) => el.getBoundingClientRect().right);
+  const services = radio.getByLabel("Add a known service");
+  expect(await right(services)).toBeLessThanOrEqual(await right(services.locator("xpath=ancestor::form")));
+  if (process.env.SHOTS) await radio.screenshot({ path: `${process.env.SHOTS}/observer-phone.png` });
+  await page.setViewportSize({ width: 1280, height: 720 });
+  if (process.env.SHOTS) await radio.screenshot({ path: `${process.env.SHOTS}/observer.png` });
+  await radio.getByRole("button", { name: "Turn off" }).click();
+  await expect(radio.getByText("Off: this radio publishes nothing.")).toBeVisible();
+
+  // On the brokers' page a service fills in the form, with the login its observers share. One that
+  // gives each user a login asks for it.
+  await page.goto("/settings/brokers");
+  const known = page.getByLabel("Known service");
+  await known.selectOption("inwmesh");
+  await expect(page.getByLabel("Username").last()).toBeVisible();
+  await expect(page.getByLabel("Username").last()).toHaveValue("");
+  await expect(page.getByText("Fill in the username and password this service gave you.")).toBeVisible();
+  await known.selectOption("tennmesh");
+  await expect(page.getByLabel("Username").last()).toHaveValue("mqttfeed");
+  await expect(page.getByLabel("Password").last()).not.toHaveValue("");
+  await expect(page.getByText("Its observers all share one public login")).toBeVisible();
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/login.png`, fullPage: true });
+  await known.selectOption("inwmesh");
+  await expect(page.getByLabel("Username").last()).toHaveValue("");
+  await expect(page.getByLabel("Password").last()).toHaveValue("");
+  await known.selectOption("meshsonar");
+  await expect(page.getByLabel("Audience").last()).toHaveValue("mqtt.meshsonar.com");
+  await accessible();
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/brokers.png`, fullPage: true });
+  await page.getByRole("button", { name: "Add broker" }).click();
+  await expect(page.getByRole("button", { name: "Remove" })).toHaveCount(2);
+  await expect(known).toHaveValue("");
+  await expect(known.locator("option", { hasText: "meshsonar" })).toHaveCount(0);
+
+  // It publishes to a broker from Atalaya, and says how that goes.
+  await page.getByLabel("Name").last().fill("Roof broker");
+  await page
+    .getByLabel(/^Address/)
+    .last()
+    .fill("mqtts://mqtt.example.org:8883");
+  await page.getByLabel("Login").last().selectOption("none");
+  await page.getByRole("button", { name: /^Add/ }).last().click();
+  await expect(page.getByText("Roof broker").first()).toBeVisible();
+  await page.goto(`${devicePath}?section=observer`);
+  await radio.getByLabel("Region (airport code)").fill("TEST");
+  await radio.getByLabel("Roof broker").check();
+  await radio.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(radio.getByText(/does not take the region TEST/)).toBeVisible();
+  await radio.getByLabel("Region (airport code)").fill("AUS");
+  await radio.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(radio.getByText("Publishing as AUS")).toBeVisible();
+  await expect(radio.getByText("· connected")).toBeVisible();
+  await accessible();
+
+  // Removed by its owner, it comes back only when they say so.
+  await radio.getByRole("button", { name: "Disable" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Disable" }).click();
+  await radio.getByRole("button", { name: "Remove" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Remove" }).click();
+  await expect(radio).toBeHidden();
+  await accessible();
+  await page.getByRole("button", { name: /^Attach this device/ }).click();
+  await expect(radio.getByText("Connected", { exact: true })).toBeVisible();
 });
 
 test("says when something is not there, or the server fails", async () => {

@@ -34,7 +34,6 @@ import { runMigrations } from "@atalaya/db/migrate";
 import { startTestDatabase } from "@atalaya/db/testing";
 import {
   CloseCode,
-  EDGE_REVISION,
   EDGE_WS_PATH,
   encode,
   MIN_PROTOCOL_VERSION,
@@ -49,14 +48,13 @@ import pino from "pino";
 import { GenericContainer, type StartedTestContainer } from "testcontainers";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
-import { ServerConnection } from "../../edge/src/connection";
 
 // Steps are still tried again after no reply, with a short pause instead of 5 s.
 vi.mock("@atalaya/driver-core", async (actual) => ({
   ...(await actual<typeof DriverCore>()),
   STEP_RETRY: { times: 3, delayMs: 200 },
 }));
-import { RadioManager, type Send } from "../../edge/src/radio/manager";
+import { startDockerEdge } from "./docker-edge";
 import { keys } from "@/server/gateway/bus";
 import { pendingNotifications } from "@/server/notifications/queue";
 import { createGateway, MESSAGE_BURST, type Gateway } from "@/server/gateway/gateway";
@@ -93,47 +91,8 @@ async function startReplica() {
   return replica;
 }
 
-/** The edge agent's wiring from apps/edge/src/main.ts, minus serial ports and the outbox. */
 async function startEdge(url: string, apiKey: string) {
-  const holder: { conn?: ServerConnection } = {};
-  const send: Send = (type, payload) => void holder.conn?.sendFrame(encode(type, payload));
-  const mgr = new RadioManager({ allowedHosts: null, logger: log, send });
-  let chain: Promise<unknown> = Promise.resolve();
-  const conn = new ServerConnection({
-    url,
-    apiKey,
-    agentVersion: "test",
-    logger: log,
-    hello: async () => ({
-      protocolVersion: PROTOCOL_VERSION,
-      agentVersion: "test",
-      technologies: ["meshcore"],
-      serialPorts: [],
-      radioSetVersion: mgr.version,
-      edgeRevision: EDGE_REVISION,
-    }),
-    onReady: () => mgr.reportAll(),
-    onMessage: (msg) => {
-      chain = chain.then(async () => {
-        if (msg.type === "radio.sync") send("radio.sync.ack", await mgr.applySync(msg.payload));
-        else if (msg.type === "credential.set") mgr.setCredential(msg.payload.commandId, msg.payload.secret);
-        else if (msg.type === "radio.test")
-          void mgr.test(msg.payload).then((r) => send("radio.test.result", r));
-        else if (msg.type === "cmd.request") mgr.command(msg.payload);
-        else if (msg.type === "edge.revoke") await conn.stop("revoked");
-      });
-    },
-  });
-  holder.conn = conn;
-  conn.start();
-  const edge = {
-    conn,
-    mgr,
-    async stop() {
-      await conn.stop();
-      await mgr.stop();
-    },
-  };
+  const edge = startDockerEdge(url, apiKey);
   edgesRunning.push(edge);
   return edge;
 }

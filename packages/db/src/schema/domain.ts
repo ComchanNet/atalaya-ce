@@ -33,7 +33,7 @@ const tstz = () => timestamp({ withTimezone: true });
 export const technology = pgEnum("technology", ["meshcore"]);
 export const brokerAuth = pgEnum("broker_auth", ["none", "password", "token"]);
 export const edgeStatus = pgEnum("edge_status", ["never_connected", "online", "offline"]);
-export const radioTransport = pgEnum("radio_transport", ["usb", "tcp", "simulated"]);
+export const radioTransport = pgEnum("radio_transport", ["usb", "tcp", "simulated", "onboard"]);
 export const radioStatus = pgEnum("radio_status", [
   "draft",
   "testing",
@@ -126,6 +126,10 @@ export const edges = pgTable(
     protocolVersion: integer(),
     /** Which edge-only changes its build has (EDGE_REVISION). Null: it did not say. */
     edgeRevision: integer(),
+    /** For an edge that runs on a radio: the protocol's EdgeDevice, as it last said. Null: any other. */
+    device: jsonb().$type<Record<string, unknown>>(),
+    /** Its owner removed the device's own radio, so the server does not attach it again by itself. */
+    deviceRadioRemovedAt: tstz(),
     inventory: jsonb().$type<unknown[]>().notNull().default([]),
     radioSetVersion: integer().notNull().default(0),
     radioSetAppliedVersion: integer().notNull().default(0),
@@ -172,6 +176,21 @@ export const radios = pgTable(
       .$type<{ brokerId: string; state: string; error?: string; published?: number }[]>()
       .notNull()
       .default([]),
+    // A radio whose own device runs the edge is managed as itself. Only the latest is kept.
+    /** Its settings as last read, by the command that read them. */
+    deviceConfig: jsonb().$type<{ id: string; at: string; config: unknown }>(),
+    /** The last change of its settings, asked for or finished. */
+    deviceChange: jsonb().$type<{
+      id: string;
+      status: "applying" | "applied" | "partial" | "failed";
+      at: string;
+      /** While applying: when another change may start whatever became of this one. */
+      until?: string;
+      requestedBy: string;
+      changes: unknown[];
+    }>(),
+    /** What it last said of itself: battery, noise, packets. */
+    deviceStatus: jsonb().$type<{ at: string; values: Record<string, unknown> }>(),
     createdAt: createdAt(),
   },
   (t) => [index().on(t.edgeId), unique().on(t.ownerId, t.technology, t.selfPublicKey)],

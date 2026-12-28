@@ -1,10 +1,12 @@
-/** The tabs of a repeater's Device Settings, each with the driver's field groups it shows. */
+/** The tabs of a repeater's or a device's settings, each with the driver's field groups it shows. */
 export const SETTINGS_TABS = [
-  { key: "general", label: "General", groups: ["Identity", "Power", "Access"] },
+  { key: "general", label: "General", groups: ["Identity", "Power", "Access", "Device", "Wi-Fi"] },
   { key: "radio", label: "Radio", groups: ["Radio"] },
   { key: "routing", label: "Routing", groups: ["Routing & adverts", "Regions"] },
   { key: "timing", label: "Timing", groups: ["Timing"] },
   { key: "history", label: "History", groups: [] },
+  { key: "observer", label: "Observer", groups: [] },
+  { key: "cli", label: "CLI", groups: [] },
 ] as const satisfies readonly { key: string; label: string; groups: readonly string[] }[];
 
 export type SettingsTab = (typeof SETTINGS_TABS)[number]["key"];

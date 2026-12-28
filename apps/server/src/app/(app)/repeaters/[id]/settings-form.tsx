@@ -20,6 +20,7 @@ import { atStep } from "@/lib/format";
 import { pointOf } from "@/lib/map-point";
 import { SETTINGS_TABS, tabOfAddress, tabOfGroup, type SettingsTab } from "@/lib/settings-tabs";
 import { cn } from "@/lib/utils";
+import { applyDeviceConfigAction } from "../../edges/device-actions";
 import { applyConfigAction, type ApplyConfigState } from "../actions";
 import { LocationPicker, type PickerMap } from "./location-picker";
 import { RegionsEditor, sameRegions } from "./regions-editor";
@@ -75,8 +76,8 @@ function regionChoices(text: string | undefined): string[] {
 }
 
 export function SettingsForm({
-  repeaterId,
-  repeaterName,
+  target,
+  name,
   radioName,
   snapshotId,
   values,
@@ -86,10 +87,14 @@ export function SettingsForm({
   paused,
   general,
   history,
+  observer,
+  cli,
 }: {
-  repeaterId: string;
-  repeaterName: string;
-  radioName: string;
+  /** A repeater, or the radio of a device that runs the edge itself. */
+  target: { repeaterId: string } | { radioId: string };
+  name: string;
+  /** The radio that reaches a repeater. */
+  radioName?: string;
   snapshotId: string;
   values: ConfigValues;
   fields: FieldView[];
@@ -101,7 +106,10 @@ export function SettingsForm({
   /** What General shows below the save bar, which does not save it. */
   general?: ReactNode;
   /** The History tab. */
-  history: ReactNode;
+  history?: ReactNode;
+  /** The tabs only a device has. They save and send for themselves. */
+  observer?: ReactNode;
+  cli?: ReactNode;
 }) {
   const router = useRouter();
   const pathname = usePathname();
@@ -124,8 +132,10 @@ export function SettingsForm({
   const groups = [...new Set(fields.map((f) => f.group))];
   const errors = result?.fieldErrors ?? {};
 
+  /** What a tab shows in place of settings. */
+  const panels: Partial<Record<SettingsTab, ReactNode>> = { history, observer, cli };
   const tabs = SETTINGS_TABS.filter(
-    ({ key }) => key === "general" || key === "history" || groups.some((g) => tabOfGroup(g) === key),
+    ({ key }) => key === "general" || !!panels[key] || groups.some((g) => tabOfGroup(g) === key),
   );
   // The open tab is kept here, so that switching needs no connection; a new address opens its own.
   const asked = tabOfAddress(params);
@@ -174,12 +184,25 @@ export function SettingsForm({
   };
   const submit = () =>
     start(async () => {
-      const r = await applyConfigAction({
-        repeaterId,
+      const input = {
         baseSnapshotId: current.id,
         values: Object.fromEntries(dirty.map((f) => [f.key, edits[f.key]!])),
         ...(dangerous.length ? { confirm } : {}),
-      });
+      };
+      const r =
+        "radioId" in target
+          ? await applyDeviceConfigAction({
+              ...input,
+              ...target,
+              // Only a device's latest settings are kept, so what was edited goes along.
+              base: Object.fromEntries(
+                dirty.flatMap((f) => {
+                  const was = current.values[f.key];
+                  return was === undefined ? [] : [[f.key, was]];
+                }),
+              ),
+            })
+          : await applyConfigAction({ ...input, ...target });
       setResult(r);
       if (r?.ok) reset();
       if (r?.conflicts) setReview(false);
@@ -196,13 +219,17 @@ export function SettingsForm({
     setResult(null);
   };
 
+  const onDevice = "radioId" in target;
+  const how = onDevice
+    ? `sets each changed value on ${name}`
+    : `sends each changed value to ${name} as CLI commands over LoRa through ${radioName}`;
   const canEdit = (f: FieldView) => canWrite && !f.locked && f.readState === "ok";
   const formValue = (f: FieldView) => edits[f.key] ?? initialOf(f, current.values[f.key]);
   const [lat, lon] = [byKey.get("lat"), byKey.get("lon")];
   const picker =
     map && lat && lon && canEdit(lat) && canEdit(lon) ? (
       <LocationPicker
-        name={repeaterName}
+        name={name}
         value={pointOf(formValue(lat), formValue(lon))}
         map={map}
         onPick={(p) => {
@@ -394,7 +421,7 @@ export function SettingsForm({
   );
 
   return (
-    <div className="grid gap-4">
+    <div className="grid grid-cols-[minmax(0,1fr)] gap-4">
       {result?.message ? (
         <Alert variant={result.ok ? "success" : "destructive"}>
           {result.message}
@@ -473,12 +500,13 @@ export function SettingsForm({
             forceMount
             className="grid min-w-0 gap-4 rounded-[20px] outline-none focus-visible:ring-2 focus-visible:ring-ring data-[state=inactive]:hidden"
           >
-            {key === "history" ? history : groups.filter((g) => tabOfGroup(g) === key).map(groupCard)}
+            {panels[key] ?? groups.filter((g) => tabOfGroup(g) === key).map(groupCard)}
           </Tabs.Content>
         ))}
       </Tabs.Root>
 
-      {canWrite ? (
+      {/* Not on a device's own tabs, which it does not save. The others count what is unsaved. */}
+      {canWrite && tab !== "observer" && tab !== "cli" ? (
         review && dirty.length ? (
           <div className="grid gap-3 rounded-[20px] border border-primary-selected bg-muted px-5 py-4">
             <h3 ref={reviewTitle} tabIndex={-1} className="font-display text-base font-semibold outline-none">
@@ -506,17 +534,28 @@ export function SettingsForm({
               ))}
             </ul>
             <p className="text-[13px] text-foreground-2">
-              Each value goes to {repeaterName} as CLI commands over LoRa through {radioName}, and is then
-              read back to check it.
+              {onDevice
+                ? `Each value is set on ${name}, and is then read back to check it.`
+                : `Each value goes to ${name} as CLI commands over LoRa through ${radioName}, and is then read back to check it.`}
             </p>
             {dangerous.length ? (
               <div className="grid gap-1.5">
                 <Alert variant="destructive">
-                  Wrong radio settings take {repeaterName} off the mesh after its next reboot, and then only
-                  someone at the site can fix it. Every node on the mesh must use the same values.
+                  {!onDevice
+                    ? `Wrong radio settings take ${name} off the mesh after its next reboot, and then only someone at the site can fix it. Every node on the mesh must use the same values.`
+                    : [
+                        dangerous.some((f) => f.group === "Wi-Fi")
+                          ? `With a wrong Wi-Fi network or password, ${name} cannot reach Atalaya after its next restart, and then only someone at the device can fix it.`
+                          : "",
+                        dangerous.some((f) => f.group !== "Wi-Fi")
+                          ? `With wrong radio settings, ${name} hears no other node, and reaches none of the repeaters behind it.`
+                          : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" ")}
                 </Alert>
                 <label htmlFor="cfg-confirm" className="text-[13px] font-medium">
-                  Type <span className="font-mono">{repeaterName}</span> to confirm
+                  Type <span className="font-mono">{name}</span> to confirm
                 </label>
                 <Input
                   id="cfg-confirm"
@@ -534,7 +573,7 @@ export function SettingsForm({
             <div className="flex flex-wrap gap-2">
               <Button
                 onClick={submit}
-                disabled={pending || !!paused || (dangerous.length > 0 && confirm.trim() !== repeaterName)}
+                disabled={pending || !!paused || (dangerous.length > 0 && confirm.trim() !== name)}
               >
                 {pending ? "Sending…" : `Apply ${dirty.length} change${dirty.length === 1 ? "" : "s"}`}
               </Button>
@@ -550,10 +589,10 @@ export function SettingsForm({
               {paused
                 ? paused
                 : dirty.length
-                  ? `${dirty.length} unsaved change${dirty.length === 1 ? "" : "s"}. Saving sends each changed value to ${repeaterName} as CLI commands over LoRa through ${radioName}.`
-                  : `Saving sends each changed value to ${repeaterName} as CLI commands over LoRa through ${radioName}. Radio changes apply after a reboot.`}
+                  ? `${dirty.length} unsaved change${dirty.length === 1 ? "" : "s"}. Saving ${how}.`
+                  : `Saving ${how}. ${onDevice ? "Radio and Wi-Fi changes apply after a restart." : "Radio changes apply after a reboot."}`}
             </p>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               <Button variant="outline" onClick={reset} disabled={!dirty.length && !base}>
                 Discard
               </Button>

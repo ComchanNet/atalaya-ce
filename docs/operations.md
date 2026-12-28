@@ -284,7 +284,8 @@ repeaters or which radios to use.
    edges that are out of date or refused, and an edge's page says what it lacks. An edge that is not
    marked can stay as it is, though its release may be older. To upgrade an edge, pull the image and
    re-create the container (see the [Raspberry Pi guide](edge-raspberry-pi.md#upgrading)); a plain
-   `docker restart` keeps the old image.
+   `docker restart` keeps the old image. An edge in a MeshCore device's firmware is never marked out of
+   date; to upgrade it, install newer firmware on the device.
 
 Rolling back: start the previous image. If the release had a migration, restore the database from
 just before the upgrade first.

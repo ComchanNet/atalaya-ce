@@ -106,6 +106,11 @@ export interface NormalizedTelemetry {
 }
 
 export interface PlanContext {
+  /**
+   * What is managed. `node` (the default): one the radio reaches over the mesh, after a login.
+   * `radio`: the radio itself, whose device runs the edge. It has other settings and needs no login.
+   */
+  product?: "node" | "radio";
   /** The node's firmware version, when known. Picks the CLI mapping for that version. */
   firmware?: string | null;
   /** The node's board, as it names itself, when known. Adds the settings only that board has. */
@@ -158,7 +163,7 @@ export interface TechnologyDefinition {
   planEnrol(): Operation[];
 
   // Telemetry
-  planTelemetryCollect(): Operation[];
+  planTelemetryCollect(ctx?: PlanContext): Operation[];
   normalizeTelemetry(operations: Operation[], results: OperationResult[]): NormalizedTelemetry;
 
   // Safety
@@ -166,7 +171,7 @@ export interface TechnologyDefinition {
   redact(op: Operation): Operation;
   /** Hides secrets in an operation's result (e.g. the reply to reading a password). */
   redactResult(op: Operation | undefined, result: OperationResult): OperationResult;
-  classifyCli(command: string): "read" | "write" | "dangerous";
+  classifyCli(command: string, ctx?: PlanContext): "read" | "write" | "dangerous";
   /**
    * Whether a CLI line changes who controls the node, or erases it: taking someone's access away in
    * Atalaya would not undo it, so only the owner may send it.

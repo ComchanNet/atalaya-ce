@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { dockerComposeSnippet, dockerRunSnippet, EDGE_DEPLOY_FORMATS } from "../src/lib/edge-deploy";
+import {
+  deviceSnippet,
+  dockerComposeSnippet,
+  dockerRunSnippet,
+  EDGE_DEPLOY_FORMATS,
+} from "../src/lib/edge-deploy";
 
 const options = {
   apiKey: "atl_edge_0a1b2c3d_abc-DEF_123",
@@ -47,12 +52,20 @@ describe("edge deploy snippets", () => {
   });
 
   it("allows an insecure server only when its address is plain HTTP", () => {
-    for (const { snippet } of EDGE_DEPLOY_FORMATS) {
+    for (const { id, snippet } of EDGE_DEPLOY_FORMATS) {
+      if (id === "device") continue; // it has no such setting
       expect(snippet(options)).not.toContain("ATALAYA_ALLOW_INSECURE");
       expect(snippet({ ...options, publicUrl: "http://10.0.0.5:3000" })).toMatch(
         /ATALAYA_ALLOW_INSECURE(=true|: "true")/,
       );
     }
+  });
+
+  it("gives a device the server and the key as console lines", () => {
+    expect(deviceSnippet(options)).toBe(`set atalaya.url https://atalaya.example.org
+set atalaya.key atl_edge_0a1b2c3d_abc-DEF_123
+set atalaya.enabled on
+get atalaya.status`);
   });
 
   it("keeps compose from reading a dollar sign as a variable", () => {

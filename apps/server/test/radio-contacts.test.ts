@@ -11,6 +11,13 @@ describe("describeContacts", () => {
     });
   });
 
+  it("leaves a device's own choice alone", () => {
+    expect(describeContacts({ autoAdd: ["repeater", "companion"], policy: "device" })).toEqual({
+      ok: true,
+      text: "Contacts: adds repeaters and companions only. Set on the device.",
+    });
+  });
+
   it("says why a radio does not", () => {
     expect(
       describeContacts({ autoAdd: ["companion", "repeater", "room", "sensor"], policy: "unsupported" }),

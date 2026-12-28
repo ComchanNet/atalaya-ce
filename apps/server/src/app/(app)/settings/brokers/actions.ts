@@ -88,11 +88,28 @@ export async function setObserverAction(_prev: ActionState, formData: FormData):
   const radioId = id.parse(formData.get("radioId"));
   const off = formData.get("off") === "1";
   const brokerIds = formData.getAll("brokerId").map((b) => id.parse(b));
+  const service = off ? "" : text(formData, "service");
   try {
-    const r = await brokers.setRadioObserver(c, radioId, {
-      region: off ? null : text(formData, "region"),
-      brokerIds: off ? [] : brokerIds,
-    });
+    const r = service
+      ? await brokers.setRadioObserverWithService(c, radioId, {
+          region: text(formData, "region"),
+          brokerIds,
+          service,
+        })
+      : {
+          ...(await brokers.setRadioObserver(c, radioId, {
+            region: off ? null : text(formData, "region"),
+            brokerIds: off ? [] : brokerIds,
+          })),
+          added: null,
+        };
+    if (r.added)
+      await auditUserAction(c.userId, {
+        action: "broker.created",
+        resourceType: "mqtt_broker",
+        resourceId: r.added.id,
+        details: auditDetails(r.added),
+      });
     await auditUserAction(c.userId, {
       action: "radio.observer_changed",
       resourceType: "radio",
@@ -103,5 +120,6 @@ export async function setObserverAction(_prev: ActionState, formData: FormData):
     return actionFailure(error);
   }
   revalidatePath("/edges/[id]", "page");
+  if (service) revalidatePath("/settings/brokers");
   return { ok: true, message: off ? "Observer off." : "Saved. The edge starts publishing." };
 }

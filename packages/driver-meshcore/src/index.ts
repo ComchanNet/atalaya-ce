@@ -12,3 +12,4 @@ export {
   stripReplyPrefix,
 } from "./cli-table";
 export { MAX_REGION_COMMANDS, MAX_REGIONS, regionCommands } from "./regions";
+export { OBSERVER_SERVICES, serviceAudience, type ObserverService } from "./observer-services";

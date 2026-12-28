@@ -118,7 +118,11 @@ export async function mergeWithCurrent(
     .select({ config: configSnapshots.config })
     .from(configSnapshots)
     .where(eq(configSnapshots.id, snapshotId));
-  const old = prev?.config as SnapshotConfig | undefined;
+  return mergeConfig(prev?.config as SnapshotConfig | undefined, read);
+}
+
+/** What was just read, over what was known. */
+export function mergeConfig(old: SnapshotConfig | undefined, read: ConfigReadResult): SnapshotConfig {
   if (!old) return read;
   const fields = { ...old.fields, ...read.fields };
   const values = { ...old.values, ...read.values };

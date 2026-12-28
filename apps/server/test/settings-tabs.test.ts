@@ -18,6 +18,8 @@ describe("Device Settings tabs", () => {
     expect(open("tab=settings")).toBe("general");
     expect(open("tab=settings&section=radio")).toBe("radio");
     expect(open("tab=settings&section=nonsense")).toBe("general");
+    expect(open("section=cli")).toBe("cli");
+    expect(open("section=observer")).toBe("observer");
     // Links to a comparison from before there were tabs.
     expect(open("tab=settings&from=a&to=b")).toBe("history");
     expect(open("tab=settings&from=a&to=b&section=timing")).toBe("timing");

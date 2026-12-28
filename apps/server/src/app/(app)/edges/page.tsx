@@ -11,6 +11,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { env } from "@/env";
 import { TimeAgo } from "@/components/time-ago";
 import { edgeVersion } from "@/lib/edge-version";
+import { transportLabel } from "@/lib/transport-label";
 import { cn } from "@/lib/utils";
 import { requireUser } from "@/server/auth/session";
 import { db } from "@/server/db";
@@ -19,13 +20,6 @@ import { redis } from "@/server/redis";
 import { CreateEdgeForm } from "./create-edge-form";
 
 export const metadata: Metadata = { title: "Connected radios" };
-
-const transportLabel = (t: TransportConfig) =>
-  t.kind === "usb"
-    ? `USB · ${t.path}`
-    : t.kind === "tcp"
-      ? `TCP · ${t.host}:${t.port}`
-      : `Simulated · ${t.seed}`;
 
 function EdgeIcon() {
   return (
@@ -75,13 +69,14 @@ export default async function ConnectedRadiosPage() {
           </>
         }
         title="Connected radios"
-        description={`${activeRadios.length} ${activeRadios.length === 1 ? "radio" : "radios"} · ${connected} connected. Each radio is plugged into an edge: a small client that runs next to it and connects it to Atalaya.`}
+        description={`${activeRadios.length} ${activeRadios.length === 1 ? "radio" : "radios"} · ${connected} connected. Each radio has an edge that connects it to Atalaya: a small client on the computer it is plugged into, or part of its own firmware.`}
       />
 
       <div className="grid gap-3">
         {edgeRows.length === 0 ? (
           <p className="rounded-[14px] border border-dashed border-primary-selected bg-card p-5 text-[13px] text-muted-foreground">
-            No edges yet. Create one below, run it next to your radio, then add the radio on its page.
+            No edges yet. Create one below, run it next to your radio, then add the radio on its page. On a
+            MeshCore device that runs the edge itself, the radio adds itself.
           </p>
         ) : null}
         {edgeRows.map((e) => {
@@ -145,7 +140,9 @@ export default async function ConnectedRadiosPage() {
                     {e.revokedAt
                       ? "Revoked."
                       : isOnline
-                        ? "No radios yet. Open it to add one."
+                        ? e.device
+                          ? "Its radio is not attached. Open it to see why."
+                          : "No radios yet. Open it to add one."
                         : "No radios yet."}
                   </span>
                 )}
@@ -160,7 +157,7 @@ export default async function ConnectedRadiosPage() {
           <CardTitle>Add an edge</CardTitle>
           <CardDescription>
             Creates an API key for one edge client. It needs only the key and this server&apos;s address;
-            radios are added on its page once it is online.
+            radios are added on its page once it is online, and a device&apos;s own radio adds itself.
           </CardDescription>
         </CardHeader>
         <CardContent>

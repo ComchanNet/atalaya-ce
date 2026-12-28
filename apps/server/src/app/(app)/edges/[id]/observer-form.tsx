@@ -2,13 +2,21 @@
 import Link from "next/link";
 import { startTransition, useActionState } from "react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { Input, Select } from "@/components/ui/input";
 import type { ActionState } from "@/server/errors";
 import { setObserverAction } from "../../settings/brokers/actions";
 
 export interface ObserverBrokerChoice {
   id: string;
   name: string;
+}
+
+/** A known MQTT service the user has no broker for yet. */
+export interface ObserverServiceChoice {
+  name: string;
+  host: string;
+  /** Not encrypted. */
+  plain: boolean;
 }
 
 export interface ObserverState {
@@ -26,13 +34,15 @@ const STATE_WORDS: Record<string, string> = {
 
 /**
  * Makes the radio an MQTT observer: the region it reports, and which of the owner's brokers it
- * publishes to. The edge reports each broker's state back, shown under its name.
+ * publishes to, or a known service, which then becomes one of them. The edge reports each broker's
+ * state back, shown under its name.
  */
 export function ObserverForm({
   radioId,
   region,
   chosen,
   brokers,
+  services,
   status,
   edgeTooOld,
 }: {
@@ -40,20 +50,11 @@ export function ObserverForm({
   region: string | null;
   chosen: string[];
   brokers: ObserverBrokerChoice[];
+  services: ObserverServiceChoice[];
   status: ObserverState[];
   edgeTooOld: boolean;
 }) {
   const [state, action, pending] = useActionState(setObserverAction, null as ActionState);
-  if (!brokers.length && !region)
-    return (
-      <p className="text-xs text-muted-foreground">
-        To publish what this radio hears to MQTT services such as CoreScope, add a broker in{" "}
-        <Link href="/settings/brokers" className="text-foreground underline underline-offset-2">
-          MQTT brokers
-        </Link>
-        .
-      </p>
-    );
   return (
     <form
       method="post"
@@ -63,7 +64,7 @@ export function ObserverForm({
         const data = new FormData(e.currentTarget, (e.nativeEvent as SubmitEvent).submitter);
         startTransition(() => action(data));
       }}
-      className="grid gap-2"
+      className="grid grid-cols-[minmax(0,1fr)] gap-2"
     >
       <input type="hidden" name="radioId" value={radioId} />
       <div className="flex flex-wrap items-center gap-2">
@@ -113,6 +114,27 @@ export function ObserverForm({
             );
           })}
         </fieldset>
+        {services.length ? (
+          <div className="grid max-w-full grid-cols-[minmax(0,1fr)] gap-1 text-xs text-muted-foreground">
+            <label htmlFor={`obs-service-${radioId}`}>Add a known service</label>
+            <Select
+              // Starts over once the chosen one is among the brokers.
+              key={brokers.length}
+              id={`obs-service-${radioId}`}
+              name="service"
+              defaultValue=""
+              className="h-8 w-64 max-w-full py-0 text-[13px]"
+            >
+              <option value="">None</option>
+              {services.map((s) => (
+                <option key={s.name} value={s.name}>
+                  {s.name} · {s.host}
+                  {s.plain ? " (not encrypted)" : ""}
+                </option>
+              ))}
+            </Select>
+          </div>
+        ) : null}
         <div className="flex gap-2">
           <Button type="submit" size="sm" variant="outline" disabled={pending}>
             {pending ? "Saving…" : "Save"}
@@ -124,6 +146,16 @@ export function ObserverForm({
           ) : null}
         </div>
       </div>
+      {!region ? (
+        <p className="text-xs text-muted-foreground">
+          Publishes what this radio hears to MQTT services that map the mesh. Your own brokers, and services
+          that give you a login of your own, go under{" "}
+          <Link href="/settings/brokers" className="text-foreground underline underline-offset-2">
+            MQTT brokers
+          </Link>
+          .
+        </p>
+      ) : null}
       {status
         .filter((s) => region && s.state === "error" && s.error)
         .map((s) => (

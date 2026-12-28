@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { MAX_FRAME_BYTES } from "./constants";
+import { MAX_OBSERVER_BROKERS } from "./observer";
 
 export const technologySchema = z.enum(["meshcore"]);
 export type TechnologyId = z.infer<typeof technologySchema>;
@@ -23,6 +25,8 @@ export const transportSchema = z.discriminatedUnion("kind", [
     /** Make the probe fail at a step, to exercise error handling. */
     failAt: z.enum(["open", "self_info"]).optional(),
   }),
+  /** The radio the edge itself runs on. Only for an edge whose `hello` has a `device`. */
+  z.object({ kind: z.literal("onboard") }),
 ]);
 export type TransportConfig = z.infer<typeof transportSchema>;
 
@@ -39,8 +43,12 @@ export const radioContactsSchema = z.object({
   autoAdd: z.array(nodeTypeSchema).max(5),
   /** When full, the radio replaces its oldest contact (favorites excepted). Absent: unknown. */
   overwriteOldest: z.boolean().optional(),
-  /** Whether the radio now follows the policy, cannot (older firmware), or could not be set. */
-  policy: z.enum(["applied", "unsupported", "failed"]),
+  /**
+   * Whether the radio now follows the policy, cannot (older firmware), or could not be set.
+   * `device`: the radio runs the edge itself, and its owner chose otherwise there: that is left alone
+   * until it connects again, or for good when they let Atalaya only read it.
+   */
+  policy: z.enum(["applied", "unsupported", "failed", "device"]),
   error: z.string().max(200).optional(),
 });
 export type RadioContacts = z.infer<typeof radioContactsSchema>;
@@ -78,6 +86,42 @@ export const radioInfoSchema = z.object({
   settingsError: z.string().max(200).optional(),
 });
 export type RadioInfo = z.infer<typeof radioInfoSchema>;
+
+/**
+ * What an edge that runs on the radio itself (in MeshCore firmware) says about it. It has that one
+ * radio, and less room than a computer.
+ */
+export const edgeDeviceSchema = z.object({
+  kind: z.literal("firmware"),
+  /** The firmware's role, such as "companion". */
+  role: z.string().max(32),
+  board: z.string().max(64),
+  /**
+   * What this build can do (see DEVICE_FEATURES). Any string, so that a newer firmware's features
+   * are not refused.
+   */
+  features: z.array(z.string().max(32)).max(32),
+  /**
+   * It takes MQTT brokers from the server (`observer` in radio.sync), within these limits, next to
+   * those set on the device itself. Absent: it publishes only to its own.
+   */
+  observer: z
+    .object({
+      /** Connections it can hold, those to its own brokers included. */
+      maxBrokers: z.number().int().min(1).max(MAX_OBSERVER_BROKERS),
+      maxUrlBytes: z.number().int().min(1).max(512),
+      maxUsernameBytes: z.number().int().min(1).max(512),
+      maxPasswordBytes: z.number().int().min(1).max(1024),
+      maxAudienceBytes: z.number().int().min(1).max(512),
+    })
+    .optional(),
+  /** The largest frame it takes, and the most operations in one command. */
+  maxFrameBytes: z.number().int().min(4096).max(MAX_FRAME_BYTES),
+  maxOperations: z.number().int().min(1).max(100),
+  /** The radio it runs on, as a radio test would report it. */
+  radio: radioInfoSchema,
+});
+export type EdgeDevice = z.infer<typeof edgeDeviceSchema>;
 
 /**
  * How a radio reaches a node. `flood`: every repeater passes the message on, and the reply teaches

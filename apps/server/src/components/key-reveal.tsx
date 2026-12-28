@@ -89,8 +89,7 @@ export function KeyReveal({
         <CopyButton text={apiKey} shown={keyRef} label="Copy key" />
       </div>
       <p className="text-[13px] text-foreground-2">
-        Run the edge next to your radios. It is given <code className="font-mono">/dev</code> so radios
-        plugged in later can be added without restarting it.
+        Run the edge on the computer your radios are plugged into, or on a MeshCore device itself.
       </p>
       <Tabs.Root
         value={format.id}
@@ -98,7 +97,7 @@ export function KeyReveal({
         className="min-w-0 overflow-hidden rounded-[18px] border border-[#23203f] bg-ink"
       >
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#2b2850] px-3 py-2.5">
-          <Tabs.List aria-label="How to run the edge" className="flex gap-1">
+          <Tabs.List aria-label="How to run the edge" className="flex flex-wrap gap-1">
             {EDGE_DEPLOY_FORMATS.map((f) => (
               <Tabs.Trigger
                 key={f.id}
