@@ -2,8 +2,8 @@
 import { useOptimistic } from "react";
 import { Alert } from "@/components/ui/alert";
 import { useSave } from "@/lib/use-save";
-import { cn } from "@/lib/utils";
 import { Select } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
 import { setNotificationChannelAction, setUnreachableHoursAction } from "./actions";
 
 export interface EventRow {
@@ -17,29 +17,6 @@ export interface EventRow {
 }
 
 const hoursLabel = (h: number) => (h % 24 === 0 && h >= 72 ? `${h / 24} days` : `${h} hours`);
-
-function Switch({ on, label, onChange }: { on: boolean; label: string; onChange: (on: boolean) => void }) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={on}
-      aria-label={label}
-      onClick={() => onChange(!on)}
-      className={cn(
-        "relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors",
-        on ? "bg-primary" : "bg-input",
-      )}
-    >
-      <span
-        className={cn(
-          "inline-block size-5 rounded-full bg-white shadow transition-transform",
-          on ? "translate-x-[22px]" : "translate-x-0.5",
-        )}
-      />
-    </button>
-  );
-}
 
 /** One row per event, with a switch per channel. Each change is saved at once. */
 export function EventSwitches({
@@ -109,9 +86,17 @@ export function EventSwitches({
               </label>
             ) : null}
           </span>
-          <Switch on={r.email} label={`Email: ${r.label}`} onChange={(on) => toggle(r.event, "email", on)} />
+          <Switch
+            on={r.email}
+            aria-label={`Email: ${r.label}`}
+            onChange={(on) => toggle(r.event, "email", on)}
+          />
           {push ? (
-            <Switch on={r.push} label={`Push: ${r.label}`} onChange={(on) => toggle(r.event, "push", on)} />
+            <Switch
+              on={r.push}
+              aria-label={`Push: ${r.label}`}
+              onChange={(on) => toggle(r.event, "push", on)}
+            />
           ) : null}
         </div>
       ))}

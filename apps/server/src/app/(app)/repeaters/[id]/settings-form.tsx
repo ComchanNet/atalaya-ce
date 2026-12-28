@@ -16,6 +16,7 @@ import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input, Select } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
 import { atStep } from "@/lib/format";
 import { pointOf } from "@/lib/map-point";
 import { SETTINGS_TABS, tabOfAddress, tabOfGroup, type SettingsTab } from "@/lib/settings-tabs";
@@ -332,25 +333,7 @@ export function SettingsForm({
                   ) : !editable ? (
                     <span className="text-sm font-medium">{shown(f, current.values[f.key])}</span>
                   ) : f.type === "boolean" ? (
-                    <button
-                      id={id}
-                      type="button"
-                      role="switch"
-                      aria-checked={value === true}
-                      onClick={() => edit(f.key, !(value === true))}
-                      className={cn(
-                        "relative inline-flex h-6 w-11 items-center rounded-full transition-colors",
-                        value === true ? "bg-primary" : "bg-input",
-                      )}
-                    >
-                      <span className="sr-only">{value === true ? "On" : "Off"}</span>
-                      <span
-                        className={cn(
-                          "inline-block size-5 rounded-full bg-white shadow transition-transform",
-                          value === true ? "translate-x-[22px]" : "translate-x-0.5",
-                        )}
-                      />
-                    </button>
+                    <Switch id={id} on={value === true} onChange={(on) => edit(f.key, on)} />
                   ) : f.optionsFrom ? (
                     <Select
                       id={id}

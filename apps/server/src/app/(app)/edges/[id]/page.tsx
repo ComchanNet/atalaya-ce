@@ -285,29 +285,26 @@ export default async function EdgePage({ params }: { params: Promise<{ id: strin
               This device publishes to the MQTT brokers set on the device itself, not to those in Atalaya.
             </p>
           ) : (
-            <>
-              <ObserverForm
-                radioId={r.id}
-                region={r.observerRegion}
-                chosen={chosenBrokers(r.id)}
-                brokers={myBrokers.map(({ id, name }) => ({ id, name }))}
-                services={servicesFor(device)
-                  .filter((s) => !myBrokers.some((b) => isService(b, s)))
-                  .map((s) => ({
-                    name: s.name,
-                    host: new URL(s.url).hostname,
-                    plain: s.url.startsWith("mqtt:"),
-                  }))}
-                status={observerStates(r)}
-                edgeTooOld={edge.protocolVersion !== null && edge.protocolVersion < OBSERVER_PROTOCOL_VERSION}
-              />
-              {device?.observer ? (
-                <p className="text-xs text-muted-foreground">
-                  This device holds {device.observer.maxBrokers} broker connections, with those set on the
-                  device itself. Atalaya leaves those alone.
-                </p>
-              ) : null}
-            </>
+            <ObserverForm
+              radioId={r.id}
+              region={r.observerRegion}
+              chosen={chosenBrokers(r.id)}
+              brokers={myBrokers.map(({ id, name, url }) => ({ id, name, host: new URL(url).hostname }))}
+              services={servicesFor(device)
+                .filter((s) => !myBrokers.some((b) => isService(b, s)))
+                .map((s) => ({
+                  name: s.name,
+                  host: new URL(s.url).hostname,
+                  plain: s.url.startsWith("mqtt:"),
+                }))}
+              status={observerStates(r)}
+              edgeTooOld={edge.protocolVersion !== null && edge.protocolVersion < OBSERVER_PROTOCOL_VERSION}
+              {...(device?.observer
+                ? {
+                    note: `This device holds ${device.observer.maxBrokers} broker connections, with those set on the device itself, which Atalaya leaves alone.`,
+                  }
+                : {})}
+            />
           );
         return (
           <section

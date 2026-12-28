@@ -123,11 +123,7 @@ export async function DeviceSection({
           fields={fields.map((f) => fieldView(f, known.config.fields[f.key]))}
           canWrite
           map={null}
-          observer={
-            <div className="grid grid-cols-[minmax(0,1fr)] gap-4 rounded-[20px] border border-border bg-card p-5 max-sm:p-4">
-              {observer}
-            </div>
-          }
+          observer={observer}
           cli={cli}
           {...(!online
             ? { paused: "The device is offline. Settings are sent only while it is connected." }

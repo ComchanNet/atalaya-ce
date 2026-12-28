@@ -756,18 +756,23 @@ test("shows the radio of a MeshCore device that connects by itself, with nothing
   await expect(radio.getByText(/adds repeaters only, and replaces the oldest when full/)).toBeVisible();
   await expect(radio.getByLabel("Add a known service")).toBeHidden();
   await own.getByRole("tab", { name: "Observer" }).click();
-  await expect(own.getByRole("button", { name: "Save changes" })).toBeHidden();
+  // It saves for itself: one bar, and nothing to save yet.
+  const observer = own.getByRole("group", { name: "Observer" });
+  const save = own.getByRole("button", { name: "Save changes" });
+  await expect(save).toHaveCount(1);
+  await expect(save).toBeDisabled();
   // A known service is one choice, with no broker to add first; a refused one adds nothing.
   await radio.getByLabel("Add a known service").selectOption("comchan");
-  await radio.getByLabel("Region (airport code)").fill("TEST");
-  await radio.getByRole("button", { name: "Save", exact: true }).click();
+  await radio.getByLabel("Region").fill("TEST");
+  await save.click();
   await expect(radio.getByText(/does not take the region TEST/)).toBeVisible();
   await expect(radio.getByLabel("comchan")).toHaveCount(0);
   await expect(radio.getByLabel("Add a known service")).toHaveValue("comchan");
-  await radio.getByLabel("Region (airport code)").fill("AUS");
-  await radio.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(radio.getByLabel("comchan")).toBeChecked();
-  await expect(radio.getByText("· connected")).toBeVisible();
+  await radio.getByLabel("Region").fill("AUS");
+  await save.click();
+  await expect(radio.getByRole("switch", { name: "comchan" })).toBeChecked();
+  await expect(observer.getByText(/^Connected/)).toBeVisible();
+  await expect(save).toBeDisabled();
   await expect(radio.getByLabel("Add a known service")).toHaveValue("");
   await accessible();
   await page.setViewportSize({ width: 320, height: 640 });
@@ -778,6 +783,13 @@ test("shows the radio of a MeshCore device that connects by itself, with nothing
   if (process.env.SHOTS) await radio.screenshot({ path: `${process.env.SHOTS}/observer-phone.png` });
   await page.setViewportSize({ width: 1280, height: 720 });
   if (process.env.SHOTS) await radio.screenshot({ path: `${process.env.SHOTS}/observer.png` });
+  // No wider than a form needs on a wide screen.
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  const width = async (l: Locator) => (await l.boundingBox())!.width;
+  expect(await width(observer)).toBeLessThanOrEqual(672);
+  expect(await width(own)).toBeGreaterThan(800);
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/observer-wide.png` });
+  await page.setViewportSize({ width: 1280, height: 720 });
   await radio.getByRole("button", { name: "Turn off" }).click();
   await expect(radio.getByText("Off: this radio publishes nothing.")).toBeVisible();
 
@@ -816,14 +828,24 @@ test("shows the radio of a MeshCore device that connects by itself, with nothing
   await page.getByRole("button", { name: /^Add/ }).last().click();
   await expect(page.getByText("Roof broker").first()).toBeVisible();
   await page.goto(`${devicePath}?section=observer`);
-  await radio.getByLabel("Region (airport code)").fill("TEST");
-  await radio.getByLabel("Roof broker").check();
-  await radio.getByRole("button", { name: "Save", exact: true }).click();
+  await radio.getByLabel("Region").fill("TEST");
+  const roof = radio.getByRole("switch", { name: "Roof broker" });
+  await roof.click();
+  await expect(own.getByText("2 unsaved changes.")).toBeVisible();
+  await save.click();
   await expect(radio.getByText(/does not take the region TEST/)).toBeVisible();
-  await radio.getByLabel("Region (airport code)").fill("AUS");
-  await radio.getByRole("button", { name: "Save", exact: true }).click();
+  await radio.getByLabel("Region").fill("AUS");
+  await save.click();
   await expect(radio.getByText("Publishing as AUS")).toBeVisible();
-  await expect(radio.getByText("· connected")).toBeVisible();
+  await expect(observer.getByText(/^Connected/)).toBeVisible();
+  // Without its last broker it publishes nothing.
+  await roof.click();
+  await own.getByRole("button", { name: "Discard" }).click();
+  await expect(roof).toBeChecked();
+  await roof.click();
+  await save.click();
+  await expect(radio.getByText("Off: this radio publishes nothing.")).toBeVisible();
+  await expect(roof).not.toBeChecked();
 
   // Removed by its owner, it comes back only when they say so.
   await radio.getByRole("button", { name: "Disable" }).click();
