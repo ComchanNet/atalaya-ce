@@ -2,7 +2,7 @@
 import { verify } from "node:crypto";
 import type { OperationError, RadioRuntime, TrustEvent } from "@atalaya/driver-core";
 import type { DiscoveredNode, Operation, OperationResult } from "@atalaya/protocol";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { meshcore } from "../src";
 import {
   createMeshcoreFactory,
@@ -42,11 +42,14 @@ async function radio(repeaters = 3) {
 const run = (rt: RadioRuntime, node: DiscoveredNode, op: Operation, secret?: string) =>
   rt.execute(node.publicKey, op, AbortSignal.timeout(15_000), secret ? { secret } : undefined);
 
-afterEach(async () => {
+// Once, at the end: tests that run side by side must not close each other's radios.
+afterAll(async () => {
   for (const rt of open.splice(0)) await rt.disconnect();
 });
 
-describe("MeshCore runtime", () => {
+// Side by side: each has a radio of its own, and mostly waits for what is on the air. The groups
+// further down count on short waits, so they take turns.
+describe.concurrent("MeshCore runtime", () => {
   it("probes a radio: identity, radio settings and companion firmware", async () => {
     const info = await factory.probe(
       { kind: "simulated", seed: "probe", repeaters: 1 },
@@ -81,7 +84,7 @@ describe("MeshCore runtime", () => {
     expect(nodes.every((x) => x.type === "repeater" && x.lat !== undefined)).toBe(true);
   });
 
-  it("treats a guest answer to a blank admin login as untrusted", async () => {
+  it("treats a guest answer to a blank admin login as untrusted, and reads status and telemetry as one", async () => {
     const { rt, nodes, trust } = await radio();
     await expect(run(rt, nodes[0]!, { kind: "login", role: "admin" })).rejects.toMatchObject({
       code: "untrusted",
@@ -89,7 +92,16 @@ describe("MeshCore runtime", () => {
     expect(trust).toEqual([expect.objectContaining({ publicKey: nodes[0]!.publicKey, trusted: false })]);
     // A guest login is fine for read-only work.
     expect(await run(rt, nodes[0]!, { kind: "login", role: "guest" })).toEqual({ role: "guest" });
-    expect(await run(rt, nodes[0]!, { kind: "status" })).toMatchObject({ batteryMv: expect.any(Number) });
+    const ops = meshcore.planTelemetryCollect().filter((o) => o.kind !== "login");
+    const status = await run(rt, nodes[0]!, ops[0]!);
+    const telemetry = (await run(rt, nodes[0]!, ops[1]!)) as { lpp: { type: string }[] };
+    expect(status).toMatchObject({
+      batteryMv: expect.any(Number),
+      noiseFloor: expect.any(Number),
+      uptimeS: expect.any(Number),
+    });
+    expect((status as { recvErrors?: number }).recvErrors).toBeGreaterThan(0);
+    expect(telemetry.lpp.map((s) => s.type)).toEqual(["voltage", "temperature"]);
   });
 
   it("waits for a radio that is slow to confirm a send, within sendConfirmMs", async () => {
@@ -170,14 +182,14 @@ describe("MeshCore runtime", () => {
   });
 
   it("enrolls the radio with the admin password, then works with blank-password logins", async () => {
-    const { rt, nodes, trust, info } = await radio();
+    const { rt, nodes, trust, info, transport } = await radio();
     const node = nodes[0]!;
     const result = await run(rt, node, { kind: "enrol" }, SIM_ADMIN_PASSWORD);
     expect(result).toMatchObject({ role: "admin", firmware: "1.19.0" });
     expect(trust.at(-1)).toMatchObject({ publicKey: node.publicKey, trusted: true, firmware: "1.19.0" });
 
     // A fresh runtime (no session yet) logs in with a blank password and gets admin rights.
-    const again = factory.create({ kind: "simulated", seed: `rt-${process.pid}-${n}`, repeaters: 3 });
+    const again = factory.create(transport);
     open.push(again);
     expect((await again.connect(AbortSignal.timeout(5000))).publicKey).toBe(info.publicKey);
     expect(
@@ -224,41 +236,31 @@ describe("MeshCore runtime", () => {
     expect(rest.fields["radio.fem.rxgain"]).toEqual({ status: "ok" });
   });
 
-  it("sends CLI commands back to back without the repeater dropping them as replays", async () => {
+  it("sends CLI commands back to back, and answers them as the firmware does", async () => {
     const { rt, nodes } = await radio();
     await run(rt, nodes[1]!, { kind: "enrol" }, SIM_ADMIN_PASSWORD);
-    const replies = [];
-    for (const c of ["get name", "set name Tower 2", "get name"])
-      replies.push(await run(rt, nodes[1]!, { kind: "cli", command: c }));
-    expect(replies).toEqual(["> Water Tower", "OK", "> Tower 2"]);
+    // None is dropped as a replay of the one before it.
+    for (const [command, reply] of [
+      ["get name", "> Water Tower"],
+      ["set name Tower 2", "OK"],
+      ["get name", "> Tower 2"],
+      // Coordinates come back less exactly than they were set.
+      ["set lat 33.00007", "OK"],
+      ["get lat", "> 33.0000686"],
+      ["set lon -97.22893", "OK"],
+      ["get lon", "> -97.2289276"],
+      ["set lat 0", "OK"],
+      ["get lat", "> 0.0"],
+      ["powersaving", "off"],
+      ["powersaving on", "on - Immediate effect"],
+      ["powersaving", "on"],
+      ["powersaving off", "off"],
+      ["powersaving", "off"],
+    ] as const)
+      expect(await run(rt, nodes[1]!, { kind: "cli", command }), command).toBe(reply);
     await expect(run(rt, nodes[1]!, { kind: "cli", command: "frobnicate" })).rejects.toMatchObject({
       code: "unsupported",
     });
-  });
-
-  it("prints coordinates as the firmware does, less exactly than they were set", async () => {
-    const { rt, nodes } = await radio();
-    await run(rt, nodes[1]!, { kind: "enrol" }, SIM_ADMIN_PASSWORD);
-    const replies = [];
-    for (const command of [
-      "set lat 33.00007",
-      "get lat",
-      "set lon -97.22893",
-      "get lon",
-      "set lat 0",
-      "get lat",
-    ])
-      replies.push(await run(rt, nodes[1]!, { kind: "cli", command }));
-    expect(replies).toEqual(["OK", "> 33.0000686", "OK", "> -97.2289276", "OK", "> 0.0"]);
-  });
-
-  it("turns a repeater's power saving on and off", async () => {
-    const { rt, nodes } = await radio();
-    await run(rt, nodes[1]!, { kind: "enrol" }, SIM_ADMIN_PASSWORD);
-    const replies = [];
-    for (const command of ["powersaving", "powersaving on", "powersaving", "powersaving off", "powersaving"])
-      replies.push(await run(rt, nodes[1]!, { kind: "cli", command }));
-    expect(replies).toEqual(["off", "on - Immediate effect", "on", "off", "off"]);
   });
 
   it("changes a repeater's region scopes, verifies them, and keeps them through a reboot", async () => {
@@ -340,17 +342,6 @@ describe("MeshCore runtime", () => {
     await expect(run(rt, nodes[0]!, { kind: "enrol" })).rejects.toMatchObject({ code: "auth" });
     const old = run(rt, nodes[2]!, { kind: "enrol" }, SIM_ADMIN_PASSWORD);
     await expect(old).rejects.toMatchObject({ code: "unsupported", message: /v1\.8\.2 is too old/ });
-  });
-
-  it("reads status and telemetry", async () => {
-    const { rt, nodes } = await radio();
-    await run(rt, nodes[0]!, { kind: "login", role: "guest" });
-    const ops = meshcore.planTelemetryCollect().filter((o) => o.kind !== "login");
-    const status = await run(rt, nodes[0]!, ops[0]!);
-    const telemetry = (await run(rt, nodes[0]!, ops[1]!)) as { lpp: { type: string }[] };
-    expect(status).toMatchObject({ noiseFloor: expect.any(Number), uptimeS: expect.any(Number) });
-    expect((status as { recvErrors?: number }).recvErrors).toBeGreaterThan(0);
-    expect(telemetry.lpp.map((s) => s.type)).toEqual(["voltage", "temperature"]);
   });
 
   it("fails cleanly when the target is not a repeater it can reach", async () => {

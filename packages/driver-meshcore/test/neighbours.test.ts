@@ -131,23 +131,37 @@ async function enrolled(timing: ConstructorParameters<typeof SimulatedCompanion>
 }
 
 describe("reading a neighbor table", () => {
-  it("reads every page and merges them", async () => {
-    const { walk, requests } = await enrolled();
-    const r = await walk({ pageSize: 8 });
+  it("reads every page and merges them, from any offset, and the CLI has only what fits", async () => {
+    const { rt, node, walk, requests } = await enrolled();
+    // Pages of 8 unless asked otherwise.
+    const r = await walk();
     expect(r).toMatchObject({ total: 18, offset: 0, complete: true, pages: 3, source: "binary" });
     expect(new Set(r.rows.map((x) => x.prefix)).size).toBe(18);
-    expect(requests).toEqual([0, 8, 16]);
+    expect(requests.splice(0)).toEqual([0, 8, 16]);
     // Newest first, as the repeater sorts them.
     const ages = r.rows.map((x) => x.heardSecsAgo);
     expect([...ages].sort((a, b) => a - b)).toEqual(ages);
-  });
 
-  it("advances by the rows a page holds, not by the count asked for", async () => {
-    const { walk, requests } = await enrolled();
-    // The repeater fits 14 rows of 4-byte prefixes in a packet; 20 were asked for.
-    const r = await walk({ pageSize: 20 });
-    expect(r).toMatchObject({ total: 18, complete: true, pages: 2 });
-    expect(requests).toEqual([0, 14]);
+    // By the rows a page holds, not by the count asked for: 14 rows of 4-byte prefixes fit in a
+    // packet; 20 were asked for.
+    expect(await walk({ pageSize: 20 })).toMatchObject({ total: 18, complete: true, pages: 2 });
+    expect(requests.splice(0)).toEqual([0, 14]);
+
+    const rest = await walk({ pageSize: 8, offset: 8 });
+    expect(rest).toMatchObject({ total: 18, offset: 8, complete: true });
+    expect(rest.rows).toHaveLength(10);
+    expect(requests).toEqual([8, 16]);
+
+    const text = (await rt.execute(
+      node.publicKey,
+      { kind: "cli", command: "neighbors" },
+      AbortSignal.timeout(10_000),
+    )) as string;
+    const cli = parseNeighboursCli(text);
+    const all = new Set(r.rows.map((x) => x.prefix));
+    expect(cli.length).toBeGreaterThan(0);
+    expect(cli.length).toBeLessThan(18);
+    for (const row of cli) expect(all.has(row.prefix)).toBe(true);
   });
 
   it("asks again for a page whose reply was lost", async () => {
@@ -217,14 +231,6 @@ describe("reading a neighbor table", () => {
     await expect(walk({ pageSize: 8 })).rejects.toMatchObject({ code: "timeout" });
   }, 30_000);
 
-  it("resumes from an offset", async () => {
-    const { walk, requests } = await enrolled();
-    const r = await walk({ pageSize: 8, offset: 8 });
-    expect(r).toMatchObject({ total: 18, offset: 8, complete: true });
-    expect(r.rows).toHaveLength(10);
-    expect(requests).toEqual([8, 16]);
-  });
-
   it("reads again from the start when a neighbor is heard during the walk", async () => {
     let heard = false;
     const ctx: { transport?: { kind: "simulated"; seed: string; repeaters: number }; key?: string } = {};
@@ -243,19 +249,5 @@ describe("reading a neighbor table", () => {
     expect(r.rows).toHaveLength(19);
     expect(requests.slice(0, 3)).toEqual([0, 8, 16]);
     expect(requests[3]).toBe(0);
-  });
-
-  it("answers the CLI with only what fits in one reply", async () => {
-    const { rt, node, walk } = await enrolled();
-    const text = (await rt.execute(
-      node.publicKey,
-      { kind: "cli", command: "neighbors" },
-      AbortSignal.timeout(10_000),
-    )) as string;
-    const cli = parseNeighboursCli(text);
-    const all = new Set((await walk()).rows.map((x) => x.prefix));
-    expect(cli.length).toBeGreaterThan(0);
-    expect(cli.length).toBeLessThan(18);
-    for (const row of cli) expect(all.has(row.prefix)).toBe(true);
   });
 });

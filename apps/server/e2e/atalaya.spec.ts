@@ -42,15 +42,20 @@ test.afterEach(async ({}, info) => {
 /** What axe found, on every page and dialog of the story; the last test expects none. */
 const barriers = new Set<string>();
 
-async function accessible(within = "html") {
-  const { violations } = await new AxeBuilder({ page })
-    .include(within)
-    .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
-    .analyze();
+async function accessible(within = "html", check: "everything" | "colors" = "everything") {
+  // Legacy mode leaves out frames from other sites, and takes half the time. There are none.
+  expect(page.frames()).toHaveLength(1);
+  const axe = new AxeBuilder({ page }).setLegacyMode(true).include(within);
+  if (check === "colors") axe.withRules(["color-contrast", "link-in-text-block"]);
+  else axe.withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]);
+  const { violations } = await axe.analyze();
   const { pathname, search } = new URL(page.url());
+  const theme = await page.locator("html").getAttribute("data-theme");
   for (const v of violations)
     for (const n of v.nodes)
-      barriers.add(`${v.id} at ${pathname}${search}: ${n.target.join(" ")} ${n.html} ${n.failureSummary}`);
+      barriers.add(
+        `${v.id} at ${pathname}${search} (${theme}): ${n.target.join(" ")} ${n.html} ${n.failureSummary}`,
+      );
 }
 
 test("signs in, and says what is wrong when it cannot", async () => {
@@ -131,7 +136,6 @@ test("adds an edge with a simulated radio", async () => {
   await page.getByRole("button", { name: "Add and test" }).click();
   await page.getByRole("button", { name: /^Confirm radio/ }).click();
   await expect(page.getByText("Connected", { exact: true }).first()).toBeVisible();
-  await accessible();
 });
 
 test("adds a repeater, and keeps what was typed when that fails", async () => {
@@ -164,29 +168,24 @@ test("adds a repeater, and keeps what was typed when that fails", async () => {
   await expect(page.getByText("Ready", { exact: true }).first()).toBeVisible({ timeout: 40_000 });
 });
 
-test("changes a setting and reads it back", async () => {
-  await page.goto(`${repeaterPath}?tab=settings`);
-  const name = page.getByLabel("Name", { exact: true });
-  await expect(name).toBeVisible({ timeout: 40_000 });
-  await accessible();
-  await name.fill("Hilltop East");
-  await page.getByRole("button", { name: "Save changes" }).click();
-  await accessible();
-  await page.getByRole("button", { name: "Apply 1 change" }).click();
-  await expect(page.getByRole("heading", { level: 1, name: "Hilltop East" })).toBeVisible({
-    timeout: 40_000,
-  });
-});
-
-test("keeps edits in every tab of Device Settings, and saves them together", async () => {
+test("keeps edits in every tab of Device Settings, saves them together and reads them back", async () => {
   const tab = (name: string) => page.getByRole("tab", { name: new RegExp(`^${name}`) });
+  const name = page.getByLabel("Name", { exact: true });
   await page.goto(`${repeaterPath}?tab=settings`);
+  await expect(name).toBeVisible({ timeout: 40_000 });
   await expect(tab("General")).toHaveAttribute("aria-selected", "true");
   await tab("Timing").click();
   await expect(page).toHaveURL(/section=timing/);
   await tab("General").click();
   await expect(page).toHaveURL(/section=general/);
+  await name.fill("Hilltop East");
+  await expect(tab("General")).toHaveAccessibleName("General 1 unsaved change");
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page.getByRole("button", { name: "Apply 1 change" })).toBeVisible();
+  await accessible();
+  await page.getByRole("button", { name: "Back to editing" }).click();
   await page.getByLabel("Latitude").fill("200");
+  await page.getByLabel("Longitude").fill("-97.22893");
   // With edits to lose, switching asks nothing of the server, which may be out of reach.
   await page.context().setOffline(true);
   await tab("Routing").click();
@@ -197,29 +196,31 @@ test("keeps edits in every tab of Device Settings, and saves them together", asy
   await region.fill("kept-region");
   await tab("Radio").click();
   await expect(region).toBeHidden();
-  await expect(tab("General")).toHaveAccessibleName("General 1 unsaved change");
+  await expect(tab("General")).toHaveAccessibleName("General 3 unsaved changes");
   await expect(tab("Routing")).toHaveAccessibleName("Routing 2 unsaved changes");
   await page.context().setOffline(false);
   await accessible();
 
   // One review for all of them, wherever it is opened. A refused value opens its tab.
   await page.getByRole("button", { name: "Save changes" }).click();
-  await expect(page.getByRole("heading", { name: "Review 3 changes" })).toBeFocused();
-  await page.getByRole("button", { name: "Apply 3 changes" }).click();
+  await expect(page.getByRole("heading", { name: "Review 5 changes" })).toBeFocused();
+  await page.getByRole("button", { name: "Apply 5 changes" }).click();
   await expect(tab("General")).toHaveAttribute("aria-selected", "true");
-  await expect(tab("General")).toHaveAccessibleName("General 1 unsaved change, not accepted");
+  await expect(tab("General")).toHaveAccessibleName("General 3 unsaved changes, not accepted");
   await expect(page.getByLabel("Latitude")).toHaveAttribute("aria-invalid", "true");
   await accessible();
 
-  await page.getByLabel("Latitude").fill("12.5");
+  // The repeater prints these coordinates as 33.0000686 and -97.2289276.
+  await page.getByLabel("Latitude").fill("33.00007");
   await tab("Routing").click();
   await expect(region).toHaveValue("kept-region");
-  await page.getByRole("button", { name: "Apply 3 changes" }).click();
+  await page.getByRole("button", { name: "Apply 5 changes" }).click();
   // Switching while the change runs does not lose the news that it is done.
   await tab("History").click();
   await expect(page).toHaveURL(/section=history/);
   await expect(page.getByText(/^Airtime factor: 1 → 2$/).first()).toBeVisible({ timeout: 40_000 });
   await expect(page.getByText("A change is being applied. Wait for it to finish.")).toHaveCount(0);
+  await expect(page.getByRole("heading", { level: 1, name: "Hilltop East" })).toBeVisible();
 
   await page.getByRole("button", { name: "Compare", exact: true }).click();
   await expect(page).toHaveURL(/from=/);
@@ -232,19 +233,11 @@ test("keeps edits in every tab of Device Settings, and saves them together", asy
   await page.keyboard.press("ArrowRight");
   await expect(tab("Routing")).toHaveAttribute("aria-selected", "true");
   await expect(page.getByLabel("Airtime factor")).toHaveValue("2");
-});
 
-test("shows coordinates as entered, also after a re-read", async () => {
-  // The repeater prints these as 33.0000686 and -97.2289276.
-  await page.goto(`${repeaterPath}?tab=settings`);
-  await page.getByLabel("Latitude").fill("33.00007");
-  await page.getByLabel("Longitude").fill("-97.22893");
-  await page.getByRole("button", { name: "Save changes" }).click();
-  await page.getByRole("button", { name: "Apply 2 changes" }).click();
-  // "Last change" lists each setting with what became of it.
+  // "Last change" lists each setting with what became of it. Coordinates stay as entered, also after
+  // a re-read.
   for (const change of [/^Latitude.* → 33\.00007\s*Applied$/, /^Longitude.* → -97\.22893\s*Applied$/])
-    await expect(page.getByRole("listitem").filter({ hasText: change })).toBeVisible({ timeout: 40_000 });
-
+    await expect(page.getByRole("listitem").filter({ hasText: change })).toBeVisible();
   const db = new pg.Client({ connectionString: stack.databaseUrl });
   await db.connect();
   try {
@@ -257,6 +250,7 @@ test("shows coordinates as entered, also after a re-read", async () => {
     await db.end();
   }
   await page.reload();
+  await tab("General").click();
   await expect(page.getByLabel("Latitude")).toHaveValue("33.00007");
   await expect(page.getByLabel("Longitude")).toHaveValue("-97.22893");
 });
@@ -374,21 +368,7 @@ test("sends a command, and asks before a dangerous one", async () => {
   await page.getByRole("button", { name: "Cancel" }).click();
 });
 
-test("asks in its own dialog, which the keyboard can leave", async () => {
-  await page.goto(edgePath);
-  const rotate = page.getByRole("button", { name: "Rotate key" });
-  await rotate.click();
-  const dialog = page.getByRole("alertdialog", { name: "Create a new key for Test edge?" });
-  await expect(dialog).toBeVisible();
-  await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
-  await accessible();
-  await page.keyboard.press("Escape");
-  await expect(dialog).toBeHidden();
-  await expect(rotate).toBeFocused();
-  await expect(page.getByText("Online", { exact: true }).first()).toBeVisible();
-});
-
-test("says when an edge is out of date", async () => {
+test("says when an edge is out of date, and asks before a new key in its own dialog", async () => {
   const db = new pg.Client({ connectionString: stack.databaseUrl });
   await db.connect();
   const setProtocol = (v: number) => db.query("UPDATE edges SET protocol_version = $1", [v]);
@@ -416,6 +396,18 @@ test("says when an edge is out of date", async () => {
   }
   await page.reload();
   await expect(page.getByText(/This edge is/)).toHaveCount(0);
+
+  // The keyboard can leave the dialog, and nothing has happened.
+  const rotate = page.getByRole("button", { name: "Rotate key" });
+  await rotate.click();
+  const dialog = page.getByRole("alertdialog", { name: "Create a new key for Test edge?" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
+  await accessible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(rotate).toBeFocused();
+  await expect(page.getByText("Online", { exact: true }).first()).toBeVisible();
 });
 
 test("lists notifications, and counts the new ones", async () => {
@@ -452,7 +444,7 @@ test("remembers the browser's time zone and locale, for notifications", async ()
   }
 });
 
-test("writes dates and numbers as the person chose", async () => {
+test("writes dates and numbers, and colors every page, as the person chose", async () => {
   await page.goto("/settings/account");
   await expect(page.getByLabel("Dates and numbers")).toHaveValue("");
   await page.getByLabel("Dates and numbers").selectOption("de-DE");
@@ -468,6 +460,15 @@ test("writes dates and numbers as the person chose", async () => {
   await expect(page.getByText(/could not be reached/)).toBeVisible();
   await expect(page.getByLabel("Dates and numbers")).toHaveValue("de-DE");
   await page.unroute("**/*");
+
+  // At once, and on the pages the server sends from then on. Light stays, for the checks below.
+  for (const theme of ["dark", "light"]) {
+    await page.getByRole("radio", { name: theme === "light" ? /^Light/ : /^Dark/ }).click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    await expect(page.locator("[aria-busy=true]")).toHaveCount(0);
+    await page.reload();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+  }
 });
 
 /** Every page of the story, once there is an edge and a repeater. */
@@ -487,23 +488,18 @@ const paths = () => [
   edgePath,
 ];
 
-test("every page passes the accessibility checks, light and dark", async () => {
-  test.setTimeout(180_000);
-  for (const colorScheme of ["light", "dark"] as const) {
-    await page.goto("/settings/account");
-    await page.getByRole("radio", { name: colorScheme === "light" ? /^Light/ : /^Dark/ }).click();
-    await expect(page.locator("html")).toHaveAttribute("data-theme", colorScheme);
-    await expect(page.locator("[aria-busy=true]")).toHaveCount(0);
-    for (const path of paths()) {
-      const response = await page.goto(path);
-      expect(response?.status(), path).toBe(200);
-      await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
-      await accessible();
-    }
-  }
-});
+/** Switches the open page's colors, as the theme picker does, and waits until they have changed. */
+async function colors(theme: "light" | "dark") {
+  await page.evaluate(async (t) => {
+    document.documentElement.dataset.theme = t;
+    // Only transitions: some animations never end.
+    const changing = document.getAnimations().filter((a) => a instanceof CSSTransition);
+    await Promise.allSettled(changing.map((a) => a.finished));
+  }, theme);
+}
 
-test("fits a phone, with nothing to scroll sideways", async () => {
+test("every page passes the accessibility checks, light and dark, and fits a phone", async () => {
+  test.setTimeout(180_000);
   // With a reading, the Telemetry page has charts.
   const db = new pg.Client({ connectionString: stack.databaseUrl });
   await db.connect();
@@ -514,17 +510,29 @@ test("fits a phone, with nothing to scroll sideways", async () => {
     [repeaterPath.split("/").at(-1)],
   );
   await db.end();
-  await page.setViewportSize({ width: 320, height: 640 });
   const tooWide: string[] = [];
   for (const path of paths()) {
-    await page.goto(path);
+    const response = await page.goto(path);
+    expect(response?.status(), path).toBe(200);
     await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
-    const over = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+    await accessible();
+    // The same page in other colors: the rest of the checks would find the same again.
+    await colors("dark");
+    await accessible("html", "colors");
+    await page.setViewportSize({ width: 320, height: 640 });
+    // Charts take their new width a frame later.
+    const over = await page.evaluate(async () => {
+      for (let i = 0; i < 3; i++) await new Promise((r) => requestAnimationFrame(r));
+      return document.documentElement.scrollWidth - window.innerWidth;
+    });
     if (over > 0) tooWide.push(`${path} by ${over}px`);
+    await page.setViewportSize({ width: 1280, height: 720 });
   }
   expect.soft(tooWide).toEqual([]);
 
   // Regions three deep: each name keeps a readable width, and no control covers another.
+  await page.setViewportSize({ width: 320, height: 640 });
   await page.goto(`${repeaterPath}?tab=settings&section=routing`);
   const regions = page.getByRole("list", { name: "Region scopes" });
   await page.getByRole("button", { name: "Add region", exact: true }).click();
@@ -564,7 +572,7 @@ test("fits a phone, with nothing to scroll sideways", async () => {
   await page.setViewportSize({ width: 1280, height: 720 });
 });
 
-test("folds a repeater's sections into a drop-down on a phone", async () => {
+test("folds a repeater's sections and the main menu away on a phone", async () => {
   const db = new pg.Client({ connectionString: stack.databaseUrl });
   await db.connect();
   const rename = (name: string) =>
@@ -572,25 +580,36 @@ test("folds a repeater's sections into a drop-down on a phone", async () => {
   // As long as a name can be, with nowhere to break.
   const long = "KYBRKCRSRPRMASL239NORTHRIDGE001";
   const column = page.getByRole("region", { name: "Repeaters" });
-  const menu = page.getByRole("button", { name: /^Section:/ });
+  const sections = page.getByRole("button", { name: /^Section:/ });
+  const button = page.getByRole("button", { name: "Open menu" });
+  const beside = page.getByRole("navigation", { name: "Main" });
+  const menu = page.getByRole("dialog", { name: "Menu" });
   const height = async (l: Locator) => (await l.boundingBox())!.height;
   try {
     await rename(long);
     await page.goto(`${repeaterPath}?tab=telemetry`);
     await expect(column.getByRole("link", { name: "Paths" })).toBeVisible();
-    await expect(menu).toBeHidden();
+    await expect(sections).toBeHidden();
+    await expect(beside).toBeVisible();
+    await expect(button).toBeHidden();
     expect(await height(column.getByText(long))).toBeLessThan(40);
 
-    await page.setViewportSize({ width: 375, height: 667 });
-    await expect(menu).toHaveText("Section: Telemetry");
+    await page.setViewportSize({ width: 320, height: 640 });
+    await expect(button).toBeVisible();
+    await expect(beside).toBeHidden();
+    await expect(sections).toHaveText("Section: Telemetry");
     await expect(column.getByRole("link", { name: "Paths" })).toBeHidden();
-    expect(await height(column)).toBeLessThan(80);
+    // One row for the menu, bell and account, and one for the repeater's sections.
+    const rows = (await column.boundingBox())!;
+    expect(rows.height).toBeLessThan(80);
+    expect(rows.y).toBeLessThan(60);
+    expect(rows.y + rows.height).toBeLessThan(125);
     const heading = page.getByRole("heading", { level: 1, name: long });
     expect(await heading.evaluate((h) => h.scrollWidth - h.clientWidth)).toBe(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBe(0);
 
     await accessible();
-    await menu.click();
+    await sections.click();
     const list = page.getByRole("menu");
     await expect(list.getByRole("menuitem", { name: "Telemetry" })).toHaveAttribute("aria-current", "page");
     expect(await height(list.getByText(long))).toBeLessThan(30);
@@ -599,35 +618,9 @@ test("folds a repeater's sections into a drop-down on a phone", async () => {
     await accessible('[role="menu"]');
     await list.getByRole("menuitem", { name: "Paths" }).click();
     await expect(page).toHaveURL(/tab=paths/);
-    await expect(menu).toHaveText("Section: Paths");
+    await expect(sections).toHaveText("Section: Paths");
     await expect(list).toBeHidden();
     await expect(page.getByRole("heading", { level: 2, name: "Paths", exact: true })).toBeVisible();
-
-    await column.getByRole("link", { name: "All repeaters" }).click();
-    await expect(page).toHaveURL(stack.url + "/");
-  } finally {
-    await rename("Hilltop East");
-    await db.end();
-    await page.setViewportSize({ width: 1280, height: 720 });
-  }
-});
-
-test("opens the main menu from the top bar on a phone", async () => {
-  const button = page.getByRole("button", { name: "Open menu" });
-  const beside = page.getByRole("navigation", { name: "Main" });
-  const menu = page.getByRole("dialog", { name: "Menu" });
-  await page.goto(`${repeaterPath}?tab=telemetry`);
-  await expect(beside).toBeVisible();
-  await expect(button).toBeHidden();
-  try {
-    await page.setViewportSize({ width: 320, height: 640 });
-    await expect(button).toBeVisible();
-    await expect(beside).toBeHidden();
-    // One row for the menu, bell and account, and one for the repeater's sections.
-    const column = (await page.getByRole("region", { name: "Repeaters" }).boundingBox())!;
-    expect(column.y).toBeLessThan(60);
-    expect(column.y + column.height).toBeLessThan(125);
-    await accessible();
 
     await button.click();
     await expect(menu.getByRole("link", { name: "Equipment" })).toHaveAttribute("aria-current", "page");
@@ -653,9 +646,14 @@ test("opens the main menu from the top bar on a phone", async () => {
     await button.click();
     await expect(menu).toBeVisible();
     await page.goBack();
-    await expect(page).toHaveURL(/tab=telemetry/);
+    await expect(page).toHaveURL(/tab=paths/);
     await expect(menu).toBeHidden();
+
+    await column.getByRole("link", { name: "All repeaters" }).click();
+    await expect(page).toHaveURL(stack.url + "/");
   } finally {
+    await rename("Hilltop East");
+    await db.end();
     await page.setViewportSize({ width: 1280, height: 720 });
   }
 });
@@ -826,7 +824,6 @@ test("shows the radio of a MeshCore device that connects by itself, with nothing
   await radio.getByRole("button", { name: "Save", exact: true }).click();
   await expect(radio.getByText("Publishing as AUS")).toBeVisible();
   await expect(radio.getByText("· connected")).toBeVisible();
-  await accessible();
 
   // Removed by its owner, it comes back only when they say so.
   await radio.getByRole("button", { name: "Disable" }).click();
