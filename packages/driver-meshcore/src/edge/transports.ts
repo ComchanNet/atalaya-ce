@@ -17,6 +17,33 @@ export const TRANSPORT_OPEN = "atalaya:transport-open";
 /** Emitted when the byte stream fails. Carries an Error. */
 export const TRANSPORT_ERROR = "atalaya:transport-error";
 
+/** How long the port must be quiet before the radio is asked anything, and how long to wait for that. */
+const QUIET_MS = 150;
+const SETTLE_MS = 1_000;
+
+/**
+ * Until the returned promise settles, `heard` is to be called for what arrives. A radio on USB reports what
+ * it hears even while nobody reads, until its buffer is full. The last of those frames is cut off, and would
+ * swallow the first answer.
+ */
+function settled(): { heard: () => void; quiet: Promise<void> } {
+  let heard = () => {};
+  const quiet = new Promise<void>((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      clearTimeout(limit);
+      resolve();
+    };
+    const limit = setTimeout(done, SETTLE_MS);
+    let timer = setTimeout(done, QUIET_MS);
+    heard = () => {
+      clearTimeout(timer);
+      timer = setTimeout(done, QUIET_MS);
+    };
+  });
+  return { heard, quiet };
+}
+
 export class UsbCompanion extends SerialConnection {
   override onFrameReceived(frame: Uint8Array | number[]): void {
     if (OWN_FRAMES.has(frame[0] ?? -1)) return void this.emit("rx", frame);
@@ -33,13 +60,19 @@ export class UsbCompanion extends SerialConnection {
     const { SerialPort } = await import("serialport");
     const port = new SerialPort({ path: this.path, baudRate: 115200, autoOpen: false });
     this.#port = port;
-    port.on("data", (data: Buffer) => void this.onDataReceived(data));
+    let stale: (() => void) | undefined;
+    port.on("data", (data: Buffer) => (stale ? stale() : void this.onDataReceived(data)));
     port.on("error", (err: Error) => this.emit(TRANSPORT_ERROR, err));
     port.on("close", () => this.onDisconnected());
     port.open((err) => {
       if (err) return this.emit(TRANSPORT_ERROR, err);
       this.emit(TRANSPORT_OPEN);
-      void this.onConnected();
+      const { heard, quiet } = settled();
+      stale = heard;
+      void quiet.then(() => {
+        stale = undefined;
+        if (port.isOpen) void this.onConnected();
+      });
     });
   }
 

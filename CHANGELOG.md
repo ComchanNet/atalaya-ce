@@ -189,6 +189,8 @@ commits; its notes start with the section here headed with that version.
 - Settings and Connected radios show the version the server runs.
 - A new edge's key is shown with a choice of ways to start the edge: the `docker run` command, or a
   Docker Compose file to copy and paste.
+- A radio on USB that had been left unread no longer fails its test or its first connection: the edge drops
+  what waited in the port before it asks the radio anything.
 
 ### Deployment
 
