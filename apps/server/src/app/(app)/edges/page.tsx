@@ -1,5 +1,5 @@
 import { edges, radios } from "@atalaya/db";
-import type { TransportConfig } from "@atalaya/protocol";
+import type { RadioInfo, TransportConfig } from "@atalaya/protocol";
 import { asc, desc, eq, inArray } from "drizzle-orm";
 import type { Metadata } from "next";
 import Link from "next/link";
@@ -129,6 +129,9 @@ export default async function ConnectedRadiosPage() {
                           {transportLabel(r.transportConfig as TransportConfig)}
                         </span>
                         <span className="ml-auto flex gap-1.5">
+                          {(r.selfInfo as RadioInfo | null)?.update?.version && r.status === "active" ? (
+                            <Badge variant="primary">New firmware</Badge>
+                          ) : null}
                           <RadioStatusBadge status={r.status} />
                           {r.status === "active" && isOnline ? <LinkBadge state={r.linkStatus} /> : null}
                         </span>

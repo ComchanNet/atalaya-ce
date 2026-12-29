@@ -30,6 +30,8 @@ export const FIRMWARE_EDGE_PROTOCOL_VERSION = 7;
 export const DEVICE_FEATURES = {
   /** Commands to other nodes, and reports of the nodes it hears. */
   nodes: "nodes",
+  /** The `update` operation: it installs newer firmware that it found itself. */
+  update: "update",
 } as const;
 /**
  * Counts the edge changes worth an upgrade that the protocol version does not show, such as a fix

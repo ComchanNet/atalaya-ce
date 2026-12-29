@@ -26,6 +26,7 @@ const deviceAction = (run: (c: Ctx, radioId: string) => Promise<unknown>, done: 
 export const readDeviceAction = deviceAction(svc.readDevice, "Reading the settings.");
 export const checkDeviceAction = deviceAction(svc.checkDevice, "Asking the device.");
 export const restartDeviceAction = deviceAction(svc.restartDevice, "Restarting the device.");
+export const updateDeviceAction = deviceAction(svc.updateDevice, "Updating the device.");
 
 export async function applyDeviceConfigAction(input: {
   radioId: string;

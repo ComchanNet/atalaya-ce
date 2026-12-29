@@ -37,6 +37,11 @@ commits; its notes start with the section here headed with that version.
   Wi-Fi settings, its MQTT observer and CLI on tabs, and a restart. Changes are read back, and risky
   ones ask for the radio's name first. Only the edge's owner can do this. The device's own
   `set atalaya.self` limits Atalaya to reading it, or to nothing.
+- **It can be updated from there too.** The device looks for newer firmware a few minutes after it
+  connects and then every six hours. Its page says when there is some, and **Update now** has the device
+  download and install it, which takes it offline for about two minutes. The page follows along, and says why
+  when it did not work. A new notification, **New firmware for a device**, tells you without opening the
+  page; it is off until you turn it on. Firmware you built yourself does not update itself.
 - **So is a radio attached to a computer's edge**, over USB or TCP, when its firmware takes CLI commands
   from the app (companion protocol 14 or later): the same status, settings, CLI and restart. Upgrade the
   edge for it. A radio with older firmware keeps the page it had.

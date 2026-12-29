@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import pg from "pg";
+import type { RadioInfo } from "@atalaya/protocol";
 import { companionConsole, heltecV4 } from "../test/simulated-device";
 import { startStack, type Stack } from "./stack";
 
@@ -717,7 +718,8 @@ test("shows the radio of a MeshCore device that connects by itself, with nothing
 
   // The page follows by itself: nobody presses anything.
   const device = companionConsole();
-  stack.startDevice(apiKey, heltecV4(randomBytes(32).toString("hex")), device.answer);
+  const v4 = heltecV4(randomBytes(32).toString("hex"));
+  let connection = stack.startDevice(apiKey, v4, device.answer);
   const radio = page.getByRole("region", { name: "Ridge companion" });
   await expect(radio.getByText("Connected", { exact: true })).toBeVisible();
   await expect(radio.getByText(/Heltec V4 OLED · firmware 1\.19\.0/)).toBeVisible();
@@ -877,6 +879,48 @@ test("shows the radio of a MeshCore device that connects by itself, with nothing
   await save.click();
   await expect(radio.getByText("Off: this radio publishes nothing.")).toBeVisible();
   await expect(roof).not.toBeChecked();
+
+  // It finds newer firmware for itself, and installs it when asked: once it fails, then it works.
+  const shot = async (name: string) => {
+    if (!process.env.SHOTS) return;
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.screenshot({ path: `${process.env.SHOTS}/update-${name}.png` });
+  };
+  const comeBack = async (firmware: string, update: NonNullable<RadioInfo["update"]>) => {
+    connection.stop();
+    await connection.closed;
+    const now = { features: ["nodes", "update"], radio: { ...v4.radio, firmware, update } };
+    connection = stack.startDevice(apiKey, { ...v4, ...now }, device.answer);
+  };
+  const found = { checkedAt: Date.now(), version: "1.20.0" };
+  await comeBack("1.19.0", found);
+  await expect(own.getByText("Firmware 1.20.0 is available.")).toBeVisible();
+  await accessible();
+  await shot("available");
+  await page.setViewportSize({ width: 320, height: 640 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.goto("/edges");
+  await expect(page.getByText("New firmware", { exact: true })).toBeVisible();
+  await page.goto(devicePath);
+  await own.getByRole("button", { name: "Update now" }).click();
+  await shot("asked");
+  await page.getByRole("alertdialog").getByRole("button", { name: "Update now" }).click();
+  await expect(own.getByText("Installing 1.20.0.")).toBeVisible();
+  await expect(own.getByRole("button", { name: "Restart", exact: true })).toBeDisabled();
+  await shot("installing");
+  await comeBack("1.19.0", { ...found, failed: "manifest HTTP 404" });
+  await expect(own.getByText(/The update to 1\.20\.0 did not work\. manifest HTTP 404/)).toBeVisible();
+  await accessible();
+  await shot("failed");
+  await own.getByRole("button", { name: "Try again" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Try again" }).click();
+  await expect(own.getByText("Installing 1.20.0.")).toBeVisible();
+  await comeBack("1.20.0", { checkedAt: Date.now() });
+  await expect(own.getByText("The device now runs 1.20.0.")).toBeVisible();
+  expect(device.updates()).toBe(2);
+  await accessible();
+  await shot("updated");
 
   // Removed by its owner, it comes back only when they say so.
   await radio.getByRole("button", { name: "Disable" }).click();

@@ -63,6 +63,21 @@ export const radioSettingsSchema = z.object({
 });
 export type RadioSettings = z.infer<typeof radioSettingsSchema>;
 
+/** What a radio that fetches its own firmware knows about newer firmware. It looks by itself. */
+export const firmwareUpdateSchema = z.object({
+  /** Newer firmware than it runs. Absent: it found none, or has not looked yet. */
+  version: z.string().max(64).optional(),
+  /** That one can only be installed with a cable. */
+  cable: z.boolean().optional(),
+  /** When it last got an answer, in ms since 1970. */
+  checkedAt: z.number().int().positive().optional(),
+  /** Why it could not look the last time. */
+  checkError: z.string().max(200).optional(),
+  /** Why the last update did not happen, until it restarts or tries again. */
+  failed: z.string().max(200).optional(),
+});
+export type FirmwareUpdate = z.infer<typeof firmwareUpdateSchema>;
+
 export const radioInfoSchema = z.object({
   publicKey: z.string().regex(/^[0-9a-f]{64}$/),
   name: z.string().max(64),
@@ -88,6 +103,8 @@ export const radioInfoSchema = z.object({
    * the edge is older than this.
    */
   cli: z.boolean().optional(),
+  /** Absent: it does not fetch its own firmware. */
+  update: firmwareUpdateSchema.optional(),
   /** Why a setting the server asked for could not be set. */
   settingsError: z.string().max(200).optional(),
 });
@@ -217,6 +234,17 @@ export const operationSchema = z.discriminatedUnion("kind", [
     retry,
   }),
   z.object({ kind: z.literal("reboot"), retry }),
+  /**
+   * Radio-level, only for a device with the `update` feature: install the newest firmware and
+   * restart. The device answers first, and is then away for a minute or more. `from` and `to` are for
+   * the record: what it ran and what its owner was offered. It may find something newer by then.
+   */
+  z.object({
+    kind: z.literal("update"),
+    from: z.string().max(64).optional(),
+    to: z.string().max(64).optional(),
+    retry,
+  }),
   /** Radio-level: refresh the radio's contact list. Needs no target. */
   z.object({ kind: z.literal("discover"), retry }),
 ]);

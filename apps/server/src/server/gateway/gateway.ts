@@ -12,6 +12,7 @@ import {
   CONFIRMED,
   DEVICE_FEATURES,
   type EdgeDevice,
+  type FirmwareUpdate,
   ENROL_PROTOCOL_VERSION,
   encode,
   HEARTBEAT_INTERVAL_MS,
@@ -25,6 +26,7 @@ import {
   type MessageType,
   type Operation,
   type Payload,
+  type RadioInfo,
   type RadioObserver,
   type RadioSettings,
   type SyncedRadio,
@@ -55,6 +57,7 @@ import { onTrustReport } from "../services/repeaters";
 import { onDeviceRadioConnected } from "../services/radio-device";
 import { settleCommand, unsettledCommands } from "../services/settle";
 import { edgeConnected, edgeDisconnected, radioLinkChanged } from "../notifications/alerts";
+import { emit } from "../notifications/queue";
 import { pendingRoute, recordCommandRoute } from "../services/routes";
 import { edgeKeyMatches, parseEdgeKey } from "./keys";
 
@@ -595,10 +598,41 @@ export function createGateway(deps: GatewayDeps): Gateway {
           ),
         );
     void notify(c, { kind: "radio", id: s.radioId, edgeId: c.edgeId });
+    if (s.info?.update?.version && c.device) void tellOfUpdate(c, s.radioId, s.info.update);
     if (s.state === "connected" && (c.device || s.info?.cli))
       void onDeviceRadioConnected(db, redis, s.radioId).catch((err: Error) =>
         log.warn({ radioId: s.radioId, err: err.message }, "could not read the radio's settings"),
       );
+  }
+
+  /** The device found newer firmware. It says so on each connection; its owner hears once. */
+  async function tellOfUpdate(c: Connection, radioId: string, { version, cable }: FirmwareUpdate) {
+    try {
+      const [radio] = await db
+        .select({ name: radios.name, selfInfo: radios.selfInfo })
+        .from(radios)
+        .where(and(eq(radios.id, radioId), eq(radios.edgeId, c.edgeId)));
+      if (!radio) return;
+      const firmware = (radio.selfInfo as RadioInfo | null)?.firmware;
+      await emit(
+        redis,
+        {
+          event: "radio.update_available",
+          resource: { type: "radio", id: radioId },
+          details: {
+            radioName: radio.name,
+            edgeId: c.edgeId,
+            version: version!,
+            cable: !!cable,
+            ...(firmware ? { firmware } : {}),
+          },
+          dedupKey: `radio.update_available:radio:${radioId}:${version}`,
+        },
+        log,
+      );
+    } catch (err) {
+      log.warn({ radioId, err: (err as Error).message }, "could not tell of newer firmware");
+    }
   }
 
   async function setLink(

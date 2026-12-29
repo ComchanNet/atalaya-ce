@@ -550,6 +550,7 @@ describe("MeshCore safety", () => {
       expect(meshcore.repeatable(op)).toBe(true);
     for (const op of [
       { kind: "reboot" },
+      { kind: "update" },
       { kind: "cli", command: "reboot" },
       { kind: "cli", command: " Erase" },
       { kind: "cli", command: "start ota" },
@@ -835,7 +836,7 @@ describe("a device that runs the edge itself", () => {
       "poweroff",
     ])
       expect([line, meshcore.classifyCli(line, ctx)]).toEqual([line, "dangerous"]);
-    for (const line of ["gps", "memory", "get wifi.status", "ver"])
+    for (const line of ["gps", "memory", "get wifi.status", "ver", "ota check"])
       expect([line, meshcore.classifyCli(line, ctx)]).toEqual([line, "read"]);
     expect(meshcore.classifyCli("gps on", ctx)).toBe("write");
     expect(meshcore.cliTouches("gps on", ctx)).toEqual(["gps"]);

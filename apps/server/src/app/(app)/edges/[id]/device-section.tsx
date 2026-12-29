@@ -1,5 +1,6 @@
 import { commands, type radios } from "@atalaya/db";
 import type { ConfigFieldDescriptor } from "@atalaya/driver-core";
+import type { EdgeDevice, RadioInfo } from "@atalaya/protocol";
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import type { ReactNode } from "react";
 import { ActionButton } from "@/components/action-button";
@@ -17,6 +18,7 @@ import {
   deviceCliLog,
   deviceConfigOf,
   deviceStatusOf,
+  deviceUpdate,
   isApplying,
   lastReadError,
   lastRestart,
@@ -27,16 +29,20 @@ import { viewerTimeFormat } from "@/server/time-zone";
 import { CliConsole } from "../../repeaters/[id]/cli-console";
 import { SettingsForm, type FieldView } from "../../repeaters/[id]/settings-form";
 import { checkDeviceAction, readDeviceAction, restartDeviceAction } from "../device-actions";
+import { UpdateNotice } from "./update-notice";
 
 const TIME: Intl.DateTimeFormatOptions = { hour: "2-digit", minute: "2-digit", second: "2-digit" };
 
 /** A radio managed as itself (services/radio-device.ts): its status, settings, a console and a restart. */
 export async function DeviceSection({
   radio,
+  device,
   online,
   observer,
 }: {
   radio: typeof radios.$inferSelect;
+  /** What the edge says of the device it runs on. Null: the radio is attached to a computer's edge. */
+  device: EdgeDevice | null;
   online: boolean;
   /** Which MQTT brokers it publishes to, on a tab of its own. */
   observer: ReactNode;
@@ -44,9 +50,10 @@ export async function DeviceSection({
   const user = await requireUser();
   const plan = await radioPlan(db(), radio);
   if (!plan) return null;
-  const [log, restartedAt, digits, timeFmt, running] = await Promise.all([
+  const [log, restartedAt, update, digits, timeFmt, running] = await Promise.all([
     deviceCliLog({ db: db(), redis: redis(), userId: user.id }, radio.id),
     lastRestart(db(), radio.id),
+    deviceUpdate(db(), radio, device),
     viewerDigits(),
     viewerTimeFormat(TIME),
     db()
@@ -68,7 +75,9 @@ export async function DeviceSection({
   const reading = running.some((c) => c.kind === "config.read");
   const waiting = waitingForRestart(change, restartedAt, status);
   const fields = definitions.get(radio.technology).configFields(plan);
-  const disabled = !online || applying;
+  const updating = update?.state === "installing";
+  const disabled = !online || applying || updating;
+  const checked = (radio.selfInfo as RadioInfo | null)?.update;
   // What is only written cannot say whether the firmware has it: it does if any of its group is there.
   const has = (f: ConfigFieldDescriptor) =>
     !f.writeOnly ||
@@ -90,7 +99,11 @@ export async function DeviceSection({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="font-display text-base font-semibold">Device</h3>
         <div className="flex flex-wrap gap-2">
-          <ActionButton action={checkDeviceAction} fields={{ radioId: radio.id }} disabled={!online}>
+          <ActionButton
+            action={checkDeviceAction}
+            fields={{ radioId: radio.id }}
+            disabled={!online || updating}
+          >
             Check status
           </ActionButton>
           <ActionButton
@@ -104,7 +117,21 @@ export async function DeviceSection({
         </div>
       </div>
 
+      {update ? <UpdateNotice notice={update} radio={radio} disabled={disabled} /> : null}
       {status ? <Status status={status} digits={digits} /> : null}
+      {checked && !update ? (
+        <p className="text-xs text-muted-foreground">
+          {checked.checkError ? (
+            `The device could not look for newer firmware: ${checked.checkError}`
+          ) : checked.checkedAt ? (
+            <>
+              Its firmware is up to date. Checked <TimeAgo date={new Date(checked.checkedAt)} />
+            </>
+          ) : (
+            "The device has not looked for newer firmware yet."
+          )}
+        </p>
+      ) : null}
 
       {waiting.length ? (
         <Alert variant="info" className="flex flex-wrap items-center justify-between gap-3">

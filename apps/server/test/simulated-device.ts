@@ -123,6 +123,7 @@ export function companionConsole(over: Record<string, string> = {}) {
   const lines: string[] = [];
   let gps = "off";
   let restarts = 0;
+  let updates = 0;
   const run = (line: string): string => {
     lines.push(line);
     if (line === "ver") return "v1.19.0-observer (Build: 27 Dec 2026)";
@@ -153,11 +154,15 @@ export function companionConsole(over: Record<string, string> = {}) {
         restarts++;
         return { index, ok: true, durationMs: 1 };
       }
+      if (op.kind === "update") {
+        updates++;
+        return { index, ok: true, durationMs: 1, data: "sent" };
+      }
       if (op.kind !== "cli") return { index, ok: false, durationMs: 1, code: "unsupported", error: "No." };
       const data = run(op.command);
       return data === "Unknown command"
         ? { index, ok: false, durationMs: 1, code: "unsupported", error: data }
         : { index, ok: true, durationMs: 1, data };
     });
-  return { settings, lines, answer, restarts: () => restarts };
+  return { settings, lines, answer, restarts: () => restarts, updates: () => updates };
 }

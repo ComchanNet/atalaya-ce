@@ -409,6 +409,7 @@ export default async function EdgePage({ params }: { params: Promise<{ id: strin
             {own ? (
               <DeviceSection
                 radio={r}
+                device={device}
                 online={isOnline && r.linkStatus === "connected"}
                 observer={observer}
               />

@@ -57,6 +57,7 @@ import * as cfg from "@/server/services/config";
 import * as svc from "@/server/services/edges";
 import * as device from "@/server/services/radio-device";
 import * as reps from "@/server/services/repeaters";
+import { pendingNotifications } from "@/server/notifications/queue";
 import { startDockerEdge } from "./docker-edge";
 import { companionConsole, heltecV4, startSimulatedDevice, type SimulatedDevice } from "./simulated-device";
 
@@ -731,6 +732,72 @@ describe("a device managed as its own radio", () => {
     ]);
   });
 
+  it("is offered newer firmware, updates once, and says how that went", async () => {
+    const { edge, key, v4, console, running, radio } = await managed();
+    const notice = async () =>
+      device.deviceUpdate(db, await radioRow(radio.id), (await edgeRow(edge.id)).device);
+    const comeBack = async (before: SimulatedDevice, over: Partial<EdgeDevice>) => {
+      before.stop();
+      await before.closed;
+      const again = start(key, { ...v4, features: ["nodes", "update"], ...over }, console.answer);
+      await waitFor(() => again.received.some((m) => m.type === "radio.sync"));
+      await waitFor(async () => (await radioRow(radio.id)).linkStatus === "connected");
+      return again;
+    };
+    // Firmware that cannot update itself.
+    expect(await notice()).toBeNull();
+    await expect(device.updateDevice(ctx, radio.id)).rejects.toThrow(/cannot be updated from here/);
+
+    const found = { ...v4.radio, update: { checkedAt: Date.now(), version: "1.20.0" } };
+    let now = await comeBack(running, { radio: { ...found, update: { checkedAt: Date.now() } } });
+    await expect(device.updateDevice(ctx, radio.id)).rejects.toThrow(/no newer firmware/);
+    now = await comeBack(now, { radio: { ...found, update: { ...found.update, cable: true } } });
+    await expect(device.updateDevice(ctx, radio.id)).rejects.toThrow(/cable/);
+    now = await comeBack(now, { radio: found });
+    expect(await notice()).toEqual({ state: "available", version: "1.20.0", how: "here" });
+    // Its owner hears once, however often it connects.
+    const told = async () =>
+      (await pendingNotifications(redis)).filter(
+        (j) => j.event === "radio.update_available" && j.resource?.id === radio.id,
+      );
+    await waitFor(async () => (await told()).length > 0);
+    expect(await told()).toMatchObject([
+      { details: { radioName: "Ridge companion", firmware: "1.19.0", version: "1.20.0" } },
+    ]);
+
+    const other = { ...ctx, userId: randomUUID() };
+    await expect(device.updateDevice(other, radio.id)).rejects.toThrow(/not found/i);
+    const { id } = await device.updateDevice(ctx, radio.id);
+    await expect(device.updateDevice(ctx, radio.id)).rejects.toThrow(/being updated already/);
+    expect((await done(id)).operations).toEqual([{ kind: "update", from: "1.19.0", to: "1.20.0" }]);
+    expect(await notice()).toEqual({ state: "installing", to: "1.20.0" });
+    expect(console.updates()).toBe(1);
+
+    // It comes back with the reason, and is asked again.
+    now = await comeBack(now, { radio: { ...found, update: { ...found.update, failed: "no answer" } } });
+    await waitFor(async () => (await notice())?.state === "failed");
+    expect(await notice()).toMatchObject({ error: "no answer", retry: true });
+    await done((await device.updateDevice(ctx, radio.id)).id);
+    expect(await notice()).toMatchObject({ state: "installing" });
+
+    // It comes back with the new firmware, whose settings are read again.
+    const lines = console.lines.length;
+    now = await comeBack(now, { radio: { ...v4.radio, firmware: "1.20.0", update: {} } });
+    await waitFor(async () => (await notice())?.state === "updated");
+    expect(console.updates()).toBe(2);
+    expect(console.lines.length).toBeGreaterThanOrEqual(lines);
+    const audited = await db.select().from(auditEvents).where(eq(auditEvents.commandId, id));
+    expect(audited.map((a) => a.action)).toContain("radio.update");
+    // Out of its owner's hands: shown, not offered.
+    now = await comeBack(now, {
+      features: ["nodes"],
+      radio: { ...v4.radio, firmware: "1.20.0", update: { version: "1.21.0" } },
+    });
+    await waitFor(async () => (await notice())?.state === "available");
+    expect(await notice()).toMatchObject({ how: "console" });
+    now.stop();
+  });
+
   it("is one change at a time, and only for its owner on a device that is there", async () => {
     const { edge, running, radio } = await managed();
     const base = await config(radio.id);
@@ -779,7 +846,7 @@ describe.skipIf(!program)("the firmware's edge, as a program", () => {
     const did: string[] = [];
     child.stdout.on("data", (d: Buffer) => {
       for (const line of d.toString().trim().split("\n"))
-        (/^(ran: |slots:|restart$|air: |app: )/.test(line) ? did : states).push(line);
+        (/^(ran: |slots:|restart$|update$|air: |app: )/.test(line) ? did : states).push(line);
     });
     running.push({ stop: () => void child.kill() });
     const tell = (line: string) => void child.stdin.write(`${line}\n`);
@@ -892,6 +959,35 @@ describe.skipIf(!program)("the firmware's edge, as a program", () => {
     await waitFor(() => program.did.includes("restart"));
     await waitFor(async () => (await commandRow(restart)).status === "succeeded");
     expect(program.did.filter((s) => s === "restart")).toHaveLength(1);
+  });
+
+  it("installs the firmware it found, or says why it could not", async () => {
+    const updated = async (name: string, more: Record<string, string>) => {
+      const { edge, key } = await svc.createEdge(ctx, name);
+      const program = startProgram(key, newKey(), "Shed", "full", { ATALAYA_UPDATE: "v1.20.0", ...more });
+      const { id } = await connected(edge.id);
+      const notice = async () =>
+        device.deviceUpdate(db, (await radiosOf(edge.id))[0]!, (await edgeRow(edge.id)).device);
+      await waitFor(async () => (await notice())?.state === "available");
+      const { id: command } = await device.updateDevice(ctx, id);
+      await waitFor(() => program.did.includes("update"));
+      expect((await commandRow(command)).status).toBe("succeeded");
+      const after = await waitFor(async () => {
+        const n = await notice();
+        return n && n.state !== "installing" && n;
+      }, 20_000);
+      expect(program.did.filter((s) => s === "update")).toHaveLength(1);
+      return after;
+    };
+    expect(
+      await Promise.all([
+        updated("program 9", {}),
+        updated("program 10", { ATALAYA_UPDATE_FAILS: "manifest HTTP 404" }),
+      ]),
+    ).toMatchObject([
+      { state: "updated", firmware: "v1.20.0" },
+      { state: "failed", to: "v1.20.0", error: "manifest HTTP 404", retry: true },
+    ]);
   });
 
   it("does only what its owner allows", async () => {

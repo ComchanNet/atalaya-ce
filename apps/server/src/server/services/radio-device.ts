@@ -10,8 +10,9 @@ import {
   type ConfigValue,
   type PlanContext,
 } from "@atalaya/driver-core";
-import type { EdgeDevice, Operation, RadioInfo } from "@atalaya/protocol";
+import { DEVICE_FEATURES, type EdgeDevice, type Operation, type RadioInfo } from "@atalaya/protocol";
 import { and, desc, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { updateNotice, type UpdateCommand, type UpdateNotice } from "@/lib/firmware-update";
 import { definitions } from "../drivers";
 import { edgesOnline } from "../gateway/bus";
 import { limit } from "../rate-limit";
@@ -156,6 +157,73 @@ export async function restartDevice(ctx: Ctx, radioId: string) {
     resourceId: radio.id,
     commandId: command.id,
   });
+  return command;
+}
+
+/** Whether the device lets Atalaya install newer firmware on it. */
+export const takesUpdates = (device: unknown) =>
+  !!(device as EdgeDevice | null | undefined)?.features.includes(DEVICE_FEATURES.update);
+
+const ofUpdate = sql`${commands.operations} @> '[{"kind":"update"}]'::jsonb`;
+
+async function lastUpdate(db: Database, radioId: string): Promise<UpdateCommand | null> {
+  const [r] = await db
+    .select()
+    .from(commands)
+    .where(and(eq(commands.radioId, radioId), isNull(commands.targetPublicKey), ofUpdate))
+    .orderBy(desc(commands.queuedAt))
+    .limit(1);
+  if (!r) return null;
+  const op = (r.operations as Operation[]).find((o) => o.kind === "update");
+  return {
+    from: op?.from ?? null,
+    to: op?.to ?? null,
+    status: r.status,
+    completedAt: r.completedAt,
+    error: r.error,
+  };
+}
+
+/** What to say about the device's firmware: newer firmware, an update under way, or how one went. */
+export async function deviceUpdate(
+  db: Database,
+  radio: Pick<Radio, "id" | "transport" | "selfInfo" | "lastConnectedAt">,
+  device: unknown,
+): Promise<UpdateNotice | null> {
+  if (radio.transport !== "onboard") return null;
+  return updateNotice({
+    info: radio.selfInfo as RadioInfo | null,
+    here: takesUpdates(device),
+    last: await lastUpdate(db, radio.id),
+    lastConnectedAt: radio.lastConnectedAt,
+  });
+}
+
+/** Tells the device to install the newer firmware it found. It answers, then goes away to do it. */
+export async function updateDevice(ctx: Ctx, radioId: string) {
+  const { radio } = await usable(ctx, radioId);
+  assertNotApplying(radio);
+  const [edge] = await ctx.db.select({ device: edges.device }).from(edges).where(eq(edges.id, radio.edgeId));
+  const info = radio.selfInfo as RadioInfo | null;
+  if (radio.transport !== "onboard" || !takesUpdates(edge?.device))
+    throw new ConflictError("This radio's firmware cannot be updated from here.");
+  if (!info?.update?.version) throw new ConflictError("There is no newer firmware for this device.");
+  if (info.update.cable) throw new ConflictError("This firmware can only be installed with a cable.");
+  if ((await deviceUpdate(ctx.db, radio, edge?.device))?.state === "installing")
+    throw new ConflictError("The device is being updated already.");
+  const versions = { ...(info.firmware ? { from: info.firmware } : {}), to: info.update.version };
+  // A restart as far as the queue is concerned: once, and nothing after it on this connection.
+  const { command } = await send(ctx, radio, "reboot", [{ kind: "update", ...versions }], {
+    priority: "interactive",
+  });
+  await audit(ctx, {
+    action: "radio.update",
+    resourceType: "radio",
+    resourceId: radio.id,
+    commandId: command.id,
+    details: versions,
+  });
+  await notifyRadio(ctx, radio);
   return command;
 }
 
@@ -427,6 +495,13 @@ export async function onRadioCommandFinished(db: Database, redis: Ctx["redis"], 
     if (fields.includes(PATH_HASH)) await leavePathHash(ctx, radio);
     if (fields.length && radio.status === "active")
       await send(ctx, radio, "config.read", driver.planConfigRead({ ...plan, fields }), { origin: "system" });
+  } else if (operations.some((o) => o.kind === "update")) {
+    // It starts afresh: why the one before failed no longer counts.
+    if (cmd.status === "succeeded")
+      await db
+        .update(radios)
+        .set({ selfInfo: sql`${radios.selfInfo} #- '{update,failed}'` })
+        .where(eq(radios.id, radio.id));
   } else return;
   await notifyRadio(ctx, radio);
 }
