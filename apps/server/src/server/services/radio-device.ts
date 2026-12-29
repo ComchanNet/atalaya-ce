@@ -10,7 +10,13 @@ import {
   type ConfigValue,
   type PlanContext,
 } from "@atalaya/driver-core";
-import { DEVICE_FEATURES, type EdgeDevice, type Operation, type RadioInfo } from "@atalaya/protocol";
+import {
+  DEVICE_FEATURES,
+  flashResultSchema,
+  type EdgeDevice,
+  type Operation,
+  type RadioInfo,
+} from "@atalaya/protocol";
 import { and, desc, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { updateNotice, type UpdateCommand, type UpdateNotice } from "@/lib/firmware-update";
 import { definitions } from "../drivers";
@@ -160,9 +166,14 @@ export async function restartDevice(ctx: Ctx, radioId: string) {
   return command;
 }
 
-/** Whether the device lets Atalaya install newer firmware on it. */
-export const takesUpdates = (device: unknown) =>
-  !!(device as EdgeDevice | null | undefined)?.features.includes(DEVICE_FEATURES.update);
+/**
+ * Whether the radio fetches newer firmware itself when Atalaya tells it to: a device that lets it, or
+ * a radio on Wi-Fi whose edge has asked it.
+ */
+export const takesUpdates = (radio: Pick<Radio, "transport" | "selfInfo">, device: unknown) =>
+  radio.transport === "onboard"
+    ? !!(device as EdgeDevice | null | undefined)?.features.includes(DEVICE_FEATURES.update)
+    : takesCommands(radio) && !!(radio.selfInfo as RadioInfo).update;
 
 const ofUpdate = sql`${commands.operations} @> '[{"kind":"update"}]'::jsonb`;
 
@@ -190,11 +201,13 @@ export async function deviceUpdate(
   radio: Pick<Radio, "id" | "transport" | "selfInfo" | "lastConnectedAt">,
   device: unknown,
 ): Promise<UpdateNotice | null> {
-  if (radio.transport !== "onboard") return null;
+  const last = await lastUpdate(db, radio.id);
+  // One on Wi-Fi that was just updated has not been asked again yet, but its owner wants to know.
+  if (radio.transport !== "onboard" && !last && !takesUpdates(radio, device)) return null;
   return updateNotice({
     info: radio.selfInfo as RadioInfo | null,
-    here: takesUpdates(device),
-    last: await lastUpdate(db, radio.id),
+    here: takesUpdates(radio, device),
+    last,
     lastConnectedAt: radio.lastConnectedAt,
   });
 }
@@ -205,7 +218,7 @@ export async function updateDevice(ctx: Ctx, radioId: string) {
   assertNotApplying(radio);
   const [edge] = await ctx.db.select({ device: edges.device }).from(edges).where(eq(edges.id, radio.edgeId));
   const info = radio.selfInfo as RadioInfo | null;
-  if (radio.transport !== "onboard" || !takesUpdates(edge?.device))
+  if (!takesUpdates(radio, edge?.device))
     throw new ConflictError("This radio's firmware cannot be updated from here.");
   if (!info?.update?.version) throw new ConflictError("There is no newer firmware for this device.");
   if (info.update.cable) throw new ConflictError("This firmware can only be installed with a cable.");
@@ -502,8 +515,21 @@ export async function onRadioCommandFinished(db: Database, redis: Ctx["redis"], 
         .update(radios)
         .set({ selfInfo: sql`${radios.selfInfo} #- '{update,failed}'` })
         .where(eq(radios.id, radio.id));
+  } else if (operations.some((o) => o.kind === "flash")) {
+    const { address } = flashResultSchema.safeParse(results.at(-1)?.data).data ?? {};
+    if (cmd.status === "succeeded" && address) await moveToWifi(ctx, radio, address);
   } else return;
   await notifyRadio(ctx, radio);
+}
+
+/** The radio's new firmware talks over Wi-Fi: its edge connects to it there from now on. */
+async function moveToWifi(ctx: Ctx, radio: Radio, address: { host: string; port: number }) {
+  const transport = { kind: "tcp" as const, ...address };
+  await ctx.db
+    .update(radios)
+    .set({ transport: transport.kind, transportConfig: transport })
+    .where(eq(radios.id, radio.id));
+  await bumpRadioSet(ctx, radio.edgeId);
 }
 
 const PATH_HASH = "path.hash.mode";

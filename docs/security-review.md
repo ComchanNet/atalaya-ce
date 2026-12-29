@@ -155,8 +155,13 @@ firmware and take it off the air, so give that role only to people you would tru
 
 ## Checked with no finding
 
-- CSRF: Server Actions check the Origin header. The three GET routes (`/api/health`,
-  `/api/events`, `/api/repeaters/[id]/activity.csv`) change nothing.
+- CSRF: Server Actions check the Origin header. The GET routes (`/api/health`,
+  `/api/events`, `/api/repeaters/[id]/activity.csv`, `/api/edge/v1/firmware/[sha256]`) change nothing.
+- Firmware files: only a radio's owner can upload, choose or install one. A release's file must have the
+  SHA-256 that GitHub lists, and comes from two fixed repositories. The edge gets a file only with its key
+  and for one of its own radios, and checks its SHA-256 again. The upload route takes only
+  `application/octet-stream`, which a page elsewhere cannot send for a user. A Wi-Fi password for the radio
+  is hidden in the stored command and in the audit log.
 - `/api/health` reveals only whether PostgreSQL and Redis answer: no versions and no errors.
 - Secrets in logs: pino redacts passwords and the cookie and authorization headers. The edge
   and the MeshCore driver never log operations, CLI lines or `credential.set`.

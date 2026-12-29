@@ -4,7 +4,9 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./firmware": "./src/firmware-file.ts",
+    "./firmware-samples": "./src/firmware-samples.ts"
   },
   "scripts": {
     "lint": "eslint src test",

@@ -3,6 +3,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import pg from "pg";
 import type { RadioInfo } from "@atalaya/protocol";
+import { sampleEsp32App } from "@atalaya/driver-core/firmware-samples";
 import { companionConsole, heltecV4 } from "../test/simulated-device";
 import { startStack, type Stack } from "./stack";
 
@@ -168,6 +169,58 @@ test("adds an edge with a simulated radio", async () => {
     await own.getByRole("button", { name: "Check status" }).click({ timeout: 1_000 });
     await expect(own.getByText("0 min", { exact: true })).toBeVisible({ timeout: 2_000 });
   }).toPass();
+});
+
+test("installs firmware on a radio: from a list, or a file after a look at it", async () => {
+  await page.goto(edgePath);
+  const firmware = page.getByRole("region", { name: "Test radio" }).getByRole("region", { name: "Firmware" });
+  await expect(firmware.getByText(/MeshCore v1\.21\.0 is out/)).toBeVisible();
+  await firmware.getByRole("button", { name: "Install firmware" }).click();
+  const dialog = page.getByRole("dialog", { name: "Install firmware" });
+  const shot = (name: string) =>
+    process.env.SHOTS
+      ? page.screenshot({ path: `${process.env.SHOTS}/firmware-${name}.png` })
+      : Promise.resolve();
+  await expect(dialog.getByLabel("Version")).toContainText("v1.20.0");
+  // The board is its owner's to say.
+  await expect(dialog.getByRole("button", { name: "Continue" })).toBeDisabled();
+  await dialog.getByLabel("Board").selectOption("heltec_v4");
+  await expect(dialog.getByRole("button", { name: "Continue" })).toBeEnabled();
+  await accessible();
+  await shot("list");
+
+  await dialog.getByRole("button", { name: "Upload a file" }).click();
+  const send = async (name: string, buffer: Buffer) => {
+    await dialog.getByLabel("Firmware file").setInputFiles({ name, mimeType: "application/zip", buffer });
+    await dialog.getByRole("button", { name: "Continue" }).click();
+  };
+  await send("photo.bin", Buffer.from("not firmware"));
+  await expect(dialog.getByRole("alert")).toBeVisible();
+  await shot("refused");
+  await send("mine.bin", sampleEsp32App());
+  await expect(dialog.getByText(/does not say what kind/)).toBeVisible();
+  await dialog.getByRole("switch", { name: /observer firmware/ }).click();
+  await expect(dialog.getByLabel("Wi-Fi name")).toBeVisible();
+  await accessible();
+  await shot("wifi");
+  await dialog.getByRole("button", { name: "Back" }).click();
+  await send("heltec_v4_companion_radio_usb-v1.21.0-a292187.bin", sampleEsp32App());
+  await expect(dialog.getByText("ESP32-S3")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Install" })).toBeDisabled();
+  await dialog.getByRole("checkbox", { name: /for my board/ }).check();
+  await shot("check");
+  // The edge fetches the file, writes it to the simulated radio, and finds the radio again.
+  await dialog.getByRole("button", { name: "Install" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(firmware.getByText(/Leave the radio plugged in/)).toBeVisible();
+  await shot("installing");
+  await expect(firmware.getByText(/The radio now runs v1\.21\.0/)).toBeVisible();
+  await expect(firmware.getByText(/is out/)).toHaveCount(0);
+  await shot("installed");
+  await accessible();
+  // Nobody gets a file without an edge's key.
+  const none = await page.request.get(`/api/edge/v1/firmware/${"0".repeat(64)}`);
+  expect(none.status()).toBe(401);
 });
 
 test("adds a repeater, and keeps what was typed when that fails", async () => {

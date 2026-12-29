@@ -103,7 +103,7 @@ export const radioInfoSchema = z.object({
    * the edge is older than this.
    */
   cli: z.boolean().optional(),
-  /** Absent: it does not fetch its own firmware. */
+  /** Absent: it does not fetch its own firmware, or its edge is too old to ask it. */
   update: firmwareUpdateSchema.optional(),
   /** Why a setting the server asked for could not be set. */
   settingsError: z.string().max(200).optional(),
@@ -200,6 +200,31 @@ export const stepRetrySchema = z.object({
 export type StepRetry = z.infer<typeof stepRetrySchema>;
 const retry = stepRetrySchema.optional();
 
+export const MAX_FIRMWARE_FILE_BYTES = 8 * 1024 * 1024;
+/** A Wi-Fi network a radio's console can take: it reads printable characters, and lines of 80. */
+export const wifiSchema = z.object({
+  ssid: z.string().regex(/^[\x20-\x7e]{1,32}$/),
+  password: z.string().regex(/^[\x20-\x7e]{0,63}$/),
+});
+export type Wifi = z.infer<typeof wifiSchema>;
+
+export const FLASH_PHASES = ["fetching", "starting", "writing", "joining", "restarting"] as const;
+/** How far a `flash` operation is. */
+export const flashProgressSchema = z.object({
+  phase: z.enum(FLASH_PHASES),
+  percent: z.number().int().min(0).max(100).optional(),
+});
+export type FlashProgress = z.infer<typeof flashProgressSchema>;
+/** What a `flash` operation ended with: what the radio says it runs now, and where it is. */
+export const flashResultSchema = z.object({
+  phase: z.literal("done"),
+  firmware: z.string().max(64).optional(),
+  model: z.string().max(64).optional(),
+  /** It is on Wi-Fi now, no longer on USB. */
+  address: z.object({ host: z.string().max(253), port: z.number().int() }).optional(),
+});
+export type FlashResult = z.infer<typeof flashResultSchema>;
+
 /** Operations the server plans and the edge executes. Logins never carry a password. */
 export const operationSchema = z.discriminatedUnion("kind", [
   /** A blank-password login: the repeater answers with the rights it saved for this radio. */
@@ -243,6 +268,28 @@ export const operationSchema = z.discriminatedUnion("kind", [
     kind: z.literal("update"),
     from: z.string().max(64).optional(),
     to: z.string().max(64).optional(),
+    retry,
+  }),
+  /**
+   * Radio-level, only for a radio on USB: fetch a firmware file from the server, write it over the
+   * cable and connect again. Reports FlashProgress as the step's data meanwhile. Not stopped once it
+   * writes: a radio with half a program does not start.
+   */
+  z.object({
+    kind: z.literal("flash"),
+    file: z.object({
+      sha256: z.string().regex(/^[0-9a-f]{64}$/),
+      size: z.number().int().min(1).max(MAX_FIRMWARE_FILE_BYTES),
+      name: z.string().max(200),
+    }),
+    /** For the record: what the radio ran, and what this is. */
+    from: z.string().max(64).optional(),
+    to: z.string().max(64).optional(),
+    /**
+     * The new firmware talks to Atalaya over Wi-Fi and not over USB: give it the network, and say
+     * where on it the radio is.
+     */
+    wifi: wifiSchema.optional(),
     retry,
   }),
   /** Radio-level: refresh the radio's contact list. Needs no target. */

@@ -10,6 +10,7 @@ import {
 } from "@atalaya/protocol";
 import { loadConfig } from "./config";
 import { ServerConnection } from "./connection";
+import { createInstaller } from "./flash";
 import { edgeHealth, startHealthServer } from "./health";
 import { logger } from "./logger";
 import { Outbox } from "./outbox";
@@ -75,6 +76,7 @@ async function main() {
     agentVersion: AGENT_VERSION,
     logger,
     send,
+    installer: createInstaller({ server: config.wsUrl, apiKey: config.ATALAYA_API_KEY }),
   });
 
   let lastInventory = JSON.stringify(await ports());

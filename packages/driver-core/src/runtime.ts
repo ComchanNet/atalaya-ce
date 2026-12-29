@@ -1,6 +1,7 @@
 // The edge half of a technology driver: talks to a radio. Runs only on the edge.
 import type {
   DiscoveredNode,
+  FirmwareUpdate,
   Operation,
   OperationErrorCode,
   RadioInfo,
@@ -92,6 +93,11 @@ export interface RadioRuntime {
   lastHeardAt?(): number | undefined;
   /** Asks the radio something it answers by itself; rejects when no answer comes. */
   ping?(signal: AbortSignal): Promise<void>;
+  /**
+   * Asks a radio that fetches its own firmware whether there is newer. "running": it is still looking,
+   * so ask again soon. Null: it does not fetch any.
+   */
+  checkUpdate?(signal: AbortSignal): Promise<FirmwareUpdate | "running" | null>;
   /** What the radio says about itself now, after a command that may have changed its settings. */
   refresh?(signal: AbortSignal): Promise<RadioInfo>;
 }

@@ -39,8 +39,16 @@ export const DEVICE_FEATURES = {
  * refuses an edge for it. Raise it only for such a change, not for every build, and say what the
  * change is in `REVISIONS` (apps/server/src/lib/edge-version.ts). Edges from before it are 1.
  * 2: runs commands on the radio itself, for its settings, status, CLI and restart.
+ * 3: installs firmware on a radio on USB (`flash`), and asks one on Wi-Fi that fetches its own whether
+ *    there is newer firmware.
  */
-export const EDGE_REVISION = 2;
+export const EDGE_REVISION = 3;
+/** The first revision that runs the `flash` operation. */
+export const FLASH_EDGE_REVISION = 3;
+/** Where an edge fetches a firmware file it is to install, by the file's SHA-256, with its key. */
+export const EDGE_FIRMWARE_PATH = "/api/edge/v1/firmware";
+/** The port a MeshCore radio takes connections on over Wi-Fi. */
+export const MESHCORE_TCP_PORT = 5000;
 export const EDGE_WS_PATH = "/api/edge/v1/ws";
 export const MAX_FRAME_BYTES = 64 * 1024;
 export const HEARTBEAT_INTERVAL_MS = 25_000;

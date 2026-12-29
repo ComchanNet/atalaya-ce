@@ -135,6 +135,11 @@ CALL refresh_continuous_aggregate('telemetry_daily', now() - INTERVAL '380 days'
 - Pass WebSocket upgrades on `/api/edge/v1/ws`, and allow idle connections of at least 60
   seconds. Edges and the server ping every 25 seconds.
 - `/api/events` is a server-sent event stream: turn off response buffering for it.
+- `/api/edge/v1/firmware/…` serves edges the firmware file they are to install, up to 8 MB, and
+  `/api/radios/…/firmware` takes uploads of that size.
+- Atalaya itself connects to `api.github.com` and `github.com` when someone looks for firmware to install
+  on a radio (GitHub redirects downloads to `release-assets.githubusercontent.com`). Without that, uploading a
+  file still works.
 - Sticky sessions are not needed. Any replica can serve any request, and commands reach an edge
   through Redis whichever replica holds its connection.
 - Health check: `GET /api/health` returns 200 when PostgreSQL and Redis answer, and 503

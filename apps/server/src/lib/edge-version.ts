@@ -32,6 +32,7 @@ const MISSING: [version: number, text: string][] = [
  */
 export const REVISIONS: [revision: number, text: string][] = [
   [2, "It cannot show or change the settings of a radio attached to it, even one whose firmware lets it."],
+  [3, "It cannot install firmware on a radio attached to it."],
 ];
 
 /**

@@ -10,6 +10,8 @@ const PUBLIC_PREFIXES = [
   "/unsubscribe",
   "/api/auth",
   "/api/health",
+  // Edges fetch firmware with their key.
+  "/api/edge/v1/firmware",
   "/api/notifications/unsubscribe",
   // Served to browsers before sign-in: the app manifest, its icons and the push service worker.
   "/manifest.webmanifest",

@@ -283,7 +283,7 @@ export const CATALOGUE: { [E in NotificationEvent]: EventDef<E> } = {
   "radio.update_available": {
     label: "New firmware for a device",
     description:
-      "A MeshCore device that is its own edge finds newer firmware for itself. You hear once for each version.",
+      "A MeshCore device that fetches its own firmware, such as an observer companion, found a newer version. You hear once for each version.",
     defaults: { email: false, push: false },
     audience: "owner",
     render: (d) => ({

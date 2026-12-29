@@ -104,10 +104,13 @@ What the options do:
 
 - `-v /dev:/dev` with the two `--device-cgroup-rule` lines lets the edge open USB serial
   devices (`ttyACM*` is 166, `ttyUSB*` is 188) and nothing else, including radios plugged in
-  later.
+  later. Installing firmware on an nRF52 board needs this too: it is another USB device meanwhile.
 - `--group-add dialout` gives it permission to use those devices.
 - `--read-only`, `--cap-drop ALL` and `no-new-privileges` keep the container minimal. The edge
   writes only to `/tmp`.
+
+To install firmware on a radio, the edge downloads the file from the Atalaya server, over HTTPS and with
+its key. It never contacts GitHub.
 
 The edge needs no volume: each time it connects, the server sends it the radios to use. Results it
 cannot deliver while the server is out of reach wait in memory until it is back. To keep them

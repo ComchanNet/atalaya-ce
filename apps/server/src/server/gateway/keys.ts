@@ -1,5 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { edges, type Database } from "@atalaya/db";
 import { EDGE_KEY_PATTERN } from "@atalaya/protocol";
+import { and, eq, isNull } from "drizzle-orm";
 
 export interface NewEdgeKey {
   /** Shown to the user once, never stored. */
@@ -23,6 +25,19 @@ export function hashEdgeKey(key: string): string {
 export function parseEdgeKey(key: string): { prefix: string } | null {
   const m = EDGE_KEY_PATTERN.exec(key);
   return m ? { prefix: m[1]! } : null;
+}
+
+/** The edge a request's `Authorization` header names, if its key is right and not revoked. */
+export async function edgeOfKey(db: Database, header: string | null | undefined) {
+  const key = header?.startsWith("Bearer ") ? header.slice(7).trim() : undefined;
+  const parsed = key ? parseEdgeKey(key) : null;
+  if (!key || !parsed) return null;
+  const [edge] = await db
+    .select({ id: edges.id, ownerId: edges.ownerId, keyHash: edges.keyHash })
+    .from(edges)
+    .where(and(eq(edges.keyPrefix, parsed.prefix), isNull(edges.revokedAt)))
+    .limit(1);
+  return edge && edgeKeyMatches(key, edge.keyHash) ? edge : null;
 }
 
 export function edgeKeyMatches(key: string, storedHash: string): boolean {

@@ -84,8 +84,14 @@ export interface SimNetwork {
   down?: boolean;
 }
 
+const INSTALL_STEP_MS = 150;
+
 interface World {
   radioKey: Buffer;
+  /** What the companion says it runs. */
+  firmware: string;
+  /** Newer firmware it finds for itself. Undefined: firmware that does not look. */
+  newer?: string;
   /** What the companion's own CLI gets and sets. The path hash size is in `prefs`. */
   config: Record<string, string>;
   bootedAt: number;
@@ -200,6 +206,7 @@ function world(t: Sim): World {
   });
   const w: World = {
     radioKey: digest(`radio:${t.seed}`),
+    firmware: "v1.19.0",
     config: {
       name: `Sim ${t.seed}`,
       radio: "910.525,62.5,7,5",
@@ -516,7 +523,7 @@ export class SimulatedCompanion extends Connection {
             .u32(0)
             .fixed("01-Dec-2026", 12)
             .fixed("Simulated companion", 40)
-            .fixed(this.timing.legacyCli ? "v1.14.0" : "v1.19.0", 20)
+            .fixed(this.timing.legacyCli ? "v1.14.0" : w.firmware, 20)
             .u8(0)
             .u8(w.prefs.pathHashMode)
             .done(),
@@ -659,8 +666,9 @@ export class SimulatedCompanion extends Connection {
   /** The companion's own CLI, in the words of the companion firmware. Null: no answer. */
   #ownCli(command: string): string | null {
     const w = this.#world;
-    if (command === "ver") return "v1.19.0-sim (Build: 01-Dec-2026)";
+    if (command === "ver") return `${this.#world.firmware}-sim (Build: 01-Dec-2026)`;
     if (command === "board") return "Simulated companion";
+    if (/^ota (check|update)$/.test(command)) return this.#update(command);
     if (command === "gps") return "Error: gps toggle not found";
     if (command === "reboot") {
       this.#restart();
@@ -674,6 +682,19 @@ export class SimulatedCompanion extends Connection {
     if (hash) w.prefs.pathHashMode = Number(value);
     else w.config[key] = value;
     return key === "radio" ? "OK - reboot to apply" : "OK";
+  }
+
+  #update(command: string): string {
+    const w = this.#world;
+    if (!w.newer) return "Unknown command";
+    if (w.newer === w.firmware) return `up to date: ${w.newer} (5acfdd7)`;
+    if (command === "ota check")
+      return `[1s ago] update available: ${w.firmware} (a1b2c3d) -> ${w.newer} (5acfdd7) (1 behind)`;
+    this.#later(300, () => {
+      w.firmware = w.newer!;
+      this.#restart();
+    });
+    return `Updating to ${w.newer} (5acfdd7); reboots when done (~30s offline). Check 'ver' after.`;
   }
 
   #ownStats(kind: number | undefined): Uint8Array | null {
@@ -989,6 +1010,26 @@ export function simulateSigning(t: Sim, mode?: "ok" | "quiet"): number {
   const w = world(t);
   if (mode) w.signing = mode;
   return w.signStarts;
+}
+
+/** Has a simulated radio find newer firmware for itself, as an observer companion does. */
+export function simulateNewer(t: Sim, version: string | undefined) {
+  world(t).newer = version;
+}
+
+/** Pretends to write firmware to a simulated radio, which then says it runs `version`. */
+export async function simulateInstall(
+  t: Sim,
+  version: string | undefined,
+  progress: (percent: number) => void,
+): Promise<void> {
+  for (let percent = 0; percent <= 100; percent += 20) {
+    progress(percent);
+    await new Promise((r) => setTimeout(r, INSTALL_STEP_MS));
+  }
+  const w = world(t);
+  if (version) w.firmware = version.slice(0, 19);
+  w.bootedAt = Date.now();
 }
 
 /** Makes a simulated radio go quiet or refuse new contacts, for tests. */

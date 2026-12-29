@@ -46,6 +46,7 @@ import { edgesOnline } from "@/server/gateway/bus";
 import { redis } from "@/server/redis";
 import { deviceBrokerProblems, isService, servicesFor } from "@/server/services/brokers";
 import { deviceRadio } from "@/server/services/device-radio";
+import { canInstall, lastInstall } from "@/server/services/firmware";
 import {
   checkNodeStatusAction,
   confirmRadioAction,
@@ -58,6 +59,7 @@ import {
 import { AddRadioForm } from "./add-radio-form";
 import { DeviceRadioCard } from "./device-radio-card";
 import { DeviceSection } from "./device-section";
+import { FirmwareSection } from "./firmware-section";
 import { KeyActions } from "./key-actions";
 import { ObserverForm } from "./observer-form";
 import { PathHashForm } from "./path-hash-form";
@@ -121,6 +123,12 @@ function radioStats(info: RadioInfo, digits: Digits) {
       : []),
   ];
 }
+
+/** Installing firmware goes as a restart, which it is as far as the queue is concerned. */
+const commandName = (c: { kind: string; operations: unknown }) =>
+  (c.operations as { kind: string }[]).some((o) => o.kind === "flash" || o.kind === "update")
+    ? "firmware"
+    : c.kind;
 
 function took(ms: number, digits: Digits): string {
   return ms < 1000 ? `${ms} ms` : `${digits(ms / 1000, 1)} s`;
@@ -205,6 +213,14 @@ export default async function EdgePage({ params }: { params: Promise<{ id: strin
   const can = (feature: string) => !device || device.features.includes(feature);
   const ownRadio = revoked ? null : await deviceRadio(db(), edge);
 
+  const installs = new Map(
+    await Promise.all(
+      radioRows
+        .filter((r) => r.status === "active" && r.transport !== "onboard")
+        .map(async (r) => [r.id, await lastInstall(db(), r.id)] as const),
+    ),
+  );
+
   const chosenBrokers = (radioId: string) =>
     observerLinks.filter((l) => l.radioId === radioId).map((l) => l.brokerId);
   /** What the edge reports of a radio's brokers, and those a device was not sent. */
@@ -282,6 +298,7 @@ export default async function EdgePage({ params }: { params: Promise<{ id: strin
         const showInfo = info && r.status !== "test_failed";
         // Managed as itself: a device that runs this edge, or a radio that takes commands.
         const own = r.status === "active" && (r.transport === "onboard" ? !!device : takesCommands(r));
+        const install = installs.get(r.id) ?? null;
         const observer =
           device && !device.observer ? (
             <p className="text-[13px] text-muted-foreground">
@@ -396,7 +413,9 @@ export default async function EdgePage({ params }: { params: Promise<{ id: strin
             {r.status === "test_failed" && r.lastTestError ? (
               <Alert variant="destructive">{r.lastTestError}</Alert>
             ) : null}
-            {r.status === "active" && r.linkError ? <Alert variant="destructive">{r.linkError}</Alert> : null}
+            {r.status === "active" && r.linkError && install?.state !== "installing" ? (
+              <Alert variant="destructive">{r.linkError}</Alert>
+            ) : null}
             {r.status === "tested" ? (
               <Alert variant="info">
                 This is what answered the test. If it is the radio you expect, confirm it to keep it
@@ -405,6 +424,9 @@ export default async function EdgePage({ params }: { params: Promise<{ id: strin
             ) : null}
             {showInfo && radioStats(info, digits).length ? (
               <StatGrid stats={radioStats(info, digits)} />
+            ) : null}
+            {r.status === "active" ? (
+              <FirmwareSection radio={r} install={install} able={canInstall(r, edge)} online={isOnline} />
             ) : null}
             {own ? (
               <DeviceSection
@@ -543,7 +565,7 @@ export default async function EdgePage({ params }: { params: Promise<{ id: strin
                         {timeFmt.format(c.queuedAt)}
                       </TD>
                       <TD className="whitespace-nowrap">
-                        <span className="font-mono text-primary-strong">{c.kind}</span>
+                        <span className="font-mono text-primary-strong">{commandName(c)}</span>
                         {c.targetPublicKey ? (
                           <span className="text-foreground-2">
                             {" "}

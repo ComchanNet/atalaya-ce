@@ -9,10 +9,28 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startTestDatabase } from "@atalaya/db/testing";
 import { EDGE_WS_PATH, type EdgeDevice } from "@atalaya/protocol";
+import { Redis } from "ioredis";
 import { GenericContainer } from "testcontainers";
 import { startSimulatedDevice, type SimulatedDevice } from "../test/simulated-device";
 
 const at = (path: string) => fileURLToPath(new URL(path, import.meta.url));
+
+const officialReleases = () => ({
+  fetchedAt: Date.now(),
+  releases: ["v1.21.0", "v1.20.0"].map((version) => ({
+    version,
+    stage: "release",
+    publishedAt: "2026-12-03T10:00:00Z",
+    page: `https://github.com/meshcore-dev/MeshCore/releases/tag/companion-${version}`,
+    files: ["Heltec_v3", "heltec_v4", "RAK_4631"].map((board, i) => ({
+      board,
+      name: `${board}_companion_radio_usb-${version}-a292187.bin`,
+      size: 1000,
+      sha256: String(i).repeat(64),
+      url: "https://github.com/meshcore-dev/MeshCore/releases/download/none",
+    })),
+  })),
+});
 
 async function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -72,6 +90,10 @@ export async function startStack(): Promise<Stack> {
     freePort(),
     mkdtemp(join(tmpdir(), "atalaya-e2e-")),
   ]);
+  // The firmware releases as if just fetched: the tests ask GitHub nothing.
+  const cache = new Redis(`redis://${redis.getHost()}:${redis.getMappedPort(6379)}`);
+  await cache.set("atalaya:firmware-releases:1:official", JSON.stringify(officialReleases()));
+  cache.disconnect();
   const url = `http://localhost:${port}`;
   const adminPassword = randomBytes(12).toString("hex");
   const running = [

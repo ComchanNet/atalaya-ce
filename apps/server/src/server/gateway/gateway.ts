@@ -33,7 +33,7 @@ import {
   type TransportConfig,
 } from "@atalaya/protocol";
 import { SpanKind } from "@opentelemetry/api";
-import { and, asc, eq, inArray, isNotNull, isNull, lt, ne, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, lt, ne, sql } from "drizzle-orm";
 import type { Redis } from "ioredis";
 import type { Logger } from "pino";
 import { WebSocket, WebSocketServer } from "ws";
@@ -59,7 +59,7 @@ import { settleCommand, unsettledCommands } from "../services/settle";
 import { edgeConnected, edgeDisconnected, radioLinkChanged } from "../notifications/alerts";
 import { emit } from "../notifications/queue";
 import { pendingRoute, recordCommandRoute } from "../services/routes";
-import { edgeKeyMatches, parseEdgeKey } from "./keys";
+import { edgeOfKey } from "./keys";
 
 export const RADIO_TEST_DEADLINE_MS = 30_000;
 const HELLO_TIMEOUT_MS = 10_000;
@@ -193,24 +193,12 @@ export function createGateway(deps: GatewayDeps): Gateway {
 
   // ---- authentication -------------------------------------------------------------------
 
-  async function authenticate(header: string | undefined) {
-    const key = header?.startsWith("Bearer ") ? header.slice(7).trim() : undefined;
-    const parsed = key ? parseEdgeKey(key) : null;
-    if (!key || !parsed) return null;
-    const [edge] = await db
-      .select({ id: edges.id, ownerId: edges.ownerId, keyHash: edges.keyHash })
-      .from(edges)
-      .where(and(eq(edges.keyPrefix, parsed.prefix), isNull(edges.revokedAt)))
-      .limit(1);
-    return edge && edgeKeyMatches(key, edge.keyHash) ? edge : null;
-  }
-
   async function handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
     const ip = clientIp(req);
     try {
       const failures = Number(await redis.get(keys.handshakeFailures(ip))) || 0;
       if (failures >= MAX_HANDSHAKE_FAILURES) return rejectUpgrade(socket, 429, "Too Many Requests");
-      const edge = await authenticate(req.headers.authorization);
+      const edge = await edgeOfKey(db, req.headers.authorization);
       if (!edge) {
         await redis
           .multi()
@@ -598,7 +586,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
           ),
         );
     void notify(c, { kind: "radio", id: s.radioId, edgeId: c.edgeId });
-    if (s.info?.update?.version && c.device) void tellOfUpdate(c, s.radioId, s.info.update);
+    if (s.info?.update?.version) void tellOfUpdate(c, s.radioId, s.info.update);
     if (s.state === "connected" && (c.device || s.info?.cli))
       void onDeviceRadioConnected(db, redis, s.radioId).catch((err: Error) =>
         log.warn({ radioId: s.radioId, err: err.message }, "could not read the radio's settings"),

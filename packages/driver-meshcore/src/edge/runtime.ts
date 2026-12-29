@@ -13,6 +13,7 @@ import {
 } from "@atalaya/driver-core";
 import type {
   DiscoveredNode,
+  FirmwareUpdate,
   NeighbourRow,
   NeighboursResult,
   Operation,
@@ -53,6 +54,7 @@ import {
   type NeighboursPage,
 } from "./frames";
 import { TRANSPORT_ERROR, TRANSPORT_OPEN } from "./transports";
+import { parseUpdateCheck, updateRefusal } from "./update-check";
 
 /** How long after an unknown node's advert the contacts are read again. Tests shorten it. */
 export const CONTACT_REFRESH = { afterMs: 2_000 };
@@ -312,6 +314,11 @@ class MeshcoreRadio implements RadioRuntime {
         return !(err instanceof OperationError && err.code === "unsupported");
       },
     );
+  }
+
+  async checkUpdate(signal: AbortSignal): Promise<FirmwareUpdate | "running" | null> {
+    if (!this.#info?.cli) return null;
+    return parseUpdateCheck(await this.#ownLine(this.#link(), "ota check", signal), Date.now());
   }
 
   /** Reads again what `connect` read, without setting anything. */
@@ -1024,6 +1031,18 @@ class MeshcoreRadio implements RadioRuntime {
         // quiet, so close it: what the radio says of itself is read again once it is back.
         setTimeout(() => this.#dropped(conn, new Error("The radio is restarting.")), RESTART_MS).unref();
         return "sent";
+      case "update": {
+        // It looks once more before it answers.
+        const reply = await this.#ownLine(conn, "ota update", signal, UPDATE_LINE_MS);
+        const refused = updateRefusal(reply);
+        if (refused) throw new OperationError("error", refused);
+        // It does nothing else while it installs, and then restarts: the link is of no more use.
+        setTimeout(
+          () => this.#dropped(conn, new Error("The radio is installing firmware.")),
+          UPDATE_MS,
+        ).unref();
+        return reply;
+      }
       default:
         throw new OperationError("error", "This operation needs a target node.");
     }
@@ -1300,6 +1319,10 @@ const APP_PROTOCOL = 3;
 const OWN_LINE_MS = 10_000;
 /** How long after asking the radio to restart its link is closed: the request is out by then. */
 const RESTART_MS = 500;
+/** `ota update` fetches the list of builds first. */
+const UPDATE_LINE_MS = 40_000;
+/** By then a radio that takes an update has stopped answering. */
+const UPDATE_MS = 10_000;
 
 /** What a CLI line came to: its reply, or the error the reply is. */
 function answered(op: Extract<Operation, { kind: "cli" }>, reply: string): string {

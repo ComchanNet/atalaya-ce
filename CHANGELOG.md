@@ -55,6 +55,23 @@ commits; its notes start with the section here headed with that version.
 - A radio you already use over USB or TCP can be moved to its own edge, with its repeaters, from the
   device's page.
 
+### Firmware for radios on USB
+
+- **Install firmware on a radio from its edge's page**, over the USB cable it is attached with: MeshCore's
+  own companion releases, those of the MeshCore observer project, or a file you upload. It works for ESP32
+  and nRF52 boards, and also when the radio does not start any more. Upgrade the edge for it.
+- **Nothing is written before you have seen what it is.** Atalaya checks that the file is whole, that it is
+  firmware for the radio's chip and that it fits, refuses repeater and Bluetooth builds, and asks you to
+  confirm the board: a chip is on many boards, and the wrong board's firmware may not start. Test versions
+  are marked. The page follows the install and says why when it did not work.
+- **Observer firmware moves the radio to Wi-Fi.** Its USB port no longer talks to apps, so you enter a
+  network, the edge has the radio join it, and Atalaya reaches it there from then on. The password is not kept.
+  Atalaya cannot install another kind of firmware on such a radio: use MeshCore's flasher for that.
+- **A radio on Wi-Fi that fetches its own firmware** says when there is newer, and **Update now** installs
+  it, as for a device that is its own edge.
+- The server asks GitHub for the list of releases when someone opens that window, and downloads the file
+  they choose. Uploads work without that.
+
 ### MQTT observers
 
 - **The services MeshCore observers know are a choice now**, such as MeshMapper and the Let's Mesh

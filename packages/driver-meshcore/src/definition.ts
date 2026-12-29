@@ -427,6 +427,7 @@ export const meshcore: TechnologyDefinition = {
   },
 
   redact(op) {
+    if (op.kind === "flash" && op.wifi) return { ...op, wifi: { ...op.wifi, password: REDACTED } };
     if (op.kind !== "cli") return op;
     const redacted = op.command
       .replace(/^(\s*password\s+).+$/i, `$1${REDACTED}`)
@@ -465,7 +466,7 @@ export const meshcore: TechnologyDefinition = {
   },
 
   repeatable(op) {
-    if (op.kind === "reboot" || op.kind === "update") return false;
+    if (op.kind === "reboot" || op.kind === "update" || op.kind === "flash") return false;
     return op.kind !== "cli" || !NOT_REPEATED.test(op.command.trim());
   },
 

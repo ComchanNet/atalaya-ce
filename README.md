@@ -44,6 +44,10 @@ confirm it to keep it connected. One edge can run several radios.
   A radio attached either way whose firmware takes CLI commands from the app (companion protocol 14 or
   later) also shows its own status, settings, CLI and a restart on the edge's page.
 
+  A radio on USB can also get new firmware from there: a MeshCore or MeshCore observer release, or a file
+  you upload, for ESP32 and nRF52 boards. The edge needs all of `/dev` for nRF52 boards, as in the
+  `docker run` line that the page gives you: they come back as another USB device while they are updated.
+
 - **On a MeshCore device**: companion firmware with the Atalaya edge built in needs no computer next to
   it. Pick **On a MeshCore device** when you create the edge, and type the lines it shows on the device's
   console. The radio attaches itself, and the edge's page has the device's own status, settings,
