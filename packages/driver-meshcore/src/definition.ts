@@ -172,6 +172,8 @@ const DANGEROUS_SETTINGS = dangerousSettings(FIELDS);
 /** On the edge's own radio, others can cut its connection to Atalaya too. */
 const DANGEROUS_ON_RADIO = new Set([...dangerousSettings(COMPANION_FIELDS), "wifi.clear", "wifi.enabled"]);
 const READ_ON_RADIO = /^(memory|gps)$/i;
+/** Turned off, it needs someone to go there and turn it on. */
+const DANGEROUS_LINE_ON_RADIO = /^(poweroff|shutdown)\b/i;
 
 export const meshcore: TechnologyDefinition = {
   id: "meshcore",
@@ -474,6 +476,7 @@ export const meshcore: TechnologyDefinition = {
   classifyCli(command, ctx) {
     const c = command.trim();
     if (DANGEROUS_COMMANDS.test(c)) return "dangerous";
+    if (ctx?.product === "radio" && DANGEROUS_LINE_ON_RADIO.test(c)) return "dangerous";
     const setting = /^set\s+(\S+)/i.exec(c)?.[1]?.toLowerCase();
     if (setting && (ctx?.product === "radio" ? DANGEROUS_ON_RADIO : DANGEROUS_SETTINGS).has(setting))
       return "dangerous";

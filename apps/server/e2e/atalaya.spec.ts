@@ -136,6 +136,37 @@ test("adds an edge with a simulated radio", async () => {
   await page.getByRole("button", { name: "Add and test" }).click();
   await page.getByRole("button", { name: /^Confirm radio/ }).click();
   await expect(page.getByText("Connected", { exact: true }).first()).toBeVisible();
+
+  // Its firmware takes commands from the edge, so its settings, observer and CLI are on tabs.
+  const own = page.getByRole("region", { name: "Test radio" }).getByRole("region", { name: "Device" });
+  await expect(own.getByLabel("Name")).toHaveValue("Sim e2e");
+  // It has no Wi-Fi, so there is no password to set.
+  await expect(own.getByText("Password", { exact: true })).toBeVisible();
+  await expect(own.locator("input[type=password]")).toHaveCount(0);
+  await expect(own.getByRole("textbox")).toHaveCount(1);
+  await own.getByRole("tab", { name: "Observer" }).click();
+  await expect(own.getByRole("group", { name: "Observer" })).toBeVisible();
+  await expect(page.getByRole("group", { name: "Observer" })).toHaveCount(1);
+  await own.getByRole("tab", { name: "CLI" }).click();
+  await own.getByLabel("Command").fill("get radio");
+  await own.getByRole("button", { name: "Send" }).click();
+  await expect(own.getByRole("log").getByText("> 910.525,62.5,7,5")).toBeVisible();
+  await own.getByRole("tab", { name: "General" }).click();
+  await own.getByLabel("Name").fill("Desk radio");
+  await own.getByRole("button", { name: "Save changes" }).click();
+  await own.getByRole("button", { name: /^Apply 1 change/ }).click();
+  await expect(own.getByText(/Applied/).first()).toBeVisible();
+  await expect(own.getByLabel("Name")).toHaveValue("Desk radio");
+  await accessible();
+  if (process.env.SHOTS)
+    await page.screenshot({ path: `${process.env.SHOTS}/usb-radio.png`, fullPage: true });
+  await own.getByRole("button", { name: "Restart", exact: true }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Restart" }).click();
+  // It comes back by itself, and has been running for no time.
+  await expect(async () => {
+    await own.getByRole("button", { name: "Check status" }).click({ timeout: 1_000 });
+    await expect(own.getByText("0 min", { exact: true })).toBeVisible({ timeout: 2_000 });
+  }).toPass();
 });
 
 test("adds a repeater, and keeps what was typed when that fails", async () => {

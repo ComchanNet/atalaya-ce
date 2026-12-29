@@ -1,5 +1,5 @@
 "use server";
-// Actions on a device that runs the edge itself (see services/radio-device.ts).
+// Actions on a radio managed as itself (see services/radio-device.ts).
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { actionCtx, actionFailure } from "@/server/action-context";

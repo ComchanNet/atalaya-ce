@@ -10,7 +10,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Connection } from "@liamcottle/meshcore.js";
 import type { Route, TransportConfig } from "@atalaya/protocol";
-import { BinaryReq, Cmd, Code, CONTACT, encodeRoute, hex, routeOf, TXT_CLI } from "./frames";
+import { BinaryReq, Cmd, Code, CONTACT, encodeRoute, hex, routeOf, Stats, TXT_CLI } from "./frames";
 import { cloneRegions, regionCli, seedRegions, type SimRegions } from "./sim-regions";
 import { OWN_FRAMES, TRANSPORT_ERROR, TRANSPORT_OPEN } from "./transports";
 
@@ -86,7 +86,9 @@ export interface SimNetwork {
 
 interface World {
   radioKey: Buffer;
-  name: string;
+  /** What the companion's own CLI gets and sets. The path hash size is in `prefs`. */
+  config: Record<string, string>;
+  bootedAt: number;
   repeaters: SimRepeater[];
   /** The companion's own settings, kept like its flash. Fresh radios add every advert. */
   prefs: { manualAdd: number; autoAdd: number; maxHops: number; pathHashMode: number };
@@ -198,7 +200,16 @@ function world(t: Sim): World {
   });
   const w: World = {
     radioKey: digest(`radio:${t.seed}`),
-    name: `Sim ${t.seed}`,
+    config: {
+      name: `Sim ${t.seed}`,
+      radio: "910.525,62.5,7,5",
+      tx: "22",
+      "radio.rxgain": "on",
+      af: "1.0",
+      "int.thresh": "0",
+      cad: "off",
+    },
+    bootedAt: Date.now() - 3 * 3_600_000,
     repeaters,
     prefs: { manualAdd: 0, autoAdd: 0, maxHops: 0, pathHashMode: 0 },
     paths: new Map(),
@@ -350,12 +361,13 @@ export class SimulatedCompanion extends Connection {
      * Tests: how long the radio takes to confirm a send, as a slow real companion does; and replies
      * lost on the air, once each: a CLI command's first word, "admin-login", or "login" (blank password);
      * "sent", a send the radio makes but never confirms; and firmware without the auto-add config
-     * (legacyContacts).
+     * (legacyContacts) or without a CLI for whoever holds the link (legacyCli).
      */
     private readonly timing: {
       sentDelayMs?: number;
       lose?: string[];
       legacyContacts?: boolean;
+      legacyCli?: boolean;
       /** How late a "neighbours-late" reply arrives. */
       lateMs?: number;
       /** Extra delay (ms) of one reply to a CLI command, by its first word. */
@@ -498,37 +510,62 @@ export class SimulatedCompanion extends Connection {
         return this.#push(
           new Out()
             .u8(Code.DeviceInfo)
-            .i8(10)
+            .i8(this.timing.legacyCli ? 10 : 14)
             .u8(175)
             .u8(8)
             .u32(0)
             .fixed("01-Dec-2026", 12)
             .fixed("Simulated companion", 40)
-            .fixed("v1.14.0", 20)
+            .fixed(this.timing.legacyCli ? "v1.14.0" : "v1.19.0", 20)
             .u8(0)
             .u8(w.prefs.pathHashMode)
             .done(),
         );
-      case Cmd.AppStart:
+      case Cmd.AppStart: {
         if (this.t.failAt === "self_info") return; // never answers: the probe times out at self_info
+        const [freq = 0, bw = 0, sf = 0, cr = 0] = w.config.radio!.split(",").map(Number);
         return this.#push(
           new Out()
             .u8(Code.SelfInfo)
             .u8(1)
-            .u8(22)
+            .u8(Number(w.config.tx))
             .u8(22)
             .bytes(w.radioKey)
             .i32(0)
             .i32(0)
             .bytes(new Uint8Array(3))
             .u8(w.prefs.manualAdd)
-            .u32(910_525)
-            .u32(62_500)
-            .u8(7)
-            .u8(5)
-            .str(w.name)
+            .u32(Math.round(freq * 1000))
+            .u32(Math.round(bw * 1000))
+            .u8(sf)
+            .u8(cr)
+            .str(w.config.name!)
             .done(),
         );
+      }
+      case Cmd.RunCli: {
+        if (this.timing.legacyCli) return this.#push(new Out().u8(Code.Err).u8(1).done());
+        const line = f.subarray(1).toString();
+        // As in a repeater, an optional "ab|" in front of the line comes back in front of the reply.
+        const tag = line.length > 4 && line[2] === "|" ? line.slice(0, 3) : "";
+        const command = line.slice(tag.length);
+        const reply = this.#ownCli(command);
+        const verb = command.split(/\s+/)[0]!;
+        if (reply === null || this.#lost(`own ${verb}`)) return;
+        const extra = this.timing.delay?.[`own ${verb}`] ?? 0;
+        delete this.timing.delay?.[`own ${verb}`];
+        return this.#push(
+          new Out()
+            .u8(Code.CliReply)
+            .str(tag + reply)
+            .done(),
+          5 + extra,
+        );
+      }
+      case Cmd.GetStats:
+        return this.#push(this.#ownStats(f[1]) ?? new Out().u8(Code.Err).u8(6).done());
+      case Cmd.Reboot:
+        return this.#restart();
       case Cmd.SetOtherParams:
         w.prefs.manualAdd = f[1] ?? 0;
         return this.#push(new Out().u8(Code.Ok).done());
@@ -617,6 +654,41 @@ export class SimulatedCompanion extends Connection {
       default:
         return this.#push(new Out().u8(Code.Err).u8(1).done());
     }
+  }
+
+  /** The companion's own CLI, in the words of the companion firmware. Null: no answer. */
+  #ownCli(command: string): string | null {
+    const w = this.#world;
+    if (command === "ver") return "v1.19.0-sim (Build: 01-Dec-2026)";
+    if (command === "board") return "Simulated companion";
+    if (command === "gps") return "Error: gps toggle not found";
+    if (command === "reboot") {
+      this.#restart();
+      return null;
+    }
+    const [, verb, key = "", value = ""] = /^(get|set) (\S+)(?: (.*))?$/.exec(command) ?? [];
+    const hash = key === "path.hash.mode";
+    if (!verb || !(hash || key in w.config)) return "Unknown command";
+    if (verb === "get") return `> ${hash ? w.prefs.pathHashMode : w.config[key]}`;
+    if (!value) return "Error: bad params";
+    if (hash) w.prefs.pathHashMode = Number(value);
+    else w.config[key] = value;
+    return key === "radio" ? "OK - reboot to apply" : "OK";
+  }
+
+  #ownStats(kind: number | undefined): Uint8Array | null {
+    const up = Math.round((Date.now() - this.#world.bootedAt) / 1000);
+    const out = new Out().u8(Code.Stats).u8(kind ?? 0);
+    if (kind === Stats.Core) return out.u16(4100).u32(up).u16(0).u8(0).done();
+    if (kind === Stats.Radio) return out.i16(-112).i8(-92).i8(26).u32(120).u32(340).done();
+    if (kind !== Stats.Packets) return null;
+    return out.u32(1832).u32(1207).u32(700).u32(507).u32(1400).u32(432).u32(9).done();
+  }
+
+  /** Restarts the companion: its link closes, as a USB port of its own does. */
+  #restart() {
+    this.#world.bootedAt = Date.now();
+    this.#later(20, () => void this.close());
   }
 
   #login(key: Uint8Array, password: string) {

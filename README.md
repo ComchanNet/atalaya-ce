@@ -40,6 +40,10 @@ confirm it to keep it connected. One edge can run several radios.
   the container and add the `dialout` group (see the commented `devices:` lines in
   `docker/compose.yaml`). Prefer the stable `/dev/serial/by-id/...` path.
 - **TCP**: a companion radio with Wi-Fi firmware, by host and port (MeshCore's default is 5000).
+
+  A radio attached either way whose firmware takes CLI commands from the app (companion protocol 14 or
+  later) also shows its own status, settings, CLI and a restart on the edge's page.
+
 - **On a MeshCore device**: companion firmware with the Atalaya edge built in needs no computer next to
   it. Pick **On a MeshCore device** when you create the edge, and type the lines it shows on the device's
   console. The radio attaches itself, and the edge's page has the device's own status, settings,

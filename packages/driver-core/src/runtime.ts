@@ -92,6 +92,8 @@ export interface RadioRuntime {
   lastHeardAt?(): number | undefined;
   /** Asks the radio something it answers by itself; rejects when no answer comes. */
   ping?(signal: AbortSignal): Promise<void>;
+  /** What the radio says about itself now, after a command that may have changed its settings. */
+  refresh?(signal: AbortSignal): Promise<RadioInfo>;
 }
 
 export interface RuntimeFactory {

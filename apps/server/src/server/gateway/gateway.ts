@@ -595,9 +595,9 @@ export function createGateway(deps: GatewayDeps): Gateway {
           ),
         );
     void notify(c, { kind: "radio", id: s.radioId, edgeId: c.edgeId });
-    if (s.state === "connected" && c.device)
+    if (s.state === "connected" && (c.device || s.info?.cli))
       void onDeviceRadioConnected(db, redis, s.radioId).catch((err: Error) =>
-        log.warn({ radioId: s.radioId, err: err.message }, "could not read the device's settings"),
+        log.warn({ radioId: s.radioId, err: err.message }, "could not read the radio's settings"),
       );
   }
 

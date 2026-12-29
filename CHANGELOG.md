@@ -37,6 +37,9 @@ commits; its notes start with the section here headed with that version.
   Wi-Fi settings, its MQTT observer and CLI on tabs, and a restart. Changes are read back, and risky
   ones ask for the radio's name first. Only the edge's owner can do this. The device's own
   `set atalaya.self` limits Atalaya to reading it, or to nothing.
+- **So is a radio attached to a computer's edge**, over USB or TCP, when its firmware takes CLI commands
+  from the app (companion protocol 14 or later): the same status, settings, CLI and restart. Upgrade the
+  edge for it. A radio with older firmware keeps the page it had.
 - **It manages other repeaters like any edge**: enroll them through its radio, read and change their
   settings, use their console, follow their telemetry. `set atalaya.nodes off` on the device keeps
   Atalaya from using its radio for that.

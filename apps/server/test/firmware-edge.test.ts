@@ -752,7 +752,7 @@ describe("a device managed as its own radio", () => {
 
     const computer = await svc.createEdge(ctx, "Computer");
     const { radio: usb } = await usbRadio(computer.edge.id, newKey());
-    await expect(device.readDevice(ctx, usb.id)).rejects.toThrow(/runs the edge itself/);
+    await expect(device.readDevice(ctx, usb.id)).rejects.toThrow(/cannot be managed from here/);
   });
 });
 

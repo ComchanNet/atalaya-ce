@@ -30,7 +30,7 @@ import { checkDeviceAction, readDeviceAction, restartDeviceAction } from "../dev
 
 const TIME: Intl.DateTimeFormatOptions = { hour: "2-digit", minute: "2-digit", second: "2-digit" };
 
-/** A device that runs the edge itself: its status, its settings, a console and a restart. */
+/** A radio managed as itself (services/radio-device.ts): its status, settings, a console and a restart. */
 export async function DeviceSection({
   radio,
   online,
@@ -69,6 +69,12 @@ export async function DeviceSection({
   const waiting = waitingForRestart(change, restartedAt, status);
   const fields = definitions.get(radio.technology).configFields(plan);
   const disabled = !online || applying;
+  // What is only written cannot say whether the firmware has it: it does if any of its group is there.
+  const has = (f: ConfigFieldDescriptor) =>
+    !f.writeOnly ||
+    fields.some(
+      (g) => g.group === f.group && !g.writeOnly && known?.config.fields[g.key]?.status !== "unsupported",
+    );
   const cli = (
     <CliConsole
       target={{ radioId: radio.id }}
@@ -120,7 +126,9 @@ export async function DeviceSection({
           name={radio.name}
           snapshotId={known.id}
           values={known.config.values}
-          fields={fields.map((f) => fieldView(f, known.config.fields[f.key]))}
+          fields={fields.map((f) =>
+            fieldView(f, has(f) ? known.config.fields[f.key] : { status: "unsupported" }),
+          )}
           canWrite
           map={null}
           observer={observer}
@@ -153,7 +161,7 @@ function fieldView(f: ConfigFieldDescriptor, read?: { status: string; detail?: s
   const st = read?.status;
   return {
     ...f,
-    readState: f.writeOnly || st === "ok" ? "ok" : st === "unsupported" ? "unsupported" : "missing",
+    readState: st === "unsupported" ? "unsupported" : f.writeOnly || st === "ok" ? "ok" : "missing",
     ...(st === "timeout" ? { readLabel: "No reply" } : st === "error" ? { readLabel: "Error" } : {}),
     ...(read?.detail ? { readDetail: read.detail } : {}),
   };

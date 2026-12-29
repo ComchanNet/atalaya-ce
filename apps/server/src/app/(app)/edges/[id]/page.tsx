@@ -41,6 +41,7 @@ import { MuteButton } from "@/components/mute-button";
 import { requireUser } from "@/server/auth/session";
 import { isMuted } from "@/server/notifications/noise";
 import { db } from "@/server/db";
+import { takesCommands } from "@/server/services/radio-device";
 import { edgesOnline } from "@/server/gateway/bus";
 import { redis } from "@/server/redis";
 import { deviceBrokerProblems, isService, servicesFor } from "@/server/services/brokers";
@@ -279,6 +280,8 @@ export default async function EdgePage({ params }: { params: Promise<{ id: strin
         const info = r.selfInfo as RadioInfo | null;
         const radioNodes = nodes.filter((n) => n.radioId === r.id);
         const showInfo = info && r.status !== "test_failed";
+        // Managed as itself: a device that runs this edge, or a radio that takes commands.
+        const own = r.status === "active" && (r.transport === "onboard" ? !!device : takesCommands(r));
         const observer =
           device && !device.observer ? (
             <p className="text-[13px] text-muted-foreground">
@@ -403,18 +406,15 @@ export default async function EdgePage({ params }: { params: Promise<{ id: strin
             {showInfo && radioStats(info, digits).length ? (
               <StatGrid stats={radioStats(info, digits)} />
             ) : null}
-            {r.status === "active" && device && r.transport === "onboard" ? (
+            {own ? (
               <DeviceSection
                 radio={r}
                 online={isOnline && r.linkStatus === "connected"}
                 observer={observer}
               />
             ) : null}
-            {/* A device's own is one of its settings above. */}
-            {r.status === "active" &&
-            r.transport !== "onboard" &&
-            info &&
-            (info.pathHashSize || r.settings.pathHashSize) ? (
+            {/* Managed as itself, the radio has this among its settings above. */}
+            {r.status === "active" && !own && info && (info.pathHashSize || r.settings.pathHashSize) ? (
               <PathHashForm
                 radioId={r.id}
                 {...(info.pathHashSize ? { current: info.pathHashSize } : {})}
@@ -422,8 +422,8 @@ export default async function EdgePage({ params }: { params: Promise<{ id: strin
                 {...(info.settingsError ? { error: info.settingsError } : {})}
               />
             ) : null}
-            {/* A device has it on a tab above. */}
-            {r.status === "active" && r.transport !== "onboard" ? observer : null}
+            {/* And this on a tab. */}
+            {r.status === "active" && !own ? observer : null}
 
             {r.status === "active" && !can(DEVICE_FEATURES.nodes) ? (
               <p className="text-[13px] text-muted-foreground">

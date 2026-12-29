@@ -36,8 +36,9 @@ export const DEVICE_FEATURES = {
  * inside the edge. The server tells the owner of an edge with a lower one to upgrade it, and never
  * refuses an edge for it. Raise it only for such a change, not for every build, and say what the
  * change is in `REVISIONS` (apps/server/src/lib/edge-version.ts). Edges from before it are 1.
+ * 2: runs commands on the radio itself, for its settings, status, CLI and restart.
  */
-export const EDGE_REVISION = 1;
+export const EDGE_REVISION = 2;
 export const EDGE_WS_PATH = "/api/edge/v1/ws";
 export const MAX_FRAME_BYTES = 64 * 1024;
 export const HEARTBEAT_INTERVAL_MS = 25_000;

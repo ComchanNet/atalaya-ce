@@ -1,6 +1,7 @@
-// A device that runs the edge on its own radio is managed as that radio: its settings, its status, a
-// console and a restart. The commands name no target, so the device runs them on itself. Only the
-// radio's owner may use these. Only the latest settings, change and status are kept, on the radio.
+// A radio managed as itself: its settings, its status, a console and a restart. That is a device that
+// runs the edge on its own radio, or a radio attached to an edge on a computer whose firmware takes CLI
+// commands over that link. The commands name no target, so the radio runs them on itself. Only its
+// owner may use these. Only the latest settings, change and status are kept, on the radio.
 import { appendAuditEvent, commands, edges, radios, type Database } from "@atalaya/db";
 import {
   coerceConfig,
@@ -9,7 +10,7 @@ import {
   type ConfigValue,
   type PlanContext,
 } from "@atalaya/driver-core";
-import type { EdgeDevice, Operation } from "@atalaya/protocol";
+import type { EdgeDevice, Operation, RadioInfo } from "@atalaya/protocol";
 import { and, desc, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { definitions } from "../drivers";
 import { edgesOnline } from "../gateway/bus";
@@ -17,17 +18,31 @@ import { limit } from "../rate-limit";
 import { audit } from "./audit";
 import { auditCliReply, cleanCliLine, cliEntries, readableTouched, type CliResult } from "./cli";
 import { changeRecord, changeStatus, type ChangeRecord, type ConflictRecord } from "./config";
-import { ConflictError, issueCommand, notifyRadio, ownedRadio, type CommandInput, type Ctx } from "./edges";
+import {
+  bumpRadioSet,
+  ConflictError,
+  issueCommand,
+  notifyRadio,
+  ownedRadio,
+  type CommandInput,
+  type Ctx,
+} from "./edges";
 import { isLate, mergeConfig, type SnapshotConfig } from "./repeater-core";
 
 type Radio = typeof radios.$inferSelect;
 type Command = typeof commands.$inferSelect;
 type Results = { index: number; ok: boolean; data?: unknown; error?: string; code?: string }[];
 
-/** Nothing here goes over LoRa: a device answers within seconds. */
+/**
+ * Nothing here goes over LoRa: a device answers within seconds. A radio on a computer's edge does too,
+ * but its commands wait in line behind those to its repeaters, which can take minutes.
+ */
 const TIMEOUT_MS = 60_000;
-/** How long a change keeps others out if its result never comes. */
-const CHANGE_HOLD_MS = TIMEOUT_MS + 30_000;
+const QUEUED_TIMEOUT_MS = 300_000;
+const timeoutOf = (radio: Pick<Radio, "transport">) =>
+  radio.transport === "onboard" ? TIMEOUT_MS : QUEUED_TIMEOUT_MS;
+/** How much longer than its command a change keeps others out if its result never comes. */
+const CHANGE_MARGIN_MS = 30_000;
 /** A device that keeps reconnecting is not asked for the same again before this. */
 const ASK_AGAIN_MS = 10 * 60_000;
 
@@ -61,8 +76,23 @@ export const deviceStatusOf = (r: Pick<Radio, "deviceStatus">) => r.deviceStatus
 export const isApplying = (change: DeviceChange | null, now = Date.now()) =>
   change?.status === "applying" && Date.parse(change.until ?? change.at) > now;
 
-/** What the driver plans for: this radio itself, with the firmware and board its device reports. */
-export async function radioPlan(db: Database, radio: Pick<Radio, "edgeId">): Promise<PlanContext | null> {
+/** Whether a radio attached to an edge on a computer takes commands for itself, as the edge last saw. */
+export const takesCommands = (radio: Pick<Radio, "transport" | "selfInfo">) =>
+  radio.transport !== "onboard" && !!(radio.selfInfo as RadioInfo | null)?.cli;
+
+/**
+ * What the driver plans for: this radio itself, with the firmware and board it reports. Null for one
+ * that cannot be managed as itself.
+ */
+export async function radioPlan(
+  db: Database,
+  radio: Pick<Radio, "edgeId" | "transport" | "selfInfo">,
+): Promise<PlanContext | null> {
+  if (radio.transport !== "onboard") {
+    if (!takesCommands(radio)) return null;
+    const { model, firmware } = radio.selfInfo as RadioInfo;
+    return { product: "radio", ...(model ? { board: model } : {}), ...(firmware ? { firmware } : {}) };
+  }
   const [edge] = await db.select({ device: edges.device }).from(edges).where(eq(edges.id, radio.edgeId));
   const device = edge?.device as EdgeDevice | null | undefined;
   if (!device) return null;
@@ -73,13 +103,19 @@ export async function radioPlan(db: Database, radio: Pick<Radio, "edgeId">): Pro
   };
 }
 
-/** The user's own radio on a device that is online, or an error that says why not. */
+/** The user's own radio, connected, or an error that says why not. */
 async function usable(ctx: Ctx, radioId: string) {
   const radio = await ownedRadio(ctx, radioId);
-  const plan = radio.transport === "onboard" ? await radioPlan(ctx.db, radio) : null;
-  if (!plan) throw new ConflictError("Only a device that runs the edge itself can be managed this way.");
+  const plan = await radioPlan(ctx.db, radio);
+  if (!plan)
+    throw new ConflictError(
+      "This radio cannot be managed from here: its firmware, or its edge, is too old for that.",
+    );
   if (radio.status !== "active") throw new ConflictError("The radio is not active.");
   if (!(await edgesOnline(ctx.redis, [radio.edgeId])).size) throw new ConflictError("The device is offline.");
+  // A device is its own link; another radio can be unplugged while its edge is online.
+  if (radio.transport !== "onboard" && radio.linkStatus !== "connected")
+    throw new ConflictError("The radio is not connected to its edge.");
   return { radio, plan, driver: definitions.get(radio.technology) };
 }
 
@@ -94,7 +130,7 @@ const send = (
   kind: CommandInput["kind"],
   operations: Operation[],
   over: Partial<CommandInput> = {},
-) => issueCommand(ctx, radio, { kind, operations, priority: "read", timeoutMs: TIMEOUT_MS, ...over });
+) => issueCommand(ctx, radio, { kind, operations, priority: "read", timeoutMs: timeoutOf(radio), ...over });
 
 // ---- what its owner can do -----------------------------------------------------------------
 
@@ -233,7 +269,7 @@ export async function applyDeviceConfig(
     id,
     status: "applying",
     at: at.toISOString(),
-    until: new Date(at.getTime() + CHANGE_HOLD_MS).toISOString(),
+    until: new Date(at.getTime() + timeoutOf(radio) + CHANGE_MARGIN_MS).toISOString(),
     requestedBy: ctx.userId,
     changes: changes.map((c) => changeRecord(byKey.get(c.key)!, c.to, c.from)),
   };
@@ -329,12 +365,12 @@ export function waitingForRestart(
 // ---- what follows ----------------------------------------------------------------------------
 
 /**
- * A device's radio is in use: read its settings the first time and after new firmware, and its
- * status unless that is recent.
+ * A radio managed as itself is in use: read its settings the first time and after new firmware, and
+ * its status unless that is recent.
  */
 export async function onDeviceRadioConnected(db: Database, redis: Ctx["redis"], radioId: string) {
   const [radio] = await db.select().from(radios).where(eq(radios.id, radioId)).limit(1);
-  if (radio?.transport !== "onboard" || radio.status !== "active") return;
+  if (radio?.status !== "active") return;
   const plan = await radioPlan(db, radio);
   if (!plan) return;
   const since = new Date(Date.now() - ASK_AGAIN_MS);
@@ -360,13 +396,13 @@ export async function onDeviceRadioConnected(db: Database, redis: Ctx["redis"], 
     await send(ctx, radio, "telemetry", driver.planTelemetryCollect(plan), { origin: "system" });
 }
 
-/** Records what a command on the device itself did. Safe to run again. */
+/** Records what a command on the radio itself did. Safe to run again. */
 export async function onRadioCommandFinished(db: Database, redis: Ctx["redis"], commandId: string) {
   const [cmd] = await db.select().from(commands).where(eq(commands.id, commandId)).limit(1);
   if (!cmd?.radioId || cmd.repeaterId || cmd.targetPublicKey) return;
   if (["queued", "sent", "acked"].includes(cmd.status)) return;
   const [radio] = await db.select().from(radios).where(eq(radios.id, cmd.radioId)).limit(1);
-  if (radio?.transport !== "onboard") return;
+  if (!radio) return;
   // Without a plan the device is gone; a change it did not finish must still end.
   const plan: PlanContext = (await radioPlan(db, radio)) ?? { product: "radio" };
   const driver = definitions.get(radio.technology);
@@ -379,7 +415,7 @@ export async function onRadioCommandFinished(db: Database, redis: Ctx["redis"], 
     if (Object.values(read.fields).some((f) => f.status !== "timeout" && f.status !== "not_read"))
       await keepConfig(db, radio.id, cmd, read);
   } else if (cmd.kind === "config.apply") {
-    await onChangeFinished(db, radio.id, cmd, plan);
+    await onChangeFinished(ctx, radio.id, cmd, plan);
   } else if (cmd.kind === "telemetry") {
     const { extra: _, ...values } = driver.normalizeTelemetry(operations, results as never);
     const at = (cmd.completedAt ?? new Date()).toISOString();
@@ -388,10 +424,26 @@ export async function onRadioCommandFinished(db: Database, redis: Ctx["redis"], 
   } else if (cmd.kind === "cli") {
     const line = await auditCliReply(db, cmd, { resourceType: "radio", resourceId: radio.id });
     const fields = cmd.status === "succeeded" ? readableTouched(driver, line, plan) : [];
+    if (fields.includes(PATH_HASH)) await leavePathHash(ctx, radio);
     if (fields.length && radio.status === "active")
       await send(ctx, radio, "config.read", driver.planConfigRead({ ...plan, fields }), { origin: "system" });
   } else return;
   await notifyRadio(ctx, radio);
+}
+
+const PATH_HASH = "path.hash.mode";
+
+/**
+ * The path hash size was set on the radio itself: the one kept for it, which its edge would set again
+ * each time it connects, no longer counts.
+ */
+async function leavePathHash(ctx: Ctx, radio: Pick<Radio, "id" | "edgeId">) {
+  const left = await ctx.db
+    .update(radios)
+    .set({ settings: sql`${radios.settings} - 'pathHashSize'` })
+    .where(and(eq(radios.id, radio.id), sql`${radios.settings} ? 'pathHashSize'`))
+    .returning({ id: radios.id });
+  if (left.length) await bumpRadioSet(ctx, radio.edgeId);
 }
 
 type Read = Parameters<typeof mergeConfig>[1];
@@ -418,7 +470,8 @@ async function keepConfig(db: Database, radioId: string, cmd: Command, read: Rea
   });
 }
 
-async function onChangeFinished(db: Database, radioId: string, cmd: Command, plan: PlanContext) {
+async function onChangeFinished(ctx: Ctx, radioId: string, cmd: Command, plan: PlanContext) {
+  const { db } = ctx;
   const [radio] = await db.select().from(radios).where(eq(radios.id, radioId)).limit(1);
   const change = radio && deviceChangeOf(radio);
   if (!change || change.id !== cmd.id) return;
@@ -442,6 +495,7 @@ async function onChangeFinished(db: Database, radioId: string, cmd: Command, pla
     const detail = (cmd.error ?? "The command did not run.").slice(0, 200);
     done = change.changes.map((c) => ({ ...c, outcome: "failed" as const, detail }));
   }
+  if (done.some((c) => c.key === PATH_HASH && c.outcome === "applied")) await leavePathHash(ctx, radio);
   const status = changeStatus(done);
   await db.transaction(async (tx) => {
     const { until: _, ...rest } = change;

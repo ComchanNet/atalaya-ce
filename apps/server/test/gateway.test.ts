@@ -65,6 +65,7 @@ import * as auditSvc from "@/server/services/audit";
 import * as cli from "@/server/services/cli";
 import * as cfg from "@/server/services/config";
 import { collectTelemetry, telemetryInFlight } from "@/server/services/telemetry";
+import * as device from "@/server/services/radio-device";
 import * as reps from "@/server/services/repeaters";
 import * as routes from "@/server/services/routes";
 
@@ -562,6 +563,99 @@ describe.concurrent("a radio of its own", () => {
     expect(final.get("1:e5")).toMatchObject({ source: "learned" });
     expect(final.has(learnedKey)).toBe(false);
   }, 180_000);
+
+  it("manages a radio attached to a computer as itself, when its firmware takes commands", async () => {
+    const { edge, key } = await svc.createEdge(ctx, "own radio edge");
+    await startEdge(replicas[0]!.url, key);
+    await waitFor(() => owner(edge.id));
+    const name = `sim-own-${process.pid}`;
+    const { radio } = await addActiveRadio(edge.id, name, 1);
+    const row = () => radioRow(radio.id);
+    const info = async () => (await row()).selfInfo as RadioInfo | null;
+    // It is asked for its settings and status as soon as it connects.
+    const known = await waitFor(async () => device.deviceConfigOf(await row()));
+    expect(known.config).toMatchObject({
+      firmware: "1.19.0",
+      board: "Simulated companion",
+      complete: true,
+      values: { name: `Sim ${name}`, "radio.freq": 910.525, "radio.sf": 7, tx: 22, cad: false },
+      fields: { gps: { status: "unsupported" }, "wifi.ssid": { status: "unsupported" } },
+    });
+    expect((await waitFor(async () => device.deviceStatusOf(await row()))).values).toMatchObject({
+      batteryMv: 4100,
+      packetsRecv: 1832,
+    });
+
+    // The size kept for the radio no longer counts once it is set on the radio itself.
+    await svc.setRadioSettings(ctx, radio.id, { pathHashSize: 2 });
+    await waitFor(async () => (await info())?.pathHashSize === 2 && (await row()).linkStatus === "connected");
+    const change = async (values: Record<string, unknown>) => {
+      const base = device.deviceConfigOf(await row())!;
+      return device.applyDeviceConfig(ctx, radio.id, {
+        baseId: base.id,
+        base: base.config.values,
+        values,
+        confirm: name,
+      });
+    };
+    await waitFor(async () => {
+      const c = await commandRow((await device.readDevice(ctx, radio.id)).id);
+      return waitFor(async () => (await commandRow(c.id)).settledAt);
+    });
+    expect(await change({ name: "Barn", "radio.sf": "8", "path.hash.mode": "2" })).toMatchObject({
+      ok: true,
+    });
+    const done = await waitFor(async () => {
+      const c = device.deviceChangeOf(await row());
+      return c && c.status !== "applying" && c;
+    });
+    expect(done.changes.map((c) => [c.key, c.outcome]).sort()).toEqual([
+      ["name", "applied"],
+      ["path.hash.mode", "applied"],
+      ["radio.sf", "applied"],
+    ]);
+    expect((await row()).settings).toEqual({});
+    // The edge says what the radio is like now, without connecting to it again, and forgets the size.
+    await waitFor(async () => {
+      const [e] = await db.select().from(edges).where(eq(edges.id, edge.id));
+      return e!.radioSetAppliedVersion === e!.radioSetVersion;
+    });
+    const now = await waitFor(async () => {
+      const i = await info();
+      return i?.name === "Barn" ? i : null;
+    });
+    expect(now).toMatchObject({ radio: { sf: 8 }, pathHashSize: 3, cli: true });
+    expect((await row()).name).toBe(name);
+
+    const line = async (l: string) => {
+      const r = await device.runDeviceCli(ctx, radio.id, l);
+      if (r.status !== "sent") return r.status;
+      await waitFor(async () => (await commandRow(r.commandId)).settledAt);
+      return (await device.deviceCliLog(ctx, radio.id)).at(-1)!.reply;
+    };
+    expect(await line("get radio")).toBe("> 910.525,62.5,8,5");
+    expect(await line("poweroff")).toBe("confirm");
+
+    // A restart closes the link; the edge connects again by itself.
+    const before = (await row()).lastConnectedAt!;
+    const restart = await device.restartDevice(ctx, radio.id);
+    await waitFor(async () => (await commandRow(restart.id)).status === "succeeded");
+    await waitFor(async () => {
+      const r = await row();
+      return r.linkStatus === "connected" && r.lastConnectedAt! > before;
+    }, 20_000);
+    expect((await info())?.pathHashSize).toBe(3);
+
+    // One whose firmware does not, as the edge last saw it, is left as it was.
+    const { cli: _, ...older } = (await info())!;
+    await db.update(radios).set({ selfInfo: older }).where(eq(radios.id, radio.id));
+    await expect(device.readDevice(ctx, radio.id)).rejects.toThrow(/firmware, or its edge, is too old/);
+    await db
+      .update(radios)
+      .set({ selfInfo: { ...older, cli: true }, linkStatus: "disconnected" })
+      .where(eq(radios.id, radio.id));
+    await expect(device.readDevice(ctx, radio.id)).rejects.toThrow(/not connected to its edge/);
+  }, 90_000);
 
   it("keeps the contact settings the edge set, sets the path hash size, and records paths at that size", async () => {
     const { edge, key } = await svc.createEdge(ctx, "hash edge");

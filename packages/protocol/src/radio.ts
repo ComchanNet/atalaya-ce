@@ -82,6 +82,12 @@ export const radioInfoSchema = z.object({
   contacts: radioContactsSchema.optional(),
   /** The hop hash size the radio uses, as it reports it (firmware v1.14 on). */
   pathHashSize: pathHashSizeSchema.optional(),
+  /**
+   * Its firmware runs CLI commands on the radio itself for whoever holds its link, so its settings,
+   * status and a restart are within reach: commands that name no target. Absent: it does not, or
+   * the edge is older than this.
+   */
+  cli: z.boolean().optional(),
   /** Why a setting the server asked for could not be set. */
   settingsError: z.string().max(200).optional(),
 });

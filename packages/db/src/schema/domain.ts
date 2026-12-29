@@ -176,7 +176,7 @@ export const radios = pgTable(
       .$type<{ brokerId: string; state: string; error?: string; published?: number }[]>()
       .notNull()
       .default([]),
-    // A radio whose own device runs the edge is managed as itself. Only the latest is kept.
+    // For a radio managed as itself (services/radio-device.ts). Only the latest is kept.
     /** Its settings as last read, by the command that read them. */
     deviceConfig: jsonb().$type<{ id: string; at: string; config: unknown }>(),
     /** The last change of its settings, asked for or finished. */

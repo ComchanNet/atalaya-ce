@@ -62,8 +62,29 @@ const ROUTE_READ_MS = 8000;
 /** How long signing an observer's token may wait for the radio, queue included. */
 const SIGN_TIMEOUT_MS = 60_000;
 
-/** A radio's settings without its observer and reporting: a change to these reconnects the radio. */
-const linkSpec = ({ observer: _, reportNodes: __, ...rest }: SyncedRadio) => JSON.stringify(rest);
+/** How long the radio may take to say what it is like after its settings were changed. */
+const REFRESH_TIMEOUT_MS = 15_000;
+
+/**
+ * Whether a command ran lines on the radio itself that may have changed it: any but those that read a
+ * value. One that restarted it needs no more: connecting again reads everything.
+ */
+const mayChangeRadio = ({ target, operations }: Payload<"cmd.request">) =>
+  !target &&
+  operations.some((o) => o.kind === "cli" && o.expect !== "value") &&
+  !operations.some((o) => o.kind === "reboot");
+
+/** What a radio's link depends on: a change to it reconnects the radio. */
+const linkSpec = ({ observer: _, reportNodes: __, settings: ___, ...rest }: SyncedRadio) =>
+  JSON.stringify(rest);
+
+/**
+ * Whether the radio must connect again for what the server now asks, which also sets its settings. One
+ * the server no longer keeps stays as it is on the radio.
+ */
+const mustReconnect = (now: SyncedRadio, before: SyncedRadio) =>
+  linkSpec(now) !== linkSpec(before) ||
+  (now.settings?.pathHashSize !== undefined && now.settings.pathHashSize !== before.settings?.pathHashSize);
 
 /** Whether the server wants the nodes the radio hears. Absent (older servers): yes. */
 const reportsNodes = (spec: SyncedRadio) => spec.reportNodes !== false;
@@ -159,7 +180,7 @@ class RadioLink {
     });
   }
 
-  /** The server changed only the observer or reporting: no need to reconnect the radio. */
+  /** The server changed nothing the link depends on: no need to reconnect the radio. */
   updateSpec(spec: SyncedRadio) {
     const observerChanged = JSON.stringify(spec.observer) !== JSON.stringify(this.spec.observer);
     this.spec = spec;
@@ -284,6 +305,32 @@ class RadioLink {
     }, wait);
   }
 
+  /** A command may have changed the radio's own settings: tell the server what it is like now. */
+  async refresh(signal: AbortSignal): Promise<void> {
+    const rt = this.runtime;
+    const before = this.info;
+    if (!rt?.refresh || !before) return;
+    let info: RadioInfo;
+    try {
+      info = await rt.refresh(signal);
+    } catch (err) {
+      this.mgr.log.warn(
+        { radioId: this.spec.radioId, err: (err as Error).message },
+        "could not read the radio again",
+      );
+      return;
+    }
+    if (this.runtime !== rt || this.#stopped) return;
+    // Another identity: repeaters trust the old one. Connecting again says so.
+    if (info.publicKey !== this.spec.publicKey)
+      return this.#lost(rt, new Error("The radio's public key changed."));
+    // The battery alone is no news.
+    if (JSON.stringify({ ...info, batteryMv: 0 }) === JSON.stringify({ ...before, batteryMv: 0 })) return;
+    this.info = info;
+    this.mgr.send("radio.status", { radioId: this.spec.radioId, state: this.state, info });
+    void this.observer.update(this.spec.observer, info);
+  }
+
   /**
    * Asks a connected radio that has been quiet whether it still answers. One that does not is
    * dropped and reconnected: its socket may be open with no radio serving it.
@@ -406,7 +453,7 @@ export class RadioManager {
     const wanted = new Map(radios.map((r) => [r.radioId, r]));
     for (const [id, link] of this.links) {
       const next = wanted.get(id);
-      if (next && linkSpec(next) === linkSpec(link.spec)) {
+      if (next && !mustReconnect(next, link.spec)) {
         if (JSON.stringify(next) !== JSON.stringify(link.spec)) link.updateSpec(next);
         continue;
       }
@@ -541,6 +588,7 @@ export class RadioManager {
           clearTimeout(timer);
           this.#dropCredential(req.commandId);
         }
+        if (mayChangeRadio(req)) await link.refresh(AbortSignal.timeout(REFRESH_TIMEOUT_MS));
       },
     });
     this.send("cmd.ack", { commandId: req.commandId, queuePosition: position });

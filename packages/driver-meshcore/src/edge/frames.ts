@@ -30,7 +30,11 @@ export const Code = {
   PushTelemetryResponse: 0x8b,
   /** [0x8c, reserved, tag u32 LE, data…]: the reply to a binary request, matched by its tag. */
   PushBinaryResponse: 0x8c,
+  /** [24, kind, …]: see `Stats`. */
+  Stats: 24,
   AutoAddConfig: 25,
+  /** [29, reply…]: what the radio's own CLI answered. */
+  CliReply: 29,
   /** [19, 0, max data length u32 LE]: a signing session is open. */
   SignStart: 19,
   /** [20, signature 64]: the identity key's Ed25519 signature of the data sent. */
@@ -48,6 +52,8 @@ export const Cmd = {
   SyncNextMessage: 10,
   /** [13, public key 32]: forget the path, so the next message floods. */
   ResetPath: 13,
+  /** [19, "reboot"]: restarts at once, without an answer. */
+  Reboot: 19,
   GetBatteryVoltage: 20,
   DeviceQuery: 22,
   SendLogin: 26,
@@ -70,6 +76,10 @@ export const Cmd = {
   SignStart: 33,
   SignData: 34,
   SignFinish: 35,
+  /** [56, kind] → [24, kind, …] (protocol v8 on). */
+  GetStats: 56,
+  /** [66, line…] → CliReply (protocol v14 on). Older firmware answers ERR 1. */
+  RunCli: 66,
   /** [50, public key 32, request type, params…] → SENT, whose expected ack is the reply's tag. */
   SendBinaryReq: 50,
 } as const;
@@ -178,6 +188,41 @@ export function parseDeviceInfo(frame: Uint8Array): DeviceInfo {
     info.version = tail.match(/v\d+\.\d+(?:\.\d+)?/)?.[0];
   }
   return info;
+}
+
+/** The kinds of stats the radio keeps of itself. */
+export const Stats = { Core: 0, Radio: 1, Packets: 2 } as const;
+
+/**
+ * A RESP_CODE_STATS frame, under the names a repeater's status has. Core: battery mV u16, uptime s
+ * u32, error flags u16, send queue u8. Radio: noise floor i16, last RSSI i8, last SNR × 4 i8, airtime
+ * sending and receiving s u32. Packets: received, sent, sent as floods and direct, received as both,
+ * and (newer firmware) receive errors, all u32. Null when it is another kind, or cut short.
+ */
+export function parseStats(frame: Uint8Array, kind: number): Record<string, number> | null {
+  if (frame[0] !== Code.Stats || frame[1] !== kind) return null;
+  const v = new DataView(frame.buffer, frame.byteOffset + 2, frame.byteLength - 2);
+  if (kind === Stats.Core && v.byteLength >= 9)
+    return {
+      batteryMv: v.getUint16(0, true),
+      uptimeS: v.getUint32(2, true),
+      errEvents: v.getUint16(6, true),
+      txQueueLen: v.getUint8(8),
+    };
+  if (kind === Stats.Radio && v.byteLength >= 12)
+    return {
+      noiseFloor: v.getInt16(0, true),
+      lastRssi: v.getInt8(2),
+      lastSnr: v.getInt8(3) / 4,
+      txAirtimeS: v.getUint32(4, true),
+      rxAirtimeS: v.getUint32(8, true),
+    };
+  if (kind === Stats.Packets && v.byteLength >= 24) {
+    const names = ["packetsRecv", "packetsSent", "sentFlood", "sentDirect", "recvFlood", "recvDirect"];
+    if (v.byteLength >= 28) names.push("recvErrors");
+    return Object.fromEntries(names.map((name, i) => [name, v.getUint32(i * 4, true)]));
+  }
+  return null;
 }
 
 export interface LoginReply {

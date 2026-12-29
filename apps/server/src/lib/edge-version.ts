@@ -28,9 +28,11 @@ const MISSING: [version: number, text: string][] = [
 
 /**
  * What an edge older than a revision does wrong or cannot do: a line or more for each EDGE_REVISION
- * from 2 on, such as `[2, "It can …"]`. None so far.
+ * from 2 on, such as `[2, "It can …"]`.
  */
-export const REVISIONS: [revision: number, text: string][] = [];
+export const REVISIONS: [revision: number, text: string][] = [
+  [2, "It cannot show or change the settings of a radio attached to it, even one whose firmware lets it."],
+];
 
 /**
  * Null when the edge lacks nothing worth an upgrade, or has never said its version. An edge in a

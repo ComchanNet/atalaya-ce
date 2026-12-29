@@ -1,5 +1,5 @@
-// The settings of a companion radio that runs the edge itself, managed as the radio and not as a
-// node on the mesh. Its console has a repeater's radio settings and some of its own. Written for the
+// The settings of a companion radio managed as the radio and not as a node on the mesh: one that runs
+// the edge itself, or one attached to an edge on a computer. Its console has a repeater's radio settings and some of its own. Written for the
 // companion observer firmware, v1.19.0.
 import type { ConfigValue } from "@atalaya/driver-core";
 import { COMPANION_FIRMWARE, FIELDS, fmtBool, fmtNumber, fmtText, num, bool, text } from "./cli-table";
@@ -91,7 +91,7 @@ export const COMPANION_FIELDS: FieldSpec[] = [
     maxLength: 31,
     danger: "dangerous",
     needsReboot: true,
-    help: "The device reaches Atalaya over this network.",
+    help: "A device that runs the edge itself reaches Atalaya over this network.",
     names: names("wifi.ssid"),
     parse: text,
     format: fmtText,

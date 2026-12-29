@@ -10,7 +10,7 @@ import { Code } from "./frames";
  * Replies meshcore.js does not know, which it would log as "unhandled frame". The runtime reads
  * them from the raw "rx" event, so they skip the library's parser.
  */
-export const OWN_FRAMES: ReadonlySet<number> = new Set([Code.AutoAddConfig]);
+export const OWN_FRAMES: ReadonlySet<number> = new Set([Code.AutoAddConfig, Code.Stats, Code.CliReply]);
 
 /** Emitted once the byte stream is open, before the companion handshake. */
 export const TRANSPORT_OPEN = "atalaya:transport-open";

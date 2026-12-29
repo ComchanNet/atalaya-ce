@@ -62,7 +62,7 @@ describe.concurrent("MeshCore runtime", () => {
       radio: { freqMHz: 910.525, bwKHz: 62.5, sf: 7, cr: 5 },
       batteryMv: 4100,
     });
-    expect(info.firmware).toMatch(/^v1\.14\.0/);
+    expect(info.firmware).toMatch(/^v1\.19\.0/);
     expect(info.pathHashSize).toBe(1);
   });
 
@@ -448,6 +448,92 @@ describe("routes", () => {
 
     await rt.setRoute!(key, { kind: "flood" }, sig());
     expect(await rt.route!(key, sig())).toEqual({ kind: "flood" });
+  });
+
+  it("runs the radio's own CLI, stats and restart over its link, with no login", async () => {
+    const own = (rt: RadioRuntime, op: Operation, ms = 5000) =>
+      rt.execute(undefined, op, AbortSignal.timeout(ms));
+    const cli = (command: string): Operation => ({ kind: "cli", command });
+    const transport = { kind: "simulated" as const, seed: `rt-own-${process.pid}`, repeaters: 1 };
+    // A radio test does not ask: it only says who answered.
+    expect((await factory.probe(transport, sig())).cli).toBeUndefined();
+    const rt = factory.create(transport);
+    open.push(rt);
+    const info = await rt.connect(sig());
+    expect(info.cli).toBe(true);
+
+    expect(await own(rt, cli("get radio"))).toBe("> 910.525,62.5,7,5");
+    expect(await own(rt, { kind: "status" })).toMatchObject({
+      batteryMv: 4100,
+      uptimeS: expect.any(Number),
+      noiseFloor: -112,
+      lastRssi: -92,
+      lastSnr: 6.5,
+      packetsRecv: 1832,
+      packetsSent: 1207,
+      recvErrors: 9,
+    });
+    await expect(own(rt, cli("get nothing"))).rejects.toMatchObject({ code: "unsupported" });
+    await expect(own(rt, { kind: "login", role: "admin" })).rejects.toThrow(/needs a target/);
+
+    // What a line changed shows when the radio is asked again; what `connect` found out stays.
+    await own(rt, cli("set name Barn"));
+    await own(rt, cli("set radio 868.1,125.0,9,6"));
+    await own(rt, cli("set path.hash.mode 1"));
+    expect(await rt.refresh!(sig())).toEqual({
+      ...info,
+      name: "Barn",
+      radio: { ...info.radio, freqMHz: 868.1, bwKHz: 125, sf: 9, cr: 6 },
+      pathHashSize: 2,
+    });
+
+    const gone = new Promise((r) => rt.on("disconnected", r));
+    expect(await own(rt, { kind: "reboot" })).toBe("sent");
+    await gone;
+    await expect(own(rt, cli("get radio"))).rejects.toMatchObject({ code: "unreachable" });
+    const again = factory.create(transport);
+    open.push(again);
+    expect(await again.connect(sig())).toMatchObject({ name: "Barn", cli: true });
+    expect(((await own(again, { kind: "status" })) as { uptimeS: number }).uptimeS).toBeLessThan(60);
+  });
+
+  it("does not take a late reply of the radio's own for the next line's", async () => {
+    const rt = createMeshcoreFactory({
+      createConnection: (t) => {
+        if (t.kind !== "simulated") throw new Error("simulated only");
+        return new SimulatedCompanion(t, { delay: { "own get": 400 } });
+      },
+    }).create({ kind: "simulated", seed: `rt-late-${process.pid}`, repeaters: 0 });
+    open.push(rt);
+    await rt.connect(sig());
+    const line = (command: string, ms: number) =>
+      rt.execute(undefined, { kind: "cli", command }, AbortSignal.timeout(ms));
+    await expect(line("get name", 200)).rejects.toThrow();
+    // The late one comes first.
+    const slow = line("get tx", 5000);
+    expect(await slow).toBe("> 22");
+    await new Promise((r) => setTimeout(r, 300));
+    expect(await line("get radio", 5000)).toBe("> 910.525,62.5,7,5");
+  });
+
+  it("knows a radio whose firmware runs no commands for its link, from one too busy to answer", async () => {
+    const connect = async (timing: ConstructorParameters<typeof SimulatedCompanion>[1], seed: string) => {
+      const rt = createMeshcoreFactory({
+        createConnection: (t) => {
+          if (t.kind !== "simulated") throw new Error("simulated only");
+          return new SimulatedCompanion(t, timing);
+        },
+      }).create({ kind: "simulated", seed: `${seed}-${process.pid}`, repeaters: 0 });
+      open.push(rt);
+      return { rt, info: await rt.connect(sig()) };
+    };
+    expect((await connect({ lose: ["own ver"] }, "rt-busy")).info.cli).toBe(true);
+    const { rt, info } = await connect({ legacyCli: true }, "rt-nocli");
+    expect(info.firmware).toMatch(/^v1\.14\.0/);
+    expect(info.cli).toBeUndefined();
+    await expect(rt.execute(undefined, { kind: "cli", command: "ver" }, sig())).rejects.toMatchObject({
+      code: "unsupported",
+    });
   });
 
   it("sets the radio's path hash size when it connects, and learns paths at that size", async () => {

@@ -826,7 +826,14 @@ describe("a device that runs the edge itself", () => {
   });
 
   it("asks before a line that can cut the device off", () => {
-    for (const line of ["set wifi.ssid x", "set wifi.pwd x", "set wifi.clear", "set radio 1,2,3,4", "reboot"])
+    for (const line of [
+      "set wifi.ssid x",
+      "set wifi.pwd x",
+      "set wifi.clear",
+      "set radio 1,2,3,4",
+      "reboot",
+      "poweroff",
+    ])
       expect([line, meshcore.classifyCli(line, ctx)]).toEqual([line, "dangerous"]);
     for (const line of ["gps", "memory", "get wifi.status", "ver"])
       expect([line, meshcore.classifyCli(line, ctx)]).toEqual([line, "read"]);
