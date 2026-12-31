@@ -14,7 +14,7 @@ describe("known MQTT services", () => {
       expect(s.url.length, s.name).toBeLessThan(64);
       if (s.login) expect(s.auth, s.name).toBe("password");
       // A token is never sent in the clear. A password is, where the service has nothing else.
-      if (s.auth === "token") expect(s.url, s.name).toMatch(/^wss:/);
+      if (s.auth === "token") expect(s.url, s.name).toMatch(/^(wss|mqtts):/);
     }
   });
 

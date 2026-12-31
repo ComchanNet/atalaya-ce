@@ -1301,7 +1301,7 @@ describe.skipIf(!program)("the firmware's edge, as a program", () => {
       "1=analyzer-us,",
       "=comchan,",
       "=waev,",
-      "=custom,mqtts://mqtt.marwoj.net:8883",
+      "=marwoj,",
       "=custom,mqtt://mqtt.ctmesh.org:1883",
     ])
       expect(filled).toContain(s);

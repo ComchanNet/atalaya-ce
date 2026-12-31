@@ -68,12 +68,7 @@ export const OBSERVER_SERVICES: readonly ObserverService[] = [
   { name: "idahomesh", url: "wss://mqtt.idahomesh.org:443/mqtt", auth: "token" },
   { name: "ntxmesh", url: "wss://ntxmesh.dhovin.me:8883", auth: "token" },
   { name: "bsmesh", url: "wss://mqtt.bsmesh.de:8885", auth: "token" },
-  {
-    name: "marwoj",
-    url: "mqtts://mqtt.marwoj.net:8883",
-    auth: "password",
-    login: { username: "observer-agessaman", password: "ipRwCEclZkX47K" },
-  },
+  { name: "marwoj", url: "mqtts://mqtt.marwoj.net:8883", auth: "token" },
   { name: "sacmesh", url: "wss://mqtt.sacmesh.org:443/", auth: "token" },
   { name: "upstatemesh", url: "wss://mqtt.upst8me.sh:443/mqtt", auth: "token" },
   { name: "comchan", url: "wss://obs.comchan.net:443/", auth: "token" },
