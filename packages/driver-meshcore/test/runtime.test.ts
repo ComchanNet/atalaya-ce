@@ -497,6 +497,28 @@ describe("routes", () => {
     expect(((await own(again, { kind: "status" })) as { uptimeS: number }).uptimeS).toBeLessThan(60);
   });
 
+  it("fails what it asks a radio whose link closes just then, and nothing else", async () => {
+    let conn!: SimulatedCompanion;
+    const rt = createMeshcoreFactory({
+      createConnection: (t) => {
+        if (t.kind !== "simulated") throw new Error("simulated only");
+        return (conn = new SimulatedCompanion(t));
+      },
+    }).create({ kind: "simulated", seed: `rt-${process.pid}-${++n}`, repeaters: 1 });
+    open.push(rt);
+    await rt.connect(sig());
+    const send = conn.sendToRadioFrame.bind(conn);
+    // Vitest fails the run for a rejection that nobody handles.
+    conn.sendToRadioFrame = async (data) => {
+      if ([1, 4, 10].includes(data[0]!)) throw new Error("serial port is closed");
+      return send(data);
+    };
+    await expect(rt.refresh!(sig())).rejects.toThrow("serial port is closed");
+    await expect(rt.discoverNodes(sig())).rejects.toThrow("serial port is closed");
+    conn.emit(0x83); // a message waits
+    await new Promise((r) => setTimeout(r, 50));
+  });
+
   it("does not take a late reply of the radio's own for the next line's", async () => {
     const rt = createMeshcoreFactory({
       createConnection: (t) => {

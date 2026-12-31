@@ -128,6 +128,27 @@ function within<T>(p: Promise<T>, ms: number, error: () => Error, signal?: Abort
   return abortable(Promise.race([p, guard]), signal).finally(() => clearTimeout(timer));
 }
 
+/** The requests of meshcore.js used here that do not mind whether they were sent, and what sends them. */
+const SENT_BY = {
+  getSelfInfo: "sendCommandAppStart",
+  getContacts: "sendCommandGetContacts",
+  syncNextMessage: "sendCommandSyncNextMessage",
+} as const;
+
+/**
+ * Makes such a request. One that cannot be sent, as on a link that closed just now, fails here. In
+ * meshcore.js it would be a rejection nobody handles, which ends the edge.
+ */
+function ask<K extends keyof typeof SENT_BY>(conn: Connection, request: K): ReturnType<Connection[K]> {
+  const send = SENT_BY[request];
+  return new Promise((resolve, reject) => {
+    const guarded = Object.create(conn, {
+      [send]: { value: () => conn[send]().catch(reject) },
+    }) as Connection;
+    guarded[request]().then(resolve, reject);
+  }) as ReturnType<Connection[K]>;
+}
+
 /**
  * Waits for the first raw frame `match` accepts. Register it before sending the request. The
  * waiter never rejects unhandled, so a request that fails early can simply `cancel()` it.
@@ -265,7 +286,7 @@ class MeshcoreRadio implements RadioRuntime {
     signal?: AbortSignal,
   ): Promise<{ info: RadioInfo; manualAdd: number }> {
     const self = await within(
-      conn.getSelfInfo(),
+      ask(conn, "getSelfInfo"),
       this.opts.selfInfoTimeoutMs,
       () =>
         new ProbeError(
@@ -455,7 +476,7 @@ class MeshcoreRadio implements RadioRuntime {
       if (bits !== wanted || !(manualAdd & 1)) {
         bits = await this.#autoAddConfig(conn, signal);
         manualAdd = (
-          await within(conn.getSelfInfo(), 5000, () => new Error("The radio did not answer."), signal)
+          await within(ask(conn, "getSelfInfo"), 5000, () => new Error("The radio did not answer."), signal)
         ).manualAddContacts;
       }
       const applied = bits !== null && (bits & AUTO_ADD_BITS) === CONTACT_POLICY && (manualAdd & 1) === 1;
@@ -598,7 +619,7 @@ class MeshcoreRadio implements RadioRuntime {
         for (let i = 0; i < 50; i++) {
           const conn = this.#conn;
           if (!conn) return;
-          const next = await within(conn.syncNextMessage(), 5000, () => new Error("no answer")).catch(
+          const next = await within(ask(conn, "syncNextMessage"), 5000, () => new Error("no answer")).catch(
             () => null,
           );
           if (!next) break;
@@ -638,7 +659,7 @@ class MeshcoreRadio implements RadioRuntime {
   async discoverNodes(signal?: AbortSignal): Promise<DiscoveredNode[]> {
     const conn = this.#link();
     const contacts = await within(
-      conn.getContacts(),
+      ask(conn, "getContacts"),
       20_000,
       () => new OperationError("timeout", "The radio did not list its contacts."),
       signal,
