@@ -91,6 +91,15 @@ export class UsbCompanion extends SerialConnection {
   }
 }
 
+/**
+ * A name with several addresses, such as one for IPv4 and one for IPv6, fails with an error for each of
+ * them, inside one that says nothing.
+ */
+const explained = (err: Error): Error =>
+  !err.message && err instanceof AggregateError
+    ? new Error(err.errors.map((e: Error) => e.message).join("; ") || "The connection failed.")
+    : err;
+
 export class TcpCompanion extends TCPConnection {
   override onFrameReceived(frame: Uint8Array | number[]): void {
     if (OWN_FRAMES.has(frame[0] ?? -1)) return void this.emit("rx", frame);
@@ -104,7 +113,7 @@ export class TcpCompanion extends TCPConnection {
     socket.setNoDelay(true);
     socket.setKeepAlive(true, 15_000);
     socket.on("data", (data: Buffer) => this.onSocketDataReceived(data));
-    socket.on("error", (err: Error) => this.emit(TRANSPORT_ERROR, err));
+    socket.on("error", (err: Error) => this.emit(TRANSPORT_ERROR, explained(err)));
     socket.on("close", () => this.onDisconnected());
     socket.connect(this.port, this.host, () => {
       this.emit(TRANSPORT_OPEN);
