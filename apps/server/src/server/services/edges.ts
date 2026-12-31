@@ -13,7 +13,7 @@ import type {
   TechnologyId,
   TransportConfig,
 } from "@atalaya/protocol";
-import { and, count, eq, sql } from "drizzle-orm";
+import { and, count, eq, ne, sql } from "drizzle-orm";
 import type { Redis } from "ioredis";
 import { ConflictError, NotFoundError } from "../dal/errors";
 import { STEP_RETRY } from "@atalaya/driver-core";
@@ -266,6 +266,44 @@ export async function setRadioSettings(ctx: Ctx, radioId: string, settings: Radi
   if (radio.status === "active") await bumpRadioSet(ctx, radio.edgeId);
   await notifyRadio(ctx, radio);
   return radio;
+}
+
+/**
+ * Changes how the edge reaches a radio it already has: the radio moved to another port, or its address
+ * changed. Everything else about it stays. The edge uses it only if the radio there has the same key.
+ */
+export async function setRadioConnection(ctx: Ctx, radioId: string, transport: TransportConfig) {
+  const radio = await ownedRadio(ctx, radioId);
+  const movable = (kind: TransportConfig["kind"]) => kind === "usb" || kind === "tcp";
+  if (!movable(radio.transport) || !movable(transport.kind))
+    throw new ConflictError("Only the connection of a radio on USB or TCP can be changed.");
+  if (!radio.confirmedAt || radio.status === "testing")
+    throw new ConflictError("Confirm the radio before changing its connection.");
+  const problem = transportProblem((await ownedEdge(ctx, radio.edgeId)).device, transport.kind);
+  if (problem) throw new ConflictError(problem);
+  const place = (t: TransportConfig) =>
+    t.kind === "tcp" ? `${t.host.toLowerCase()} ${t.port}` : t.kind === "usb" ? t.path : "";
+  const others = await ctx.db
+    .select({ name: radios.name, transport: radios.transportConfig })
+    .from(radios)
+    .where(and(eq(radios.edgeId, radio.edgeId), ne(radios.id, radio.id)));
+  const other = others.find((r) => place(r.transport as TransportConfig) === place(transport));
+  if (other) throw new ConflictError(`This edge reaches "${other.name}" there.`);
+  const from = radio.transportConfig as TransportConfig;
+  if (place(from) === place(transport)) return { from };
+  await ctx.db
+    .update(radios)
+    .set({
+      transport: transport.kind,
+      transportConfig: transport,
+      ...(radio.status === "active"
+        ? { linkStatus: "connecting" as const, linkError: null, linkChangedAt: new Date() }
+        : {}),
+    })
+    .where(eq(radios.id, radio.id));
+  if (radio.status === "active") await bumpRadioSet(ctx, radio.edgeId);
+  await notifyRadio(ctx, radio);
+  return { from };
 }
 
 /** Removes a radio. Its repeaters must be removed first, because repeaters cannot move radios. */

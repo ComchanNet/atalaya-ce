@@ -1,5 +1,5 @@
 // The edge that runs on a computer, in this process: its real code, for tests against a gateway.
-import { EDGE_REVISION, encode, PROTOCOL_VERSION } from "@atalaya/protocol";
+import { EDGE_REVISION, encode, COMPUTER_EDGE_PROTOCOL_VERSION } from "@atalaya/protocol";
 import pino from "pino";
 import { ServerConnection } from "../../edge/src/connection";
 import { RadioManager, type Send } from "../../edge/src/radio/manager";
@@ -18,7 +18,7 @@ export function startDockerEdge(url: string, apiKey: string) {
     agentVersion: "test",
     logger: log,
     hello: async () => ({
-      protocolVersion: PROTOCOL_VERSION,
+      protocolVersion: COMPUTER_EDGE_PROTOCOL_VERSION,
       agentVersion: "test",
       technologies: ["meshcore"],
       serialPorts: [],

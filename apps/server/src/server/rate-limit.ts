@@ -14,6 +14,8 @@ export const RULES = {
   export: { limit: 10, windowS: 60, message: "Too many exports in a minute. Wait a moment and try again." },
   share: { limit: 30, windowS: 3600, message: "Too many invitations in an hour. Try again later." },
   firmware: { limit: 30, windowS: 3600, message: "Too many firmware files in an hour. Try again later." },
+  /** Per edge: each install fetches its file once. */
+  firmwareFetch: { limit: 60, windowS: 3600, message: "Too many firmware downloads in an hour." },
   pushTest: {
     limit: 5,
     windowS: 300,

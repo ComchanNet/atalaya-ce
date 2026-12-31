@@ -463,6 +463,8 @@ describe("MeshCore safety", () => {
     "bridge.secret",
     "wifi.pwd",
     "alert.psk",
+    // Older observer firmware, with one broker.
+    "mqtt.password",
     "mqtt1.password",
     "mqtt6.token",
     "atalaya.key",

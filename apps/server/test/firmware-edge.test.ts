@@ -28,9 +28,8 @@ import {
   decodeFromServer,
   EDGE_WS_PATH,
   encode,
-  PROTOCOL_VERSION,
+  COMPUTER_EDGE_PROTOCOL_VERSION,
   type RadioInfo,
-  RECEIVED_PROTOCOL_VERSION,
   type EdgeDevice,
   type Message,
   type Payload,
@@ -186,6 +185,26 @@ async function usbRadio(edgeId: string, publicKey: string) {
   return { radio: radio!, repeater: repeater! };
 }
 
+/** Commands for the radio fail at once, and the edge that is there now hears of none. */
+async function getsNoCommands(received: Message[], radioId: string, why: RegExp) {
+  const targetPublicKey = newKey();
+  for (const input of [
+    { kind: "enrol", operations: [{ kind: "enrol" }], targetPublicKey, secret: "hunter2" },
+    { kind: "cli", operations: [{ kind: "cli", command: "password hunter2" }], targetPublicKey },
+    { kind: "reboot", operations: [{ kind: "reboot" }] },
+  ] satisfies Omit<svc.CommandInput, "radioId">[]) {
+    const { command } = await svc.requestCommand(ctx, { radioId, ...input });
+    const row = await waitFor(async () => {
+      const r = await commandRow(command.id);
+      return r.completedAt && r;
+    });
+    expect(row).toMatchObject({ status: "failed", error: expect.stringMatching(why), attempts: 0 });
+  }
+  expect(received.map((m) => m.type).filter((t) => t === "cmd.request" || t === "credential.set")).toEqual(
+    [],
+  );
+}
+
 describe("a device's own radio", () => {
   it("attaches itself on the first connection, in use at once and in the first sync", async () => {
     const { edge, key } = await svc.createEdge(ctx, "V4");
@@ -254,7 +273,7 @@ describe("a device's own radio", () => {
     const publicKey = newKey();
     const old = await svc.createEdge(ctx, "Pi in the shed");
     const { radio, repeater } = await usbRadio(old.edge.id, publicKey);
-    const pi = startComputer(old.key, PROTOCOL_VERSION);
+    const pi = startComputer(old.key, COMPUTER_EDGE_PROTOCOL_VERSION);
     await waitFor(() => syncs(pi.received).length > 0);
 
     const { edge, key } = await svc.createEdge(ctx, "V4 moved");
@@ -301,6 +320,9 @@ describe("a device's own radio", () => {
       linkError: expect.stringContaining("not the one this radio had"),
     });
     expect(await stateOf(edge.id)).toBe("changed");
+    // Nor does it get what was meant for the radio that was here, a password least of all.
+    await getsNoCommands(other.received, radio.id, /not the one this radio had/);
+    await expect(device.readDevice(ctx, radio.id)).rejects.toThrow(/not the one this radio had/);
     await expect(svc.attachDeviceRadio(ctx, edge.id)).rejects.toThrow(/Remove that radio first/);
   });
 
@@ -323,7 +345,7 @@ describe("an edge whose key moves between a device and a computer", () => {
     first.stop();
     await first.closed;
     // An edge from before devices closes its connection on a transport it does not know.
-    const computer = startComputer(key, RECEIVED_PROTOCOL_VERSION);
+    const computer = startComputer(key, COMPUTER_EDGE_PROTOCOL_VERSION);
     await waitFor(() => syncs(computer.received).length > 0);
     expect(syncs(computer.received)[0]!.radios).toEqual([]);
     expect((await edgeRow(edge.id)).device).toBeNull();
@@ -332,6 +354,7 @@ describe("an edge whose key moves between a device and a computer", () => {
       linkStatus: "error",
       linkError: expect.stringContaining("runs on a computer"),
     });
+    await getsNoCommands(computer.received, own.id, /runs on a computer/);
   });
 
   it("offers a device that was on USB here its built-in connection", async () => {

@@ -14,7 +14,7 @@ import {
   EDGE_WS_PATH,
   encode,
   FLASH_EDGE_REVISION,
-  PROTOCOL_VERSION,
+  COMPUTER_EDGE_PROTOCOL_VERSION,
   type Message,
   type MessageType,
   type Payload,
@@ -27,7 +27,7 @@ import pino from "pino";
 import { GenericContainer, type StartedTestContainer } from "testcontainers";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import WebSocket from "ws";
-import { firmwareReleases, releasesKey } from "@/server/firmware/releases";
+import { firmwareReleases, releasesFailedKey, releasesKey } from "@/server/firmware/releases";
 import { firmwareBytes } from "@/server/firmware/store";
 import { createGateway, type Gateway } from "@/server/gateway/gateway";
 import { edgeOfKey } from "@/server/gateway/keys";
@@ -135,7 +135,7 @@ async function site(
     ws.on("message", (d) => got.push(JSON.parse(String(d)) as Message));
     await new Promise<void>((r) => ws.on("open", () => r()));
     send("hello", {
-      protocolVersion: PROTOCOL_VERSION,
+      protocolVersion: COMPUTER_EDGE_PROTOCOL_VERSION,
       agentVersion: "test",
       edgeRevision: revision,
       technologies: ["meshcore"],
@@ -156,9 +156,12 @@ async function site(
   return { edge, key, radioId: radio!.id, self, send, got, request, row };
 }
 
+const isFlash = (m: Message) =>
+  (m.payload as Payload<"cmd.request">).operations.some((o) => o.kind === "flash");
+
 const esp32 = sampleEsp32App();
 const upload = (radioId: string, name = "heltec_v4_companion_radio_usb-v1.19.0-a292187.bin", c = ctx) =>
-  fw.prepareUpload(c, radioId, name, esp32);
+  fw.prepareUpload(c, radioId, name, async () => esp32);
 
 describe("a file its owner uploads", () => {
   it("is checked, kept for that radio's edge alone, and installed when confirmed", async () => {
@@ -175,8 +178,11 @@ describe("a file its owner uploads", () => {
     await expect(fw.installFirmware(ctx, other.radioId, install)).rejects.toThrow(/no longer kept/);
     await expect(fw.installFirmware(stranger, s.radioId, install)).rejects.toThrow(/not found/i);
 
-    await fw.installFirmware(ctx, s.radioId, install);
+    // A double click installs once.
+    const clicks = await Promise.allSettled([1, 2].map(() => fw.installFirmware(ctx, s.radioId, install)));
+    expect(clicks.map((c) => c.status).sort()).toEqual(["fulfilled", "rejected"]);
     const req = await s.request();
+    expect(s.got.filter((m) => m.type === "cmd.request" && isFlash(m))).toHaveLength(1);
     expect(req.operations).toEqual([
       {
         kind: "flash",
@@ -217,10 +223,19 @@ describe("a file its owner uploads", () => {
 
   it("is refused when it is no firmware, or none Atalaya can talk to", async () => {
     const s = await site();
-    await expect(fw.prepareUpload(ctx, s.radioId, "a.bin", Buffer.from("hello"))).rejects.toThrow();
+    await expect(
+      fw.prepareUpload(ctx, s.radioId, "a.bin", async () => Buffer.from("hello")),
+    ).rejects.toThrow();
     await expect(upload(s.radioId, "heltec_v4_repeater-v1.19.0-a292187.bin")).rejects.toThrow(/lost/);
-    await expect(upload(s.radioId, undefined, stranger)).rejects.toThrow(/not found/i);
-    expect(await fw.prepareUpload(ctx, s.radioId, "../../my own.zip", sampleDfuPackage())).toMatchObject({
+    // Someone else's file is not even read.
+    let read = 0;
+    const count = async () => (read++, esp32);
+    await expect(fw.prepareUpload(stranger, s.radioId, "a.bin", count)).rejects.toThrow(/not found/i);
+    expect(read).toBe(0);
+    await expect(fw.prepareUpload(ctx, s.radioId, "a.bin", async () => null)).rejects.toThrow(/larger than/);
+    expect(
+      await fw.prepareUpload(ctx, s.radioId, "../../my own.zip", async () => sampleDfuPackage()),
+    ).toMatchObject({
       name: "my own.zip",
       role: "unknown",
       chip: "nRF52",
@@ -295,6 +310,62 @@ describe("observer firmware", () => {
     );
   });
 
+  it("moves the radio also when the edge cannot connect to it there, and its owner can correct that", async () => {
+    const s = await site();
+    const finish = async (data: unknown) => {
+      const file = await upload(s.radioId, "heltec_v4_companion_observer_mqtt-v1.19.0.20-dev-5acfdd7.bin");
+      const wifi = { ssid: "My net", password: "do-not-store" };
+      const { id } = await fw.installFirmware(ctx, s.radioId, {
+        sha256: file.sha256,
+        boardConfirmed: true,
+        wifi,
+      });
+      const error = "The firmware is installed and the radio is on Wi-Fi at 10.0.0.7, but …";
+      const results = [{ index: 0, ok: false, data, error, code: "error" as const, durationMs: 9 }];
+      s.send("cmd.result", { commandId: id, status: "failed", results, error });
+      await waitFor(async () => (await db.select().from(commands).where(eq(commands.id, id)))[0]!.settledAt);
+      return error;
+    };
+    // An address that is none is not taken.
+    await finish({ phase: "unreached", address: { host: "10.0.0.7/../x", port: 99999 } });
+    expect(await fw.lastInstall(db, s.radioId)).toMatchObject({ state: "failed" });
+    expect((await s.row()).transport).toBe("usb");
+
+    const error = await finish({ phase: "unreached", address: { host: "10.0.0.7", port: 5000 } });
+    expect(await fw.lastInstall(db, s.radioId)).toEqual({ state: "unreached", error });
+    expect((await s.row()).transportConfig).toEqual({ kind: "tcp", host: "10.0.0.7", port: 5000 });
+
+    await db.update(radios).set({ confirmedAt: new Date() }).where(eq(radios.id, s.radioId));
+    const to: TransportConfig = { kind: "tcp", host: "10.0.0.8", port: 5000 };
+    await expect(svc.setRadioConnection(stranger, s.radioId, to)).rejects.toThrow(/not found/i);
+    await expect(svc.setRadioConnection(ctx, s.radioId, { kind: "onboard" })).rejects.toThrow(/USB or TCP/);
+    await db.insert(radios).values({
+      ownerId: ctx.userId,
+      edgeId: s.edge.id,
+      name: "Neighbor",
+      technology: "meshcore",
+      transport: "usb",
+      transportConfig: { kind: "usb", path: "/dev/ttyACM9" },
+    });
+    await expect(
+      svc.setRadioConnection(ctx, s.radioId, { kind: "usb", path: "/dev/ttyACM9" }),
+    ).rejects.toThrow(/reaches "Neighbor" there/);
+    await svc.setRadioConnection(ctx, s.radioId, to);
+    await waitFor(() =>
+      s.got.some(
+        (m) =>
+          m.type === "radio.sync" &&
+          (m.payload as Payload<"radio.sync">).radios.some(
+            (r) =>
+              r.publicKey === s.self.publicKey && r.transport.kind === "tcp" && r.transport.host === to.host,
+          ),
+      ),
+    );
+    // And back to the cable, where firmware can be installed on it again.
+    await svc.setRadioConnection(ctx, s.radioId, usb);
+    expect(await upload(s.radioId)).toMatchObject({ role: "usb" });
+  });
+
   it("updates itself over Wi-Fi when its edge says that it can", async () => {
     const info = { firmware: "v1.19.0.1", cli: true };
     const s = await site({ kind: "tcp", host: "10.0.0.7", port: 5000 }, { info });
@@ -358,7 +429,16 @@ describe("a published release", () => {
     up = false;
     await expect(firmwareReleases(redis, "official", get)).rejects.toThrow(/could not reach GitHub/);
     up = true;
-    const { releases } = await firmwareReleases(redis, "official", get);
+    // GitHub is left alone for a while after it failed.
+    await expect(firmwareReleases(redis, "official", get)).rejects.toThrow(/could not reach GitHub/);
+    expect(asked).toHaveLength(1);
+    expect(await redis.ttl(releasesFailedKey("official"))).toBeGreaterThan(200);
+    await redis.del(releasesFailedKey("official"));
+    // Asked once for those who want it at the same time.
+    const [{ releases }] = await Promise.all([
+      firmwareReleases(redis, "official", get),
+      firmwareReleases(redis, "official", get),
+    ]);
     await firmwareReleases(redis, "official", get);
     expect(asked).toHaveLength(2);
     expect(releases[0]).toMatchObject({ version: "v1.19.0", files: [{ board: "heltec_v4" }] });

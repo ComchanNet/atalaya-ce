@@ -36,9 +36,12 @@ export interface ReleaseList {
 
 const FRESH_MS = 60 * 60_000;
 const KEEP_S = 7 * 24 * 3600;
+/** GitHub did not answer, or has had enough of us: it is left alone this long. */
+const FAILED_S = 5 * 60;
 const LIST_TIMEOUT_MS = 20_000;
 const FILE_TIMEOUT_MS = 60_000;
 export const releasesKey = (source: ReleaseSource) => `atalaya:firmware-releases:1:${source}`;
+export const releasesFailedKey = (source: ReleaseSource) => `${releasesKey(source)}:failed`;
 
 const githubReleases = z.array(
   z.object({
@@ -144,6 +147,21 @@ export async function firmwareReleases(
 ): Promise<ReleaseList> {
   const kept = await known(redis, source);
   if (kept && Date.now() - kept.fetchedAt < FRESH_MS) return kept;
+  if (!(await redis.exists(releasesFailedKey(source)))) {
+    // Those who ask at the same time share one answer.
+    const asked = asking.get(source) ?? askGitHub(redis, source, get);
+    asking.set(source, asked);
+    const list = await asked.finally(() => asking.delete(source));
+    if (list) return list;
+  }
+  if (kept) return kept;
+  throw new ConflictError(UNREACHABLE);
+}
+
+const asking = new Map<ReleaseSource, Promise<ReleaseList | null>>();
+
+/** Null when it cannot be had now, which is remembered for a while. */
+async function askGitHub(redis: Redis, source: ReleaseSource, get: Fetch): Promise<ReleaseList | null> {
   try {
     const res = await get(`https://api.github.com/repos/${RELEASE_REPOS[source]}/releases?per_page=12`, {
       headers: HEADERS,
@@ -154,8 +172,8 @@ export async function firmwareReleases(
     await redis.set(releasesKey(source), JSON.stringify(list), "EX", KEEP_S);
     return list;
   } catch {
-    if (kept) return kept;
-    throw new ConflictError(UNREACHABLE);
+    await redis.set(releasesFailedKey(source), "1", "EX", FAILED_S);
+    return null;
   }
 }
 

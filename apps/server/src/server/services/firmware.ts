@@ -8,6 +8,7 @@ import { compareVersions, parseVersion } from "@atalaya/driver-core";
 import { FirmwareFileError, readFirmware } from "@atalaya/driver-core/firmware";
 import {
   FLASH_EDGE_REVISION,
+  MAX_FIRMWARE_FILE_BYTES,
   wifiSchema,
   type Operation,
   type RadioInfo,
@@ -133,9 +134,18 @@ const cleanName = (name: string) =>
     .replace(/[^\x20-\x7e]/g, "_")
     .slice(-160) || "firmware";
 
-export async function prepareUpload(ctx: Ctx, radioId: string, name: string, bytes: Buffer) {
+/** `read` gets the file, or null for one that is empty or too large: called once the user may send it. */
+export async function prepareUpload(
+  ctx: Ctx,
+  radioId: string,
+  name: string,
+  read: () => Promise<Buffer | null>,
+) {
   const radio = await installableRadio(ctx, radioId);
   await limit(ctx.redis, "firmware", ctx.userId);
+  const bytes = await read();
+  if (!bytes?.length)
+    throw new ConflictError(`The file is empty or larger than ${MAX_FIRMWARE_FILE_BYTES / 1024 / 1024} MB.`);
   const file = cleanName(name);
   const parsed = parseFirmwareName(file);
   return prepare(ctx, radio, bytes, {
@@ -174,7 +184,22 @@ export interface InstallInput {
   wifi?: { ssid: string; password: string };
 }
 
+const INSTALL_LOCK_MS = 30_000;
+
+/** One at a time for a radio: a second click finds the first one's install, or is refused here. */
 export async function installFirmware(ctx: Ctx, radioId: string, input: InstallInput) {
+  const { id } = await ownedRadio(ctx, radioId);
+  const lock = `atalaya:firmware-install:${id}`;
+  if (!(await ctx.redis.set(lock, "1", "PX", INSTALL_LOCK_MS, "NX")))
+    throw new ConflictError("Firmware is being installed on this radio already.");
+  try {
+    return await install(ctx, id, input);
+  } finally {
+    await ctx.redis.del(lock);
+  }
+}
+
+async function install(ctx: Ctx, radioId: string, input: InstallInput) {
   const radio = await installableRadio(ctx, radioId);
   const file = await firmwareFor(ctx.redis, radio.id);
   if (!file || file.sha256 !== input.sha256)

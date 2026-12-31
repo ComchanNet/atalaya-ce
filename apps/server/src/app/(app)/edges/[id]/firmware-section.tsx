@@ -87,6 +87,13 @@ function Notice({ notice }: { notice: InstallNotice }) {
           : ""}
       </Alert>
     );
+  if (notice.state === "unreached")
+    return (
+      <Alert variant="destructive" className="[overflow-wrap:anywhere]">
+        {notice.error} The edge keeps trying. If the address is wrong or has changed, change the connection
+        below.
+      </Alert>
+    );
   return (
     <Alert variant="destructive" className="[overflow-wrap:anywhere]">
       <strong>{notice.name} was not installed.</strong> {notice.error}

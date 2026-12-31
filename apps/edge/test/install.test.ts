@@ -39,12 +39,17 @@ beforeAll(() =>
 );
 afterAll(() => runtimes.register("meshcore", real));
 
-async function setup(name: string, transport: TransportConfig, installer?: Partial<Installer>) {
+async function setup(
+  name: string,
+  transport: TransportConfig,
+  installer?: Partial<Installer>,
+  allowedHosts: string[] | null = null,
+) {
   const seed = `${name}-${process.pid}`;
   if (wireOf(transport)) wires.set(wireOf(transport), { seed });
   const sent: { type: string; payload: unknown }[] = [];
   const mgr = new RadioManager({
-    allowedHosts: null,
+    allowedHosts,
     logger: pino({ level: "silent" }),
     send: (type, payload) => void sent.push({ type, payload }),
     installer: {
@@ -223,6 +228,18 @@ describe("installing firmware", () => {
     });
     expect(joined).toEqual(["/dev/urandom", wifi]);
     expect(r.all("radio.status").at(-1)).toMatchObject({ state: "disconnected", error: "On Wi-Fi now." });
+    await r.mgr.stop();
+  });
+
+  it("says where the radio is when it may not connect to it there", async () => {
+    const wifi = { ssid: "My net", password: "right" };
+    const r = await setup("walled", { kind: "usb", path: "/dev/urandom" }, {}, ["10.9.9.9"]);
+    await waitFor(() => (r.state() === "connected" ? true : undefined));
+    expect(await r.run([flash({ wifi })]).result()).toMatchObject({
+      status: "failed",
+      error: expect.stringContaining("ATALAYA_ALLOWED_TCP_HOSTS") as string,
+      results: [{ ok: false, data: { phase: "unreached", address: { host: "192.0.2.7", port: 5000 } } }],
+    });
     await r.mgr.stop();
   });
 

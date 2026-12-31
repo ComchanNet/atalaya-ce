@@ -36,6 +36,7 @@ const actionLabel: Record<string, string> = {
   "repeater.route_forgotten": "Path forgotten",
   "radio.settings_changed": "Radio settings changed",
   "radio.observer_changed": "Observer changed",
+  "radio.connection_changed": "Radio connection changed",
   "radio.attached": "Device radio attached",
   "radio.reboot": "Device restart sent",
   "radio.update": "Firmware update sent",

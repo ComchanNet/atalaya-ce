@@ -10,8 +10,8 @@ export function VersionNotice({ version, device }: { version: EdgeVersion; devic
   if (version.state === "newer")
     return (
       <Alert variant="destructive">
-        <strong>This edge is newer than the server, which refuses it.</strong> Upgrade the server, then
-        restart the {device ? "device" : "edge"}.
+        <strong>This edge is newer than the server, which refuses it.</strong> Upgrade the server. The{" "}
+        {device ? "device" : "edge"} then connects within an hour, or at once when you restart it.
       </Alert>
     );
   if (version.state === "refused")

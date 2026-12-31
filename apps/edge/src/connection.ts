@@ -2,6 +2,7 @@
 // and close codes that say whether to retry.
 import {
   CloseCode,
+  COMPUTER_EDGE_PROTOCOL_VERSION,
   decodeFromServer,
   encode,
   type Message,
@@ -29,6 +30,8 @@ export interface ConnectionOptions {
 
 const REPLACED_RETRY_MS = 5 * 60_000;
 const UNAUTHORIZED_RETRY_MS = 10 * 60_000;
+/** The server has to be upgraded, or this edge, which restarts it. */
+const UNSUPPORTED_RETRY_MS = 60 * 60_000;
 
 export class ServerConnection {
   state: ConnectionState = "connecting";
@@ -56,8 +59,8 @@ export class ServerConnection {
     return this.sendFrame(encode(type, payload));
   }
 
-  /** Stops for good (revoked key, unsupported version, or shutdown). */
-  stop(state: "stopped" | "revoked" | "unsupported" = "stopped"): Promise<void> {
+  /** Stops for good (revoked key or shutdown). */
+  stop(state: "stopped" | "revoked" = "stopped"): Promise<void> {
     this.state = state;
     clearTimeout(this.#timer);
     clearInterval(this.#heartbeat);
@@ -137,8 +140,14 @@ export class ServerConnection {
         return;
       }
       if (code === CloseCode.UnsupportedVersion) {
+        if (this.#stopped()) return;
+        // Kept until the next try, so that the health check says it.
         this.state = "unsupported";
-        logger.error({ reason }, "the server no longer supports this edge version. Upgrade the edge image.");
+        logger.error(
+          { reason, protocol: COMPUTER_EDGE_PROTOCOL_VERSION },
+          "the server and this edge are of versions that do not work together. Upgrade the older one: Connected radios says which. Retrying in an hour.",
+        );
+        this.#timer = setTimeout(() => this.#connect(), UNSUPPORTED_RETRY_MS);
         return;
       }
       if (code === CloseCode.Replaced) {
@@ -173,6 +182,6 @@ export class ServerConnection {
   }
 
   #stopped(): boolean {
-    return this.state === "stopped" || this.state === "revoked" || this.state === "unsupported";
+    return this.state === "stopped" || this.state === "revoked";
   }
 }

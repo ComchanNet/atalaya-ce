@@ -1,5 +1,5 @@
 // What to tell the owner of a radio about firmware being written to it over USB. Pure.
-import { flashProgressSchema, type FlashProgress } from "@atalaya/protocol";
+import { flashProgressSchema, flashResultSchema, type FlashProgress } from "@atalaya/protocol";
 
 /** The last `flash` command sent for a radio. */
 export interface InstallCommand {
@@ -15,6 +15,8 @@ export interface InstallCommand {
 export type InstallNotice =
   | { state: "installing"; name: string; phase: FlashProgress["phase"]; percent: number | null }
   | { state: "installed"; firmware: string; at: Date; address: string | null }
+  /** Installed, but the edge cannot connect to the radio on Wi-Fi. */
+  | { state: "unreached"; error: string }
   | { state: "failed"; name: string; error: string };
 
 const SHOW_INSTALLED_MS = 60 * 60_000;
@@ -42,9 +44,11 @@ export function installNotice(last: InstallCommand | null, now = Date.now()): In
       address: d.address?.host ?? null,
     };
   }
-  return age > SHOW_FAILED_MS
-    ? null
-    : { state: "failed", name: last.name, error: last.error ?? "The edge did not answer in time." };
+  if (age > SHOW_FAILED_MS) return null;
+  const error = last.error ?? "The edge did not answer in time.";
+  return flashResultSchema.safeParse(last.data).data?.phase === "unreached"
+    ? { state: "unreached", error }
+    : { state: "failed", name: last.name, error };
 }
 
 /** What the edge is doing, in the words of the page. */

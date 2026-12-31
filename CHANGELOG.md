@@ -10,7 +10,8 @@ commits; its notes start with the section here headed with that version.
 ### Upgrading
 
 - Upgrade the server before the edges: it refuses an edge with a newer protocol than its own, and
-  edges now speak protocol 7. Edges from protocol 2 on keep working.
+  edges on a computer now speak protocol 6, and those in a device's firmware 7. Edges from protocol 2 on
+  keep working. A refused edge tries again every hour.
 - **Upgrade the edges too.** Some fixes are in the edge, and upgrading the server does not bring them:
   until an edge is upgraded it can send `erase` and `start ota` to a repeater more than once, leave a
   password from an unanswered CLI line in its log or outbox file, and lose results sent as its
@@ -66,7 +67,10 @@ commits; its notes start with the section here headed with that version.
   are marked. The page follows the install and says why when it did not work.
 - **Observer firmware moves the radio to Wi-Fi.** Its USB port no longer talks to apps, so you enter a
   network, the edge has the radio join it, and Atalaya reaches it there from then on. The password is not kept.
+  When the edge cannot reach it there, the page says at which address it is.
   Atalaya cannot install another kind of firmware on such a radio: use MeshCore's flasher for that.
+- **Change the connection** of a radio you already have, when its address or port has changed or you moved
+  it between USB and Wi-Fi. It keeps its repeaters. Before, it had to be removed and added again.
 - **A radio on Wi-Fi that fetches its own firmware** says when there is newer, and **Update now** installs
   it, as for a device that is its own edge.
 - The server asks GitHub for the list of releases when someone opens that window, and downloads the file

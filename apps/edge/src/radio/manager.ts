@@ -758,6 +758,7 @@ export class RadioManager {
       });
     };
     let writing = false;
+    let address: { host: string; port: number } | undefined;
     const stopIfAborted = () => {
       if (signal.aborted && !writing) throw new Error("Stopped before anything was changed.");
     };
@@ -772,7 +773,6 @@ export class RadioManager {
       stopIfAborted();
       progress({ phase: "starting" });
       this.log.info({ radioId, file: op.file.name, sha256: op.file.sha256 }, "installing firmware");
-      let address: { host: string; port: number } | undefined;
       await link.install(async () => {
         if (transport.kind === "simulated") {
           await simulateInstall(transport, op.to, (percent) => progress({ phase: "writing", percent }));
@@ -814,7 +814,17 @@ export class RadioManager {
       this.#finish({
         commandId,
         status: reason === "timeout" ? "timeout" : reason ? "cancelled" : "failed",
-        results: [{ index: 0, ok: false, error, code: "error", durationMs: durationMs() }],
+        results: [
+          {
+            index: 0,
+            ok: false,
+            // It is there all the same, and no longer on USB: the server has to know.
+            ...(address ? { data: { phase: "unreached", address } satisfies FlashResult } : {}),
+            error,
+            code: "error",
+            durationMs: durationMs(),
+          },
+        ],
         error,
       });
     }

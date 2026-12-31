@@ -57,6 +57,7 @@ import {
   testRadioAction,
 } from "../actions";
 import { AddRadioForm } from "./add-radio-form";
+import { ConnectionForm } from "./connection-form";
 import { DeviceRadioCard } from "./device-radio-card";
 import { DeviceSection } from "./device-section";
 import { FirmwareSection } from "./firmware-section";
@@ -298,7 +299,11 @@ export default async function EdgePage({ params }: { params: Promise<{ id: strin
         const showInfo = info && r.status !== "test_failed";
         // Managed as itself: a device that runs this edge, or a radio that takes commands.
         const own = r.status === "active" && (r.transport === "onboard" ? !!device : takesCommands(r));
-        const install = installs.get(r.id) ?? null;
+        const lastInstalled = installs.get(r.id) ?? null;
+        // It was found after all.
+        const install =
+          lastInstalled?.state === "unreached" && r.linkStatus === "connected" ? null : lastInstalled;
+        const at = r.transportConfig as TransportConfig;
         const observer =
           device && !device.observer ? (
             <p className="text-[13px] text-muted-foreground">
@@ -427,6 +432,19 @@ export default async function EdgePage({ params }: { params: Promise<{ id: strin
             ) : null}
             {r.status === "active" ? (
               <FirmwareSection radio={r} install={install} able={canInstall(r, edge)} online={isOnline} />
+            ) : null}
+            {!device &&
+            r.confirmedAt &&
+            r.status !== "testing" &&
+            install?.state !== "installing" &&
+            (at.kind === "usb" || at.kind === "tcp") ? (
+              <ConnectionForm
+                key={transport(r)}
+                radioId={r.id}
+                now={at}
+                ports={ports}
+                open={install?.state === "unreached"}
+              />
             ) : null}
             {own ? (
               <DeviceSection

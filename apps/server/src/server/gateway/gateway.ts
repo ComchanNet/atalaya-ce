@@ -51,7 +51,7 @@ import { forgetTrace, instruments, observe, traceOf, withSpan } from "../observa
 import { unseal, type SealKey } from "../secrets";
 import { observersForEdge } from "../services/brokers";
 import type { SealedCommand } from "../services/edges";
-import { onDeviceHello, transportProblem } from "../services/device-radio";
+import { onDeviceHello, radioProblem, transportProblem } from "../services/device-radio";
 import { holdApplyLock } from "../services/config";
 import { onTrustReport } from "../services/repeaters";
 import { onDeviceRadioConnected } from "../services/radio-device";
@@ -67,9 +67,6 @@ const MAX_HANDSHAKE_FAILURES = 20; // per IP per minute
 const SWEEP_INTERVAL_MS = 5_000;
 /** An edge that has said nothing for this long, and that no replica holds, is offline. */
 const EDGE_LOST_MS = (PRESENCE_TTL_S + 30) * 1000;
-/** Repeaters trust the key a radio had when it was attached. */
-const OTHER_KEY =
-  "This device's public key is not the one this radio had. Repeaters trust the old key, so the radio is not used.";
 /** The server gave up on a command it had sent. Its result is still taken if it comes. */
 const NO_RESULT = "No result from the edge in time";
 /** Kinds whose result matters however late: it says what the repeater holds now. */
@@ -450,9 +447,9 @@ export function createGateway(deps: GatewayDeps): Gateway {
       log.warn({ edgeId: c.edgeId, version: hello.protocolVersion }, "unsupported protocol version");
       c.ws.close(
         CloseCode.UnsupportedVersion,
-        `protocol ${hello.protocolVersion} unsupported; upgrade the edge`,
+        `protocol ${hello.protocolVersion} unsupported; upgrade the ${hello.protocolVersion > PROTOCOL_VERSION ? "server" : "edge"}`,
       );
-      // The edge does not try again: its page says why it stays offline.
+      // The edge seldom tries again: its page says why it stays offline.
       await db
         .update(edges)
         .set({
@@ -850,10 +847,10 @@ export function createGateway(deps: GatewayDeps): Gateway {
     // A radio the edge cannot use stays out: an older edge refuses a transport it does not know.
     const usable: typeof active = [];
     for (const r of active) {
-      const kind = (r.transport as TransportConfig).kind;
-      const problem =
-        transportProblem(c.device, kind) ??
-        (c.device && r.publicKey !== c.device.radio.publicKey ? OTHER_KEY : null);
+      const problem = radioProblem(c.device, {
+        transport: (r.transport as TransportConfig).kind,
+        publicKey: r.publicKey,
+      });
       if (problem) await setLink(c, r.id, "error", problem);
       else usable.push(r);
     }
@@ -893,6 +890,13 @@ export function createGateway(deps: GatewayDeps): Gateway {
       )
       .limit(1);
     if (!cmd || !cmd.radioId) return;
+    // Before anything is sent, a password above all: what is there now may be another device.
+    const [radio] = await db
+      .select({ transport: radios.transport, publicKey: radios.selfPublicKey })
+      .from(radios)
+      .where(eq(radios.id, cmd.radioId));
+    const problem = radio && radioProblem(c.device, radio);
+    if (problem) return failCommand(c, cmd.id, problem);
     const operations = sealed?.operations ?? (cmd.operations as Operation[]);
     if (cmd.attempts > 0 && !(await holdApplyLock(redis, cmd)))
       return failCommand(c, cmd.id, "Another settings change started in the meantime.");

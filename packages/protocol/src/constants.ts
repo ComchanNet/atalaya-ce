@@ -9,6 +9,12 @@
  */
 export const PROTOCOL_VERSION = 7;
 /**
+ * What an edge on a computer says it speaks: the lowest version that has what it uses. Edges are often
+ * upgraded before their server, by themselves, and a server refuses a version it does not know. Raise it
+ * only when such an edge needs something new of the server; what it can do itself is EDGE_REVISION.
+ */
+export const COMPUTER_EDGE_PROTOCOL_VERSION = 6;
+/**
  * The oldest version the server accepts. Devices with an edge in their firmware send the lowest
  * version that has what they use, and are seldom updated: keep this at 7 or below for as long as a
  * supported firmware sends 7.

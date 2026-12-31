@@ -24,6 +24,7 @@ import { edgesOnline } from "../gateway/bus";
 import { limit } from "../rate-limit";
 import { audit } from "./audit";
 import { auditCliReply, cleanCliLine, cliEntries, readableTouched, type CliResult } from "./cli";
+import { radioProblem } from "./device-radio";
 import { changeRecord, changeStatus, type ChangeRecord, type ConflictRecord } from "./config";
 import {
   bumpRadioSet,
@@ -120,6 +121,9 @@ async function usable(ctx: Ctx, radioId: string) {
     );
   if (radio.status !== "active") throw new ConflictError("The radio is not active.");
   if (!(await edgesOnline(ctx.redis, [radio.edgeId])).size) throw new ConflictError("The device is offline.");
+  const [edge] = await ctx.db.select({ device: edges.device }).from(edges).where(eq(edges.id, radio.edgeId));
+  const problem = radioProblem(edge?.device, { transport: radio.transport, publicKey: radio.selfPublicKey });
+  if (problem) throw new ConflictError(problem);
   // A device is its own link; another radio can be unplugged while its edge is online.
   if (radio.transport !== "onboard" && radio.linkStatus !== "connected")
     throw new ConflictError("The radio is not connected to its edge.");
@@ -516,8 +520,9 @@ export async function onRadioCommandFinished(db: Database, redis: Ctx["redis"], 
         .set({ selfInfo: sql`${radios.selfInfo} #- '{update,failed}'` })
         .where(eq(radios.id, radio.id));
   } else if (operations.some((o) => o.kind === "flash")) {
+    // Also when the edge could not connect to it there: it is no longer on USB, and may be reached later.
     const { address } = flashResultSchema.safeParse(results.at(-1)?.data).data ?? {};
-    if (cmd.status === "succeeded" && address) await moveToWifi(ctx, radio, address);
+    if (address) await moveToWifi(ctx, radio, address);
   } else return;
   await notifyRadio(ctx, radio);
 }

@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import pg from "pg";
-import type { RadioInfo } from "@atalaya/protocol";
+import { PROTOCOL_VERSION, type RadioInfo } from "@atalaya/protocol";
 import { sampleEsp32App } from "@atalaya/driver-core/firmware-samples";
 import { companionConsole, heltecV4 } from "../test/simulated-device";
 import { startStack, type Stack } from "./stack";
@@ -453,6 +453,59 @@ test("sends a command, and asks before a dangerous one", async () => {
   await page.getByRole("button", { name: "Cancel" }).click();
 });
 
+test("says where a radio went that its edge cannot reach, and takes another address", async () => {
+  const db = new pg.Client({ connectionString: stack.databaseUrl });
+  await db.connect();
+  const edgeId = edgePath.split("/").at(-1)!;
+  try {
+    // As its firmware was installed: it is on Wi-Fi, where the edge does not get to it.
+    const { rows } = await db.query(
+      `INSERT INTO radios (edge_id, owner_id, name, technology, transport, transport_config, status, self_public_key, confirmed_at)
+       SELECT id, owner_id, 'Moved radio', 'meshcore', 'tcp', '{"kind":"tcp","host":"127.0.0.1","port":9}', 'active', $2, now()
+       FROM edges WHERE id = $1 RETURNING id`,
+      [edgeId, "ab".repeat(32)],
+    );
+    const error =
+      "The firmware is installed and the radio is on Wi-Fi at 127.0.0.1, but the edge cannot connect to it: timeout";
+    const data = { phase: "unreached", address: { host: "127.0.0.1", port: 9 } };
+    await db.query(
+      `INSERT INTO commands (edge_id, radio_id, origin, kind, operations, status, priority, timeout_ms, completed_at, settled_at, error, result)
+       VALUES ($1, $2, 'user', 'reboot', $3, 'failed', 'interactive', 600000, now(), now(), $4, $5)`,
+      [
+        edgeId,
+        rows[0].id,
+        JSON.stringify([{ kind: "flash", file: { sha256: "0".repeat(64), size: 1, name: "observer.bin" } }]),
+        error,
+        JSON.stringify({ results: [{ index: 0, ok: false, data, error, durationMs: 1 }] }),
+      ],
+    );
+    await page.goto(edgePath);
+    const radio = page.getByRole("region", { name: "Moved radio" });
+    await expect(radio.getByText(/The firmware is installed .* The edge keeps trying\./)).toBeVisible();
+    await expect(radio.getByText(/was not installed/)).toHaveCount(0);
+    await expect(radio.getByLabel("Host")).toHaveValue("127.0.0.1");
+    await radio.getByLabel("Host").fill("not an address");
+    await radio.getByRole("button", { name: "Save connection" }).click();
+    await expect(radio.getByText("Host name or IP address")).toBeVisible();
+    await expect(radio.getByLabel("Host")).toHaveValue("not an address");
+    await accessible();
+    if (process.env.SHOTS) await radio.screenshot({ path: `${process.env.SHOTS}/connection.png` });
+    await radio.getByLabel("Host").fill("localhost");
+    await radio.getByLabel("Port").fill("10");
+    await radio.getByRole("button", { name: "Save connection" }).click();
+    await expect(radio.getByText(/TCP · localhost:10/)).toBeVisible();
+    // The edge has it from there on: it says that nothing answers.
+    await expect(radio.getByText(/ECONNREFUSED/)).toBeVisible();
+    await accessible();
+  } finally {
+    await db.query(
+      "DELETE FROM commands WHERE radio_id IN (SELECT id FROM radios WHERE name = 'Moved radio')",
+    );
+    await db.query("DELETE FROM radios WHERE name = 'Moved radio'");
+    await db.end();
+  }
+});
+
 test("says when an edge is out of date, and asks before a new key in its own dialog", async () => {
   const db = new pg.Client({ connectionString: stack.databaseUrl });
   await db.connect();
@@ -471,7 +524,7 @@ test("says when an edge is out of date, and asks before a new key in its own dia
     await expect(page.getByText("This edge is out of date.")).toBeVisible();
     await expect(page.getByText(/erase and start ota/)).toBeVisible();
     await accessible();
-    await setProtocol(current + 1);
+    await setProtocol(PROTOCOL_VERSION + 1);
     await page.reload();
     await expect(page.getByText(/This edge is newer than the server/)).toBeVisible();
     await accessible();

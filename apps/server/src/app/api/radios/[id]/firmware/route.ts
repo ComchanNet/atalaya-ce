@@ -22,12 +22,11 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   if (!/^[0-9a-f-]{36}$/.test(id)) return failed("Radio not found", 404);
   if (Number(req.headers.get("content-length") ?? 0) > MAX_FIRMWARE_FILE_BYTES)
     return failed(`The file is larger than ${MAX_FIRMWARE_FILE_BYTES / 1024 / 1024} MB.`, 413);
-  const bytes = await readUpTo(req.body, MAX_FIRMWARE_FILE_BYTES);
-  if (!bytes)
-    return failed(`The file is empty or larger than ${MAX_FIRMWARE_FILE_BYTES / 1024 / 1024} MB.`, 413);
   try {
     const name = new URL(req.url).searchParams.get("name") ?? "";
-    return Response.json({ ok: true, file: await prepareUpload(await actionCtx(), id, name, bytes) });
+    // Read only once it is known that this user may install on this radio.
+    const read = () => readUpTo(req.body, MAX_FIRMWARE_FILE_BYTES);
+    return Response.json({ ok: true, file: await prepareUpload(await actionCtx(), id, name, read) });
   } catch (error) {
     if (!isUserError(error)) throw error;
     return failed(error.message, error instanceof TooManyRequestsError ? 429 : 400);

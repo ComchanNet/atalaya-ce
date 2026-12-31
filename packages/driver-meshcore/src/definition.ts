@@ -143,7 +143,7 @@ const READ_COMMANDS =
  * read back over the serial port only, and none has a field of its own.
  */
 const SECRET_SETTINGS =
-  "(?:(?:guest|ro|web)\\.password|prv\\.key|bridge\\.secret|wifi\\.pwd|alert\\.psk|mqtt\\d+\\.(?:password|token)|atalaya\\.key|pin)";
+  "(?:(?:guest|ro|web)\\.password|prv\\.key|bridge\\.secret|wifi\\.pwd|alert\\.psk|mqtt\\d*\\.(?:password|token)|atalaya\\.key|pin)";
 const SECRET_SET = new RegExp(`^(\\s*set\\s+${SECRET_SETTINGS}\\s+).+$`, "i");
 /**
  * Commands whose replies can carry a secret: the new password is echoed, or read back. The firmware

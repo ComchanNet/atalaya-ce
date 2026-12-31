@@ -5,18 +5,20 @@ import { MAX_OBSERVER_BROKERS } from "./observer";
 export const technologySchema = z.enum(["meshcore"]);
 export type TechnologyId = z.infer<typeof technologySchema>;
 
+/** Where a radio takes connections over the network. */
+export const tcpAddressSchema = z.object({
+  host: z
+    .string()
+    .min(1)
+    .max(253)
+    .regex(/^[A-Za-z0-9.:-]+$/, "Host name or IP address"),
+  port: z.number().int().min(1).max(65535),
+});
+
 /** How the edge reaches a companion radio. */
 export const transportSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("usb"), path: z.string().startsWith("/dev/").max(200) }),
-  z.object({
-    kind: z.literal("tcp"),
-    host: z
-      .string()
-      .min(1)
-      .max(253)
-      .regex(/^[A-Za-z0-9.:-]+$/, "Host name or IP address"),
-    port: z.number().int().min(1).max(65535),
-  }),
+  z.object({ kind: z.literal("tcp"), ...tcpAddressSchema.shape }),
   /** A fake radio with scripted repeaters, for development and tests. */
   z.object({
     kind: z.literal("simulated"),
@@ -215,13 +217,16 @@ export const flashProgressSchema = z.object({
   percent: z.number().int().min(0).max(100).optional(),
 });
 export type FlashProgress = z.infer<typeof flashProgressSchema>;
-/** What a `flash` operation ended with: what the radio says it runs now, and where it is. */
+/**
+ * What a `flash` operation ended with: what the radio says it runs now, and where it is. `unreached`,
+ * in a failed one: the firmware is installed, but the edge could not connect to the radio at `address`.
+ */
 export const flashResultSchema = z.object({
-  phase: z.literal("done"),
+  phase: z.enum(["done", "unreached"]),
   firmware: z.string().max(64).optional(),
   model: z.string().max(64).optional(),
   /** It is on Wi-Fi now, no longer on USB. */
-  address: z.object({ host: z.string().max(253), port: z.number().int() }).optional(),
+  address: tcpAddressSchema.optional(),
 });
 export type FlashResult = z.infer<typeof flashResultSchema>;
 

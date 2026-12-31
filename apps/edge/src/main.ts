@@ -4,7 +4,7 @@ import { configureSimulator } from "@atalaya/driver-meshcore/edge";
 import {
   EDGE_REVISION,
   encode,
-  PROTOCOL_VERSION,
+  COMPUTER_EDGE_PROTOCOL_VERSION,
   type Message,
   type ServerToEdgeType,
 } from "@atalaya/protocol";
@@ -114,7 +114,7 @@ async function main() {
       const serialPorts = await ports();
       lastInventory = JSON.stringify(serialPorts);
       return {
-        protocolVersion: PROTOCOL_VERSION,
+        protocolVersion: COMPUTER_EDGE_PROTOCOL_VERSION,
         agentVersion: AGENT_VERSION,
         technologies: ["meshcore"],
         serialPorts,

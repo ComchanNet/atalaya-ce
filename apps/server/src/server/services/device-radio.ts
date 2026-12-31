@@ -120,3 +120,19 @@ export function transportProblem(device: unknown, kind: TransportConfig["kind"])
     return "This edge now runs on a MeshCore device, which has only its own radio.";
   return null;
 }
+
+/**
+ * Why an edge cannot use one of its radios as it is now, so that it is neither given it nor sent
+ * commands for it. A device with another key than its radio had is another device: repeaters trust the
+ * old key, and what is meant for the old one, passwords included, is not for it. Null: it can.
+ */
+export function radioProblem(
+  device: unknown,
+  radio: { transport: TransportConfig["kind"]; publicKey: string | null },
+): string | null {
+  const problem = transportProblem(device, radio.transport);
+  if (problem) return problem;
+  if (device && radio.publicKey !== (device as EdgeDevice).radio.publicKey)
+    return "This device's public key is not the one this radio had. Repeaters trust the old key, so the radio is not used.";
+  return null;
+}
