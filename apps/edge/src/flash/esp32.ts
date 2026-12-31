@@ -12,6 +12,7 @@ import {
 } from "@atalaya/driver-core/firmware";
 import { ESPLoader, Transport } from "esptool-js";
 import { createHash } from "node:crypto";
+import { setImmediate as turn } from "node:timers/promises";
 import type { FlashPort, FlashPorts } from "./port";
 import type { WriteHooks } from "./index";
 
@@ -67,12 +68,26 @@ class PortTransport extends Transport {
         if (!this.#port?.open) reject(new Error(UNPLUGGED));
       }, 100);
     });
-    const answer = super.read(timeout);
+    const answer = this.#answer(timeout);
     answer.catch(() => undefined);
     try {
       return await Promise.race([answer, gone]);
     } finally {
       clearInterval(timer);
+    }
+  }
+
+  /**
+   * esptool-js looks at the clock before it looks at what came in. When the edge itself was held up for
+   * longer than the time for an answer, as short as 200 ms, it gave up on one that was there.
+   */
+  async #answer(timeout: number): Promise<Uint8Array> {
+    try {
+      return await super.read(timeout);
+    } catch (err) {
+      await turn();
+      if ((this as unknown as { buffer: Uint8Array }).buffer.length === 0) throw err;
+      return super.read(timeout);
     }
   }
 

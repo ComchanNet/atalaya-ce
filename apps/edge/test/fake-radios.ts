@@ -1,11 +1,28 @@
 // Radios as the flashing code meets them on a serial port: an ESP32's loader with its memory, an
 // nRF52's update mode, and the console of observer firmware.
-import { crc16 } from "@atalaya/driver-core/firmware";
+import { crc16, type Firmware } from "@atalaya/driver-core/firmware";
 import { samplePartitionTable } from "@atalaya/driver-core/firmware-samples";
 import { createHash } from "node:crypto";
 import { inflateSync } from "node:zlib";
+import { createInstaller } from "../src/flash";
 import type { FlashPort, FlashPorts } from "../src/flash/port";
 import type { SerialDevice } from "../src/serial";
+
+/** Installs `firmware` and says how it went. */
+export async function install(ports: FlashPorts, firmware: Firmware, path = "/dev/ttyACM0") {
+  const percents: number[] = [];
+  let written = false;
+  const error = await createInstaller({ server: "wss://atalaya.test", apiKey: "k", ports })
+    .write(path, firmware, {
+      progress: (p) => void percents.push(p.percent ?? -1),
+      writing: () => void (written = true),
+    })
+    .then(
+      () => null,
+      (err: Error) => err.message,
+    );
+  return { percents, written, error };
+}
 
 /** A port whose other end is `radio`. */
 function port(radio: {
@@ -77,6 +94,8 @@ export class FakeEsp32 implements FlashPorts {
   /** Unplugs itself once this many bytes of program have arrived. */
   unplugAfter = Infinity;
   bauds: number[] = [];
+  /** Holds up the whole edge for this long while it waits for the loader's helper program to start. */
+  stallMs = 0;
   readonly device: SerialDevice;
   #lines = { dtr: false, rts: false };
   #write: { at: number; size: number; got: Buffer[] } | undefined;
@@ -153,6 +172,10 @@ export class FakeEsp32 implements FlashPorts {
       }
       case 0x06:
         this.stub = true;
+        if (this.stallMs)
+          setImmediate(() => {
+            for (const until = Date.now() + this.stallMs; Date.now() < until;);
+          });
         return answer(0, undefined, [Buffer.from("OHAI")]);
       case 0x10:
         this.#write = { at: d.readUInt32LE(12), size: d.readUInt32LE(0), got: [] };
