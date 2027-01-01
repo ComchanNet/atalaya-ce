@@ -5,7 +5,10 @@ Versions are `YY.MM.CC`: the year, the month, and the commit's number that month
 (the newest that month) and `latest`. A GitHub release is a `vYY.MM.CC` tag on one of those
 commits; its notes start with the section here headed with that version.
 
-## Unreleased
+## 27.01.06
+
+The fourth release: a MeshCore device can be an edge itself and be set up from the browser, firmware for
+radios on USB, and many fixes to commands, access and the phone layout.
 
 ### Upgrading
 
@@ -23,7 +26,6 @@ commits; its notes start with the section here headed with that version.
 - The Compose example in `deploy/` needs two new values in `.env`: `REDIS_PASSWORD` and
   `ATALAYA_VERSION`. See [Upgrading](deploy/README.md#upgrading). The development stack in `docker/`
   listens on this computer only; set `ATALAYA_DEV_BIND=0.0.0.0` to reach it from others.
-
 - Someone who set a Wi-Fi password, MQTT password or token, alert key, bridge secret, read-only or web
   password, or private key from the CLI tab has it in the database, in the command history and the audit
   log. New ones are hidden (see Access and audit). Change those that matter: the audit log cannot be

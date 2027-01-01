@@ -26,7 +26,7 @@ body:
     id: version
     attributes:
       label: Version
-      description: The image's tag, such as 26.12.41, or the commit. Say if the edge has another one.
+      description: The image's tag, such as 27.01.06, or the commit. Say if the edge has another one.
     validations:
       required: true
   - type: textarea
