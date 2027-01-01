@@ -158,7 +158,7 @@ export async function prepareUpload(
 export async function prepareRelease(
   ctx: Ctx,
   radioId: string,
-  choice: { source: ReleaseSource; sha256: string },
+  choice: { source: Exclude<ReleaseSource, "atalaya">; sha256: string },
   get: typeof fetch = fetch,
 ) {
   const radio = await installableRadio(ctx, radioId);

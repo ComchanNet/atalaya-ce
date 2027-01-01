@@ -20,6 +20,12 @@ describe("firmware file names", () => {
       "observer",
       "v1.19.0-alpha",
     ],
+    [
+      "heltec_v4_companion_observer_mqtt-v1.19.0.2-atalaya-2dee485.bin",
+      "heltec_v4",
+      "observer",
+      "v1.19.0.2-atalaya",
+    ],
   ])("reads %s", (file, board, role, version) => {
     expect(parseFirmwareName(file)).toEqual({ board, role, version });
   });
@@ -121,6 +127,38 @@ describe("the published releases", () => {
       ["v1.19.0.20-dev", "beta"],
       ["v1.19.0.19-dev", "beta"],
       ["v1.20.0-alpha", "alpha"],
+    ]);
+  });
+
+  it("lists the Atalaya edge firmware with the file for an erased radio", () => {
+    const repo = "ComchanNet/MeshCore";
+    const name = (v: string) => `heltec_v4_companion_observer_mqtt-${v}-atalaya-2dee485`;
+    const merged = { digest: `sha256:${"b".repeat(64)}`, size: 2000 };
+    const both = (v: string, over: object = merged): (string | [string, object])[] => [
+      `${name(v)}.bin`,
+      [`${name(v)}-merged.bin`, over],
+    ];
+    const list = installable("atalaya", [
+      release(repo, "atalaya-v1.19.0.4", both("v1.19.0.4"), { draft: true }),
+      release(repo, "atalaya-v1.19.0.3", both("v1.19.0.3", { digest: null })),
+      release(repo, "atalaya-v1.19.0.2", [...both("v1.19.0.2"), "SHA256SUMS"]),
+      release(repo, "atalaya-v1.19.0.1", both("v1.19.0.1")),
+    ]);
+    expect(list.map((r) => [r.version, r.stage])).toEqual([
+      ["v1.19.0.2-atalaya", "release"],
+      ["v1.19.0.1-atalaya", "release"],
+    ]);
+    expect(list[0]!.files).toEqual([
+      expect.objectContaining({
+        name: `${name("v1.19.0.2")}.bin`,
+        sha256: "a".repeat(64),
+        merged: {
+          name: `${name("v1.19.0.2")}-merged.bin`,
+          size: 2000,
+          sha256: "b".repeat(64),
+          url: `https://github.com/${repo}/releases/download/atalaya-v1.19.0.2/${name("v1.19.0.2")}-merged.bin`,
+        },
+      }),
     ]);
   });
 

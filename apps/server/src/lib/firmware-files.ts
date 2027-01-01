@@ -13,7 +13,7 @@ export interface FirmwareFileName {
 }
 
 const NAME =
-  /^(.+?)_(companion_radio_usb|companion_observer_[a-z]+)-(v\d[\w.]*(?:-(?:alpha|beta|dev|rc)[\w.]*)?)-([0-9a-f]{6,12})(-merged)?\.(bin|zip)$/;
+  /^(.+?)_(companion_radio_usb|companion_observer_[a-z]+)-(v\d[\w.]*(?:-(?:alpha|beta|dev|rc|atalaya)[\w.]*)?)-([0-9a-f]{6,12})(-merged)?\.(bin|zip)$/;
 /** Firmware for something else than an app: a repeater, or a companion on another link. */
 const OTHER =
   /(?:^|[_-])(?:repeater|room_server|sensor|kiss_modem|terminal_chat|companion_radio_(?:ble|wifi|eth\w*))(?:[_-]|$)/i;
