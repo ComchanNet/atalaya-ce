@@ -319,7 +319,8 @@ export class FakeConsole implements FlashPorts {
   /** What was typed while it started is lost. */
   readyAt = Date.now() + 100;
 
-  constructor(private readonly opts: { wifi?: boolean; password?: string } = {}) {}
+  /** `wifiSwitch: false`: newer firmware, whose Wi-Fi is on whenever it has a network. */
+  constructor(private readonly opts: { wifi?: boolean; wifiSwitch?: boolean; password?: string } = {}) {}
 
   async list() {
     return [{ path: "/dev/ttyACM0" }];
@@ -357,7 +358,8 @@ export class FakeConsole implements FlashPorts {
     if (line === "get wifi.ssid") return `> ${this.settings["wifi.ssid"] ?? "(not set)"}`;
     if (line === "get wifi.ip") return this.joined ? "> 192.0.2.7" : "> (not connected)";
     const set = /^set (\S+) (.*)$/.exec(line);
-    if (!set) return "Error: unknown command";
+    if (!set || (set[1] === "wifi.enabled" && this.opts.wifiSwitch === false))
+      return "Error: unknown command";
     this.settings[set[1]!] = set[2]!;
     return `> ${set[1]} is now ${set[2]}`;
   }
