@@ -8,10 +8,12 @@ import {
   programSlot,
   readPartitions,
   startNote,
+  type Partition,
 } from "@atalaya/driver-core/partitions";
 import type { Esp32Firmware } from "@atalaya/driver-core/firmware";
 import type { FlashProgress } from "@atalaya/protocol";
 import { ESPLoader, Transport } from "esptool-js";
+import { FlashError } from "./error";
 import type { FlashPort, FlashPorts } from "./port";
 
 export interface WriteHooks {
@@ -27,6 +29,7 @@ const ROM_BAUD = 115_200;
 const FAST_BAUD = 460_800;
 
 const UNPLUGGED = "The radio was unplugged. Plug it in again and try once more.";
+const unplugged = () => new FlashError("unplugged", UNPLUGGED);
 
 /** Puts a FlashPort under esptool-js, which expects a browser's serial port. */
 class PortTransport extends Transport {
@@ -74,7 +77,7 @@ class PortTransport extends Transport {
     let timer: ReturnType<typeof setInterval> | undefined;
     const gone = new Promise<never>((_, reject) => {
       timer = setInterval(() => {
-        if (!this.#port?.open) reject(new Error(UNPLUGGED));
+        if (!this.#port?.open) reject(unplugged());
       }, 100);
     });
     const answer = this.#answer(timeout);
@@ -101,7 +104,7 @@ class PortTransport extends Transport {
   }
 
   override async write(data: Uint8Array): Promise<void> {
-    if (!this.#port?.open) throw new Error(UNPLUGGED);
+    if (!this.#port?.open) throw unplugged();
     await this.#port.write(this.slipWriter(data));
   }
 
@@ -132,13 +135,12 @@ class PortTransport extends Transport {
 
 const hexId = (id: string | undefined) => (id ? parseInt(id, 16) : undefined);
 
-export async function writeEsp32(
+/** Runs `use` with the radio in its update mode, and restarts it into its program at the end. */
+async function inUpdateMode<T>(
   ports: FlashPorts,
   path: string,
-  firmware: Esp32Firmware,
-  { progress, writing }: WriteHooks,
-  md5: Md5,
-): Promise<void> {
+  use: (loader: ESPLoader, chip: string) => Promise<T>,
+): Promise<T> {
   const device = (await ports.list()).find((d) => d.path === path || d.byId === path);
   const transport = new PortTransport(ports, path, device);
   try {
@@ -151,52 +153,124 @@ export async function writeEsp32(
     try {
       await loader.main();
     } catch (err) {
-      throw new Error(
+      throw new FlashError(
+        "no-update-mode",
         `The radio did not go into its update mode. Hold its BOOT button while you plug it in, then try again. (${firstLine(err)})`,
       );
     }
-    const chip = loader.chip.CHIP_NAME;
-    if (chip !== firmware.chip)
-      throw new Error(
-        `This firmware is for an ${firmware.chip}, and the radio has an ${chip}. Nothing was changed.`,
-      );
-    const table = readPartitions(await loader.readFlash(PARTITION_TABLE_AT, PARTITION_TABLE_BYTES));
-    const slot = table && programSlot(table);
-    if (!slot)
-      throw new Error(
-        "The radio's memory has no layout Atalaya can read, so it cannot tell where the settings are. Nothing was changed.",
-      );
-    if (firmware.app.length > slot.size)
-      throw new Error(
-        `This firmware needs ${kib(firmware.app.length)} KiB, and the radio's memory is laid out for ${kib(slot.size)} KiB. Installing it would erase the radio's settings, so nothing was changed.`,
-      );
-    writing();
-    const write = (
-      data: Uint8Array,
-      address: number,
-      reportProgress?: (_: number, n: number, of: number) => void,
-    ) =>
-      loader.writeFlash({
-        fileArray: [{ data, address }],
-        flashMode: "keep",
-        flashFreq: "keep",
-        flashSize: "keep",
-        eraseAll: false,
-        compress: true,
-        // Each part is read back by the chip and compared.
-        calculateMD5Hash: md5,
-        ...(reportProgress ? { reportProgress } : {}),
-      });
-    await write(firmware.app, slot.offset, (_, written, total) =>
-      progress({ phase: "writing", percent: Math.floor((100 * written) / total) }),
-    );
-    // Last, so that a radio unplugged before this still starts the program it had in the other slot.
-    const note = startNote(table);
-    if (note) await write(new Uint8Array(note.size).fill(0xff), note.offset);
+    return await use(loader, loader.chip.CHIP_NAME);
   } finally {
     await transport.restart().catch(() => undefined);
     await transport.disconnect().catch(() => undefined);
   }
+}
+
+function sameChip(firmware: string, radio: string) {
+  if (radio !== firmware)
+    throw new FlashError(
+      "wrong-chip",
+      `This firmware is for an ${firmware}, and the radio has an ${radio}. Nothing was changed.`,
+    );
+}
+
+/** Where a program of this size goes without touching the radio's settings. */
+async function roomFor(loader: ESPLoader, size: number): Promise<{ table: Partition[]; slot: Partition }> {
+  const table = readPartitions(await loader.readFlash(PARTITION_TABLE_AT, PARTITION_TABLE_BYTES));
+  const slot = table && programSlot(table);
+  if (!slot)
+    throw new FlashError(
+      "no-layout",
+      "The radio's memory has no layout Atalaya can read, so it cannot tell where the settings are. Nothing was changed.",
+    );
+  if (size > slot.size)
+    throw new FlashError(
+      "too-large",
+      `This firmware needs ${kib(size)} KiB, and the radio's memory is laid out for ${kib(slot.size)} KiB. Installing it would erase the radio's settings, so nothing was changed.`,
+    );
+  return { table, slot };
+}
+
+function write(
+  loader: ESPLoader,
+  data: Uint8Array,
+  address: number,
+  md5: Md5,
+  opts: { eraseAll?: boolean; progress?: WriteHooks["progress"] } = {},
+) {
+  const { eraseAll = false, progress } = opts;
+  return loader.writeFlash({
+    fileArray: [{ data, address }],
+    flashMode: "keep",
+    flashFreq: "keep",
+    flashSize: "keep",
+    eraseAll,
+    compress: true,
+    // Each part is read back by the chip and compared.
+    calculateMD5Hash: md5,
+    ...(progress
+      ? {
+          reportProgress: (_: number, written: number, total: number) =>
+            progress({ phase: "writing", percent: Math.floor((100 * written) / total) }),
+        }
+      : {}),
+  });
+}
+
+/** Replaces the program. The radio's settings, name and keys stay. */
+export function writeEsp32(
+  ports: FlashPorts,
+  path: string,
+  firmware: Esp32Firmware,
+  { progress, writing }: WriteHooks,
+  md5: Md5,
+): Promise<void> {
+  return inUpdateMode(ports, path, async (loader, chip) => {
+    sameChip(firmware.chip, chip);
+    const { table, slot } = await roomFor(loader, firmware.app.length);
+    writing();
+    await write(loader, firmware.app, slot.offset, md5, { progress });
+    // Last, so that a radio unplugged before this still starts the program it had in the other slot.
+    const note = startNote(table);
+    if (note) await write(loader, new Uint8Array(note.size).fill(0xff), note.offset, md5);
+  });
+}
+
+/**
+ * Erases the radio, its keys too, and writes a whole flash. Without the erasing its settings would
+ * stay: they lie behind the end of the file.
+ */
+export function eraseAndWrite(
+  ports: FlashPorts,
+  path: string,
+  image: { chip: string; bytes: Uint8Array },
+  { progress, writing }: WriteHooks,
+  md5: Md5,
+): Promise<void> {
+  return inUpdateMode(ports, path, async (loader, chip) => {
+    sameChip(image.chip, chip);
+    writing();
+    await write(loader, image.bytes, 0, md5, { eraseAll: true, progress });
+  });
+}
+
+export interface ChipInfo {
+  chip: string;
+  /** Whether a program of that size fits without erasing the radio's settings. */
+  canKeep: boolean;
+  whyNot?: string;
+}
+
+/** Looks at the chip and its memory, and changes nothing. */
+export function readChip(ports: FlashPorts, path: string, appSize: number): Promise<ChipInfo> {
+  return inUpdateMode(ports, path, async (loader, chip) => {
+    try {
+      await roomFor(loader, appSize);
+      return { chip, canKeep: true };
+    } catch (error) {
+      if (!(error instanceof FlashError) || error.code === "unplugged") throw error;
+      return { chip, canKeep: false, whyNot: error.message };
+    }
+  });
 }
 
 const kib = (bytes: number) => Math.ceil(bytes / 1024);

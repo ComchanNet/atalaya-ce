@@ -163,7 +163,8 @@ export class FakeEsp32 implements FlashPorts {
         return answer(0);
       case 0x11:
         this.#write!.got.push(Buffer.from(d.subarray(16)));
-        if (this.#write!.at >= 0x10000) this.#received += d.length - 16;
+        // The program, or a whole flash; not the small parts before it.
+        if (this.#write!.at >= 0x10000 || this.#write!.at === 0) this.#received += d.length - 16;
         return answer(0);
       case 0x13: {
         const w = this.#write!;
@@ -176,6 +177,9 @@ export class FakeEsp32 implements FlashPorts {
             .digest(),
         );
       }
+      case 0xd0:
+        this.flash.fill(0xff);
+        return answer(0);
       case 0xd2: {
         const [at, size] = [d.readUInt32LE(0), d.readUInt32LE(4)];
         return answer(0, undefined, [this.flash.subarray(at, at + size)]);
@@ -195,8 +199,13 @@ export class FakeConsole implements FlashPorts {
   /** What was typed while it started is lost. */
   readyAt = Date.now() + 100;
 
-  /** `wifiSwitch: false`: newer firmware, whose Wi-Fi is on whenever it has a network. */
-  constructor(private readonly opts: { wifi?: boolean; wifiSwitch?: boolean; password?: string } = {}) {}
+  /**
+   * `status`: it has the Atalaya edge built in, whose link is in this state once it is on the network.
+   * `wifiSwitch: false`: newer firmware, whose Wi-Fi is on whenever it has a network.
+   */
+  constructor(
+    private readonly opts: { wifi?: boolean; wifiSwitch?: boolean; password?: string; status?: string } = {},
+  ) {}
 
   async list() {
     return [{ path: "/dev/ttyACM0" }];
@@ -233,6 +242,14 @@ export class FakeConsole implements FlashPorts {
     if (this.opts.wifi === false) return "Error: unknown command";
     if (line === "get wifi.ssid") return `> ${this.settings["wifi.ssid"] ?? "(not set)"}`;
     if (line === "get wifi.ip") return this.joined ? "> 192.0.2.7" : "> (not connected)";
+    if (this.opts.status !== undefined) {
+      if (line === "ver") return "v1.19.0.2-atalaya (Build: 1 Jan 2027)";
+      if (line === "board") return "Heltec V4 OLED";
+      if (line === "get name" || line === "get radio") return `> ${this.settings[line.slice(4)] ?? ""}`;
+      if (line === "get atalaya.status")
+        return `> ${this.joined ? this.opts.status : "waiting for network for 3s, atalaya.test"}`;
+      if (/^set name .*[[\]\\:,?*]/.test(line)) return "Error, bad chars";
+    }
     const set = /^set (\S+) (.*)$/.exec(line);
     if (!set || (set[1] === "wifi.enabled" && this.opts.wifiSwitch === false))
       return "Error: unknown command";

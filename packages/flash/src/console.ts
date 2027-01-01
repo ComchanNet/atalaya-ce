@@ -2,20 +2,24 @@
 // it takes the Wi-Fi network there, and says which address it got.
 import { delay } from "@atalaya/driver-core";
 import type { Wifi } from "@atalaya/protocol";
+import { FlashError } from "./error";
 import { openSoon, type FlashPort, type FlashPorts } from "./port";
 
 /** Waits, shortened by tests. */
 export const CONSOLE_TIMES = {
   replyMs: 3_000,
   startMs: 45_000,
+  /** The first start after erasing also lays out the radio's file system. */
+  firstStartMs: 120_000,
   joinMs: 60_000,
+  onlineMs: 120_000,
   restartMs: 3_000,
   pollMs: 2_000,
 };
 
 const typed = (command: string) => new TextEncoder().encode(`${command}\r`);
 
-class Console {
+export class Console {
   #port: FlashPort | undefined;
   #text = "";
 
@@ -63,20 +67,52 @@ class Console {
   }
 }
 
+/** Waits for the console of a radio that is starting. What was typed into it too early is lost, or cut. */
+export async function waitForConsole(
+  ask: (command: string) => Promise<string | undefined>,
+  ms = CONSOLE_TIMES.startMs,
+): Promise<void> {
+  const started = Date.now();
+  let known: string | undefined;
+  while ((known = await ask("get wifi.ssid")) === undefined || /unknown command/i.test(known)) {
+    if (known !== undefined)
+      throw new FlashError(
+        "no-wifi-firmware",
+        "The firmware is installed, but it has no Wi-Fi: it is not observer firmware.",
+      );
+    if (Date.now() - started > ms)
+      throw new FlashError(
+        "no-console",
+        "The firmware is installed, but its console on USB does not answer.",
+      );
+  }
+}
+
+export const isRefusal = (reply: string) => /^(error|err\b|unknown)/i.test(reply);
+
+/** Waits until the radio has an address on the network. */
+export async function waitForWifi(
+  ask: (command: string) => Promise<string | undefined>,
+  ssid: string,
+): Promise<string> {
+  const until = Date.now() + CONSOLE_TIMES.joinMs;
+  while (Date.now() < until) {
+    const ip = /^(\d{1,3}(?:\.\d{1,3}){3})$/.exec((await ask("get wifi.ip")) ?? "")?.[1];
+    if (ip && ip !== "0.0.0.0") return ip;
+    await delay(CONSOLE_TIMES.pollMs);
+  }
+  throw new FlashError(
+    "wifi",
+    `The firmware is installed, but the radio did not join "${ssid}". Check the name and password, and that it is a 2.4 GHz network.`,
+  );
+}
+
 /** Gives the radio a Wi-Fi network over its console and restarts it. Resolves with its address there. */
 export async function joinWifi(ports: FlashPorts, path: string, wifi: Wifi): Promise<string> {
   const console = new Console(ports, path);
   const ask = (command: string) => console.line(command).catch(() => undefined);
   try {
-    const started = Date.now();
-    let known: string | undefined;
-    // What was typed into a console that was only just starting is lost, or cut.
-    while ((known = await ask("get wifi.ssid")) === undefined || /unknown command/i.test(known)) {
-      if (known !== undefined)
-        throw new Error("The firmware is installed, but it has no Wi-Fi: it is not observer firmware.");
-      if (Date.now() - started > CONSOLE_TIMES.startMs)
-        throw new Error("The firmware is installed, but its console on USB does not answer.");
-    }
+    await waitForConsole(ask);
     for (const [setting, value] of [
       ["wifi.ssid", wifi.ssid],
       ["wifi.pwd", wifi.password],
@@ -86,19 +122,14 @@ export async function joinWifi(ports: FlashPorts, path: string, wifi: Wifi): Pro
       // Newer firmware has no such switch: its Wi-Fi is on whenever it has a network.
       if (setting === "wifi.enabled" && /unknown command/i.test(reply ?? "")) continue;
       // Not the reply itself: it can repeat what was typed.
-      if (reply === undefined || /^(error|err\b|unknown)/i.test(reply))
-        throw new Error(`The firmware is installed, but the radio did not take its ${setting}.`);
+      if (reply === undefined || isRefusal(reply))
+        throw new FlashError(
+          "setting",
+          `The firmware is installed, but the radio did not take its ${setting}.`,
+        );
     }
     await console.restart();
-    const until = Date.now() + CONSOLE_TIMES.joinMs;
-    while (Date.now() < until) {
-      const ip = /^(\d{1,3}(?:\.\d{1,3}){3})$/.exec((await ask("get wifi.ip")) ?? "")?.[1];
-      if (ip && ip !== "0.0.0.0") return ip;
-      await delay(CONSOLE_TIMES.pollMs);
-    }
-    throw new Error(
-      `The firmware is installed, but the radio did not join "${wifi.ssid}". Check the name and password, and that it is a 2.4 GHz network.`,
-    );
+    return await waitForWifi(ask, wifi.ssid);
   } finally {
     await console.close();
   }
