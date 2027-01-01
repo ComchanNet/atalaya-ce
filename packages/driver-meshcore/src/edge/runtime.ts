@@ -13,6 +13,7 @@ import {
 } from "@atalaya/driver-core";
 import type {
   DiscoveredNode,
+  FirmwareUpdate,
   NeighbourRow,
   NeighboursResult,
   Operation,
@@ -43,7 +44,9 @@ import {
   parseLogin,
   parseNeighbours,
   parseSent,
+  parseStats,
   routeOf,
+  Stats,
   TXT_CLI,
   withRoute,
   type DeviceInfo,
@@ -51,6 +54,7 @@ import {
   type NeighboursPage,
 } from "./frames";
 import { TRANSPORT_ERROR, TRANSPORT_OPEN } from "./transports";
+import { parseUpdateCheck, updateRefusal } from "./update-check";
 
 /** How long after an unknown node's advert the contacts are read again. Tests shorten it. */
 export const CONTACT_REFRESH = { afterMs: 2_000 };
@@ -122,6 +126,27 @@ function within<T>(p: Promise<T>, ms: number, error: () => Error, signal?: Abort
     timer = setTimeout(() => reject(error()), ms);
   });
   return abortable(Promise.race([p, guard]), signal).finally(() => clearTimeout(timer));
+}
+
+/** The requests of meshcore.js used here that do not mind whether they were sent, and what sends them. */
+const SENT_BY = {
+  getSelfInfo: "sendCommandAppStart",
+  getContacts: "sendCommandGetContacts",
+  syncNextMessage: "sendCommandSyncNextMessage",
+} as const;
+
+/**
+ * Makes such a request. One that cannot be sent, as on a link that closed just now, fails here. In
+ * meshcore.js it would be a rejection nobody handles, which ends the edge.
+ */
+function ask<K extends keyof typeof SENT_BY>(conn: Connection, request: K): ReturnType<Connection[K]> {
+  const send = SENT_BY[request];
+  return new Promise((resolve, reject) => {
+    const guarded = Object.create(conn, {
+      [send]: { value: () => conn[send]().catch(reject) },
+    }) as Connection;
+    guarded[request]().then(resolve, reject);
+  }) as ReturnType<Connection[K]>;
 }
 
 /**
@@ -212,6 +237,8 @@ class MeshcoreRadio implements RadioRuntime {
   #refreshTimer: NodeJS.Timeout | undefined;
   /** When the radio last sent any frame. */
   #heardAt: number | undefined;
+  /** What the radio said about itself, last time it was asked. */
+  #info: RadioInfo | undefined;
 
   constructor(
     private readonly transport: TransportConfig,
@@ -239,7 +266,9 @@ class MeshcoreRadio implements RadioRuntime {
       if (!probe) {
         info.contacts = await this.#contactPolicy(conn, manualAdd, deviceInfo, signal);
         await this.#applySettings(conn, info, settings, signal);
+        if (await this.#hasCli(conn, deviceInfo, signal)) info.cli = true;
       }
+      this.#info = info;
       this.#listen(conn);
       await abortable(conn.setDeviceTime(Math.floor(Date.now() / 1000)), signal).catch(() => undefined);
       void this.#drain();
@@ -257,7 +286,7 @@ class MeshcoreRadio implements RadioRuntime {
     signal?: AbortSignal,
   ): Promise<{ info: RadioInfo; manualAdd: number }> {
     const self = await within(
-      conn.getSelfInfo(),
+      ask(conn, "getSelfInfo"),
       this.opts.selfInfoTimeoutMs,
       () =>
         new ProbeError(
@@ -291,6 +320,47 @@ class MeshcoreRadio implements RadioRuntime {
       ...(battery?.batteryMilliVolts ? { batteryMv: battery.batteryMilliVolts } : {}),
     };
     return { info, manualAdd: self.manualAddContacts };
+  }
+
+  /**
+   * Whether the radio runs CLI commands on itself. Its version says it may; asking finds the forks that
+   * refuse. No answer is no refusal: a radio can be busy for seconds after it starts.
+   */
+  async #hasCli(conn: Connection, device: DeviceInfo | undefined, signal?: AbortSignal): Promise<boolean> {
+    if (!device || device.protocolVersion < CLI_PROTOCOL) return false;
+    return this.#ownLine(conn, "ver", signal, 3000).then(
+      (reply) => classifyReply(reply) === "ok",
+      (err: unknown) => {
+        if (signal?.aborted) throw err;
+        return !(err instanceof OperationError && err.code === "unsupported");
+      },
+    );
+  }
+
+  async checkUpdate(signal: AbortSignal): Promise<FirmwareUpdate | "running" | null> {
+    if (!this.#info?.cli) return null;
+    return parseUpdateCheck(await this.#ownLine(this.#link(), "ota check", signal), Date.now());
+  }
+
+  /** Reads again what `connect` read, without setting anything. */
+  async refresh(signal: AbortSignal): Promise<RadioInfo> {
+    const conn = this.#link();
+    const device = await this.#request(
+      conn,
+      [Cmd.DeviceQuery, APP_PROTOCOL],
+      (f) => (f[0] === Code.DeviceInfo ? parseDeviceInfo(f) : null),
+      signal,
+    );
+    const { info } = await this.#identify(conn, device, signal);
+    const { contacts, cli, settingsError } = this.#info ?? {};
+    this.#info = {
+      ...info,
+      ...(device.pathHashSize ? { pathHashSize: device.pathHashSize as PathHashSize } : {}),
+      ...(contacts ? { contacts } : {}),
+      ...(cli ? { cli } : {}),
+      ...(settingsError ? { settingsError } : {}),
+    };
+    return this.#info;
   }
 
   // ---- contact policy --------------------------------------------------------------------
@@ -406,7 +476,7 @@ class MeshcoreRadio implements RadioRuntime {
       if (bits !== wanted || !(manualAdd & 1)) {
         bits = await this.#autoAddConfig(conn, signal);
         manualAdd = (
-          await within(conn.getSelfInfo(), 5000, () => new Error("The radio did not answer."), signal)
+          await within(ask(conn, "getSelfInfo"), 5000, () => new Error("The radio did not answer."), signal)
         ).manualAddContacts;
       }
       const applied = bits !== null && (bits & AUTO_ADD_BITS) === CONTACT_POLICY && (manualAdd & 1) === 1;
@@ -549,7 +619,7 @@ class MeshcoreRadio implements RadioRuntime {
         for (let i = 0; i < 50; i++) {
           const conn = this.#conn;
           if (!conn) return;
-          const next = await within(conn.syncNextMessage(), 5000, () => new Error("no answer")).catch(
+          const next = await within(ask(conn, "syncNextMessage"), 5000, () => new Error("no answer")).catch(
             () => null,
           );
           if (!next) break;
@@ -589,7 +659,7 @@ class MeshcoreRadio implements RadioRuntime {
   async discoverNodes(signal?: AbortSignal): Promise<DiscoveredNode[]> {
     const conn = this.#link();
     const contacts = await within(
-      conn.getContacts(),
+      ask(conn, "getContacts"),
       20_000,
       () => new OperationError("timeout", "The radio did not list its contacts."),
       signal,
@@ -875,6 +945,8 @@ class MeshcoreRadio implements RadioRuntime {
   ): Promise<unknown> {
     const conn = this.#link();
     if (op.kind === "discover") return this.discoverNodes(signal);
+    // No target: the radio itself.
+    if (!target) return this.#executeOwn(conn, op, signal);
     const key = await this.#contact(target, signal);
     const attempt = opts?.attempt;
     const once = attempt !== undefined;
@@ -891,13 +963,7 @@ class MeshcoreRadio implements RadioRuntime {
       }
       case "cli": {
         const reply = await this.#cli(key, op, signal, meshcore.repeatable(op) ? attempt : undefined);
-        const kind = classifyReply(reply);
-        // A reply that repeats a password goes no further than this: not to the log or the outbox.
-        const shown = meshcore.redactResult(op, { index: 0, ok: true, data: reply, durationMs: 0 })
-          .data as string;
-        if (kind === "unsupported") throw new OperationError("unsupported", shown.slice(0, 300));
-        if (kind === "error") throw new OperationError("error", shown.slice(0, 300));
-        return shown;
+        return answered(op, reply);
       }
       case "status": {
         const stats = await abortable(conn.getStatus(key, 3000), signal).catch((err: unknown) => {
@@ -952,6 +1018,80 @@ class MeshcoreRadio implements RadioRuntime {
       case "enrol":
         return this.#enrol(key, opts?.secret, signal, once);
     }
+  }
+
+  // ---- the radio itself -------------------------------------------------------------------
+
+  /**
+   * Runs an operation on the radio itself, which answers over its link: nothing goes on the air, and
+   * no login is needed.
+   */
+  async #executeOwn(conn: Connection, op: Operation, signal: AbortSignal): Promise<unknown> {
+    switch (op.kind) {
+      case "cli":
+        return answered(op, await this.#ownLine(conn, op.command, signal));
+      case "status": {
+        const stats: Record<string, number> = {};
+        for (const kind of Object.values(Stats))
+          Object.assign(
+            stats,
+            await this.#request(
+              conn,
+              [Cmd.GetStats, kind],
+              (f) => parseStats(f, kind) ?? (f[0] === Code.Err ? {} : null),
+              signal,
+            ).catch(noAnswer(signal)),
+          );
+        if (!Object.keys(stats).length)
+          throw new OperationError("unsupported", "This radio's firmware keeps no stats of itself.");
+        return stats;
+      }
+      case "reboot":
+        await conn.sendToRadioFrame(Uint8Array.from([Cmd.Reboot, ...Buffer.from("reboot")]));
+        // A USB port of the radio's own closes with it. One behind a serial chip stays open and goes
+        // quiet, so close it: what the radio says of itself is read again once it is back.
+        setTimeout(() => this.#dropped(conn, new Error("The radio is restarting.")), RESTART_MS).unref();
+        return "sent";
+      case "update": {
+        // It looks once more before it answers.
+        const reply = await this.#ownLine(conn, "ota update", signal, UPDATE_LINE_MS);
+        const refused = updateRefusal(reply);
+        if (refused) throw new OperationError("error", refused);
+        // It does nothing else while it installs, and then restarts: the link is of no more use.
+        setTimeout(
+          () => this.#dropped(conn, new Error("The radio is installing firmware.")),
+          UPDATE_MS,
+        ).unref();
+        return reply;
+      }
+      default:
+        throw new OperationError("error", "This operation needs a target node.");
+    }
+  }
+
+  /**
+   * Runs one line in the radio's own CLI. The line carries a tag, which comes back in front of the
+   * reply: a late reply to an earlier line is not taken for this one's.
+   */
+  async #ownLine(conn: Connection, command: string, signal?: AbortSignal, ms = OWN_LINE_MS): Promise<string> {
+    this.#tags = (this.#tags + 1) % 36 ** 2;
+    const tag = `${this.#tags.toString(36).padStart(2, "0")}|`;
+    const reply = await this.#request(
+      conn,
+      [Cmd.RunCli, ...Buffer.from(tag + command)],
+      (f) => {
+        if (f[0] === Code.Err) return { refused: true as const };
+        if (f[0] !== Code.CliReply) return null;
+        const text = new TextDecoder().decode(f.subarray(1));
+        if (text.startsWith(tag)) return { text: text.slice(tag.length) };
+        return TAGGED.test(text) ? null : { text }; // a line it could not read is refused without the tag
+      },
+      signal,
+      ms,
+    ).catch(noAnswer(signal, `The radio did not answer "${nameOf(command)}".`));
+    if ("refused" in reply)
+      throw new OperationError("unsupported", "This radio's firmware takes no commands over its link.");
+    return reply.text;
   }
 
   // ---- neighbors ------------------------------------------------------------------------
@@ -1191,6 +1331,36 @@ class MeshcoreRadio implements RadioRuntime {
  * at once: a real one took 8 s to confirm a send.
  */
 const ROUTE_READ_MS = 8000;
+
+/** The companion protocol from which a radio may run CLI commands on itself. */
+const CLI_PROTOCOL = 14;
+/** The companion protocol the edge says it speaks: what meshcore.js says when it connects. */
+const APP_PROTOCOL = 3;
+/** How long the radio may take to run a line itself. Some write to flash, or start hardware. */
+const OWN_LINE_MS = 10_000;
+/** How long after asking the radio to restart its link is closed: the request is out by then. */
+const RESTART_MS = 500;
+/** `ota update` fetches the list of builds first. */
+const UPDATE_LINE_MS = 40_000;
+/** By then a radio that takes an update has stopped answering. */
+const UPDATE_MS = 10_000;
+
+/** What a CLI line came to: its reply, or the error the reply is. */
+function answered(op: Extract<Operation, { kind: "cli" }>, reply: string): string {
+  const kind = classifyReply(reply);
+  // A reply that repeats a password goes no further than this: not to the log or the outbox.
+  const shown = meshcore.redactResult(op, { index: 0, ok: true, data: reply, durationMs: 0 }).data as string;
+  if (kind !== "ok") throw new OperationError(kind, shown.slice(0, 300));
+  return shown;
+}
+
+/** The radio itself did not answer: a timeout, unless the command was stopped or its link failed. */
+const noAnswer =
+  (signal?: AbortSignal, message = "The radio did not answer.") =>
+  (err: unknown): never => {
+    if (signal?.aborted || err instanceof OperationError) throw err;
+    throw new OperationError("timeout", message);
+  };
 
 /** The most text one message carries (MAX_TEXT_LEN in the firmware). */
 const MAX_TEXT = 160;

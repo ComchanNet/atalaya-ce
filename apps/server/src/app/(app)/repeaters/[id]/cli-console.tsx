@@ -1,6 +1,7 @@
 "use client";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useTransition } from "react";
+import { runDeviceCliAction } from "../../edges/device-actions";
 import { runCliAction } from "../actions";
 
 export interface ConsoleLine {
@@ -15,6 +16,7 @@ export interface ConsoleLine {
 }
 
 const QUICK = ["ver", "stats-core", "stats-radio", "stats-packets", "neighbors", "advert"];
+const QUICK_ON_DEVICE = ["ver", "get radio", "gps", "get wifi.status", "get mqtt.status"];
 const WAITING = new Set(["queued", "sent", "acked"]);
 
 /**
@@ -22,21 +24,24 @@ const WAITING = new Set(["queued", "sent", "acked"]);
  * Dangerous commands come back unsent until the repeater's name is typed to confirm.
  */
 export function CliConsole({
-  repeaterId,
-  repeaterName,
+  target,
+  name,
   keyPrefix,
   radioName,
   log,
   disabled,
 }: {
-  repeaterId: string;
-  repeaterName: string;
+  /** A repeater, or the radio of a device that runs the edge itself. */
+  target: { repeaterId: string } | { radioId: string };
+  name: string;
   keyPrefix: string;
-  radioName: string;
+  /** The radio that reaches a repeater. */
+  radioName?: string;
   log: ConsoleLine[];
   disabled?: string;
 }) {
   const router = useRouter();
+  const onDevice = "radioId" in target;
   const [line, setLine] = useState("");
   const [message, setMessage] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<{ line: string; shown: string } | null>(null);
@@ -50,13 +55,29 @@ export function CliConsole({
     const el = logRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [log.length, lastStatus]);
+  // On a tab that is not open there is nothing to scroll: it goes to the last line when it opens.
+  useEffect(() => {
+    const el = logRef.current;
+    if (!el) return;
+    let open = el.clientHeight > 0;
+    const seen = new ResizeObserver(() => {
+      const now = el.clientHeight > 0;
+      if (now && !open) el.scrollTop = el.scrollHeight;
+      open = now;
+    });
+    seen.observe(el);
+    return () => seen.disconnect();
+  }, []);
 
   function send(text: string, confirm?: string) {
     const command = text.trim();
     if (!command || pending) return;
     setMessage(null);
     start(async () => {
-      const r = await runCliAction({ repeaterId, line: command, ...(confirm ? { confirm } : {}) });
+      const input = { line: command, ...(confirm ? { confirm } : {}) };
+      const r = await ("radioId" in target
+        ? runDeviceCliAction({ ...target, ...input })
+        : runCliAction({ ...target, ...input }));
       if (!r.ok) {
         setMessage(r.message);
         return;
@@ -75,15 +96,17 @@ export function CliConsole({
 
   return (
     <section
-      aria-label="Remote CLI"
+      aria-label={onDevice ? "Device console" : "Remote CLI"}
       className="overflow-hidden rounded-[18px] border border-[#23203F] bg-[#15132B] text-[#E9E7F5]"
     >
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#2B2850] px-4 py-3">
         <span className="text-[13px] text-[#B9B5D6]">
-          Remote CLI · <span className="font-mono text-[#C9BCFF]">{keyPrefix}</span> · via {radioName}
+          {onDevice ? "Device console" : "Remote CLI"} ·{" "}
+          <span className="font-mono text-[#C9BCFF]">{keyPrefix}</span>
+          {onDevice ? "" : ` · via ${radioName}`}
         </span>
         <div className="flex flex-wrap gap-1.5">
-          {QUICK.map((c) => (
+          {(onDevice ? QUICK_ON_DEVICE : QUICK).map((c) => (
             <button
               key={c}
               type="button"
@@ -100,12 +123,16 @@ export function CliConsole({
       <div
         ref={logRef}
         role="log"
+        aria-label="Output"
         aria-live="polite"
-        className="flex max-h-[420px] min-h-[300px] flex-col gap-1 overflow-y-auto p-4 font-mono text-[13px]"
+        // So that the keyboard can scroll it.
+        tabIndex={0}
+        className="flex max-h-[420px] min-h-[300px] flex-col gap-1 overflow-y-auto p-4 font-mono text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#6B46F2]"
       >
         {log.length === 0 ? (
           <div className="text-[#8F8AB3]">
-            No commands yet. Each line logs in as admin through {radioName}; try{" "}
+            No commands yet. Each line{" "}
+            {onDevice ? "runs on the device itself" : `logs in as admin through ${radioName}`}; try{" "}
             <span className="text-[#C9BCFF]">ver</span> or <span className="text-[#C9BCFF]">get radio</span>.
           </div>
         ) : null}
@@ -121,7 +148,9 @@ export function CliConsole({
               </span>
             </div>
             {WAITING.has(l.status) ? (
-              <div className="pl-4 text-[#8F8AB3]">Sent via {radioName} · waiting for reply</div>
+              <div className="pl-4 text-[#8F8AB3]">
+                Sent{onDevice ? "" : ` via ${radioName}`} · waiting for reply
+              </div>
             ) : l.error ? (
               <div className="pl-4 text-[#FFB4A8]">
                 {l.status === "timeout" ? `No reply · ${l.error}` : l.error}
@@ -147,12 +176,13 @@ export function CliConsole({
           className="flex flex-col gap-2 border-t border-[#5C2B2B] bg-[#2A1520] px-4 py-3 text-[13px]"
         >
           <p>
-            <span className="font-mono text-white">{confirming.shown}</span> can take {repeaterName} off the
-            air or lock you out. Type <b className="text-white">{repeaterName}</b> to send it.
+            <span className="font-mono text-white">{confirming.shown}</span> can take {name} off the air
+            {onDevice ? ", cut it off from Atalaya," : ""} or lock you out. Type{" "}
+            <b className="text-white">{name}</b> to send it.
           </p>
           <div className="flex flex-wrap gap-2">
             <input
-              aria-label={`Type ${repeaterName} to confirm`}
+              aria-label={`Type ${name} to confirm`}
               value={typed}
               onChange={(e) => setTyped(e.target.value)}
               autoComplete="off"
@@ -161,7 +191,7 @@ export function CliConsole({
             />
             <button
               type="submit"
-              disabled={pending || typed.trim() !== repeaterName}
+              disabled={pending || typed.trim() !== name}
               className="min-h-10 rounded-[10px] bg-[#D64545] px-4 font-semibold text-white disabled:opacity-50"
             >
               Send anyway
@@ -185,7 +215,7 @@ export function CliConsole({
         }}
         className="flex gap-2 border-t border-[#2B2850] p-3"
       >
-        <label className="flex min-h-11 flex-1 items-center gap-2 rounded-[10px] border border-[#3A3666] bg-[#1E1B3A] px-3 focus-within:border-[#6B46F2]">
+        <label className="flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-[10px] border border-[#3A3666] bg-[#1E1B3A] px-3 focus-within:border-[#6B46F2]">
           <span className="font-mono text-[#A994FF]" aria-hidden>
             ›
           </span>

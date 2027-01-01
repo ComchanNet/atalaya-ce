@@ -28,6 +28,12 @@ export class LinkBackoff {
     this.#upSince = this.now();
   }
 
+  /** Starts over: the link went down on purpose. */
+  reset(): void {
+    this.#attempt = 0;
+    this.#upSince = undefined;
+  }
+
   /** The delay before the next try; starts over only after a link that lasted `stableMs`. */
   next(): number {
     if (this.#upSince !== undefined && this.now() - this.#upSince >= this.stableMs) this.#attempt = 0;

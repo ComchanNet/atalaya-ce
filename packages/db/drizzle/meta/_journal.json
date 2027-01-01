@@ -134,6 +134,13 @@
       "when": 1798339507938,
       "tag": "0018_browser_time_zone",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1798436477075,
+      "tag": "0019_firmware_edges",
+      "breakpoints": true
     }
   ]
 }

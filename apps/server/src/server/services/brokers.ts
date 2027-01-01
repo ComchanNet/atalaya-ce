@@ -2,8 +2,10 @@
 // one user, who alone sees and changes it; its password is kept sealed and is sent only to the
 // edges of radios that use it, in their radio set.
 import { edges, mqttBrokers, radioObserverBrokers, radios, type Database } from "@atalaya/db";
+import { OBSERVER_SERVICES, serviceAudience } from "@atalaya/driver-meshcore";
 import {
   brokerUrlError,
+  type EdgeDevice,
   MAX_OBSERVER_BROKERS,
   observerRegionSchema,
   type BrokerAuth,
@@ -54,6 +56,43 @@ function checkInput(input: BrokerInput) {
   if ((input.password?.length ?? 0) > 256) throw new ConflictError("Keep the password to 256 characters.");
   if ((input.tokenAudience?.length ?? 0) > 253)
     throw new ConflictError("Keep the audience to 253 characters.");
+}
+
+/**
+ * The chosen brokers a device cannot publish to, and why. A password is the device's to check: it is
+ * not opened for this. Null device limits: an edge on a computer, which can take all of them.
+ */
+export function deviceBrokerProblems(
+  device: EdgeDevice | null,
+  region: string,
+  chosen: Pick<Broker, "id" | "name" | "url" | "auth" | "username" | "tokenAudience">[],
+): Map<string, string> {
+  const out = new Map<string, string>();
+  const limits = device?.observer;
+  if (!limits) return out;
+  const long = (text: string | null, max: number) => Buffer.byteLength(text ?? "") > max;
+  // In a fixed order, so that the same ones are left out each time.
+  const inOrder = chosen.toSorted((a, b) => (a.id < b.id ? -1 : 1));
+  let taken = 0;
+  for (const b of inOrder) {
+    const problem =
+      region === "TEST"
+        ? "This device does not take the region TEST. Use an airport code."
+        : long(b.url, limits.maxUrlBytes)
+          ? `Its address is too long for this device, which takes ${limits.maxUrlBytes} characters.`
+          : b.auth === "password" && long(b.username, limits.maxUsernameBytes)
+            ? `Its username is too long for this device, which takes ${limits.maxUsernameBytes} characters.`
+            : b.auth === "token" && !b.tokenAudience
+              ? "This device needs the token's audience. Fill it in under MQTT brokers."
+              : b.auth === "token" && long(b.tokenAudience, limits.maxAudienceBytes)
+                ? `Its audience is too long for this device, which takes ${limits.maxAudienceBytes} characters.`
+                : taken >= limits.maxBrokers
+                  ? `This device can publish to ${limits.maxBrokers} brokers at most.`
+                  : null;
+    if (problem) out.set(b.id, problem);
+    else taken++;
+  }
+  return out;
 }
 
 async function ownedBroker({ db, userId }: Ctx, brokerId: string) {
@@ -137,6 +176,45 @@ export async function createBroker(ctx: Ctx, input: BrokerInput): Promise<Broker
   return b!;
 }
 
+/** The services a radio can start publishing to at once: all but those that give each user a login. */
+export const servicesFor = (device: EdgeDevice | null) =>
+  OBSERVER_SERVICES.filter((s) => (s.auth !== "password" || s.login) && (device || !s.deviceOnly)).toSorted(
+    (a, b) => a.name.localeCompare(b.name),
+  );
+
+/** Whether a broker is this service, whatever its owner calls it. */
+export const isService = (b: Pick<Broker, "url" | "auth">, s: { url: string; auth: string }) =>
+  b.auth === s.auth && sameAddress(b.url, s.url);
+
+/** `wss://host/` and `wss://host:443` are one address. */
+function sameAddress(a: string, b: string) {
+  const plain = (url: string) => {
+    const u = URL.parse(url);
+    if (!u) return url;
+    const port = u.port || { "wss:": "443", "ws:": "80", "mqtts:": "8883", "mqtt:": "1883" }[u.protocol];
+    return `${u.protocol}//${u.hostname.toLowerCase()}:${port}${u.pathname === "/" ? "" : u.pathname}${u.search}`;
+  };
+  return plain(a) === plain(b);
+}
+
+/** The user's broker for a known service, added when they have none yet. */
+async function brokerForService(ctx: Ctx, name: string, device: EdgeDevice | null) {
+  const service = servicesFor(device).find((s) => s.name === name);
+  if (!service) throw new NotFoundError("This service is not known here.");
+  const mine = await ctx.db.select().from(mqttBrokers).where(eq(mqttBrokers.ownerId, ctx.userId));
+  const has = mine.find((b) => isService(b, service));
+  if (has) return { broker: has, added: false };
+  const tokenAudience = serviceAudience(service);
+  const broker = await createBroker(ctx, {
+    name: service.name,
+    url: service.url,
+    auth: service.auth,
+    ...service.login,
+    ...(tokenAudience ? { tokenAudience } : {}),
+  });
+  return { broker, added: true };
+}
+
 export async function updateBroker(ctx: Ctx, brokerId: string, input: BrokerInput): Promise<Broker> {
   const b = await ownedBroker(ctx, brokerId);
   checkInput(input);
@@ -170,6 +248,35 @@ export async function deleteBroker(ctx: Ctx, brokerId: string): Promise<Broker> 
 }
 
 /**
+ * Like `setRadioObserver`, also publishing to a known service. Its broker is added to the user's, and
+ * goes again when the radio does not take it.
+ */
+export async function setRadioObserverWithService(
+  ctx: Ctx,
+  radioId: string,
+  input: { region: string; brokerIds: string[]; service: string },
+) {
+  const [row] = await ctx.db
+    .select({ device: edges.device })
+    .from(radios)
+    .innerJoin(edges, eq(edges.id, radios.edgeId))
+    .where(and(eq(radios.id, radioId), eq(radios.ownerId, ctx.userId)))
+    .limit(1);
+  if (!row) throw new NotFoundError("Radio not found");
+  const { broker, added } = await brokerForService(ctx, input.service, row.device as EdgeDevice | null);
+  try {
+    const set = await setRadioObserver(ctx, radioId, {
+      region: input.region,
+      brokerIds: [...input.brokerIds, broker.id],
+    });
+    return { ...set, added: added ? broker : null };
+  } catch (error) {
+    if (added) await ctx.db.delete(mqttBrokers).where(eq(mqttBrokers.id, broker.id));
+    throw error;
+  }
+}
+
+/**
  * Makes a radio an observer publishing to `brokerIds` under `region`, or stops it (`region`
  * null). Every broker must be the radio owner's.
  */
@@ -178,12 +285,15 @@ export async function setRadioObserver(
   radioId: string,
   input: { region: string | null; brokerIds: string[] },
 ) {
-  const [radio] = await ctx.db
-    .select()
+  const [row] = await ctx.db
+    .select({ radio: radios, device: edges.device })
     .from(radios)
+    .innerJoin(edges, eq(edges.id, radios.edgeId))
     .where(and(eq(radios.id, radioId), eq(radios.ownerId, ctx.userId)))
     .limit(1);
-  if (!radio) throw new NotFoundError("Radio not found");
+  if (!row) throw new NotFoundError("Radio not found");
+  const { radio } = row;
+  const device = row.device as EdgeDevice | null;
   let region: string | null = null;
   const brokerIds = [...new Set(input.brokerIds)];
   if (input.region !== null) {
@@ -194,10 +304,14 @@ export async function setRadioObserver(
     if (brokerIds.length > MAX_OBSERVER_BROKERS)
       throw new ConflictError(`A radio publishes to at most ${MAX_OBSERVER_BROKERS} brokers.`);
     const mine = await ctx.db
-      .select({ id: mqttBrokers.id })
+      .select()
       .from(mqttBrokers)
       .where(and(inArray(mqttBrokers.id, brokerIds), eq(mqttBrokers.ownerId, ctx.userId)));
     if (mine.length !== brokerIds.length) throw new NotFoundError("Broker not found");
+    if (device && !device.observer)
+      throw new ConflictError("This device publishes only to the brokers set on the device itself.");
+    const [problem] = deviceBrokerProblems(device, region, mine);
+    if (problem) throw new ConflictError(`${mine.find((b) => b.id === problem[0])!.name}: ${problem[1]}`);
   }
   await ctx.db.transaction(async (tx) => {
     await tx
@@ -223,7 +337,9 @@ export async function observersForEdge(
   db: Database,
   sealKey: SealKey | undefined,
   edgeId: string,
+  device: EdgeDevice | null,
 ): Promise<Map<string, RadioObserver>> {
+  if (device && !device.observer) return new Map();
   const rows = await db
     .select({ radioId: radios.id, region: radios.observerRegion, broker: mqttBrokers })
     .from(radios)
@@ -232,8 +348,14 @@ export async function observersForEdge(
     .innerJoin(mqttBrokers, eq(mqttBrokers.id, radioObserverBrokers.brokerId))
     .where(and(eq(radios.edgeId, edgeId), eq(radios.status, "active")));
   const out = new Map<string, RadioObserver>();
+  // A device has one radio. The edge page says why a broker was left out.
+  const problems = deviceBrokerProblems(
+    device,
+    rows[0]?.region ?? "",
+    rows.map((r) => r.broker),
+  );
   for (const { radioId, region, broker } of rows) {
-    if (!region) continue;
+    if (!region || problems.has(broker.id)) continue;
     let auth: BrokerAuth;
     if (broker.auth === "password") {
       if (!sealKey) continue; // this replica cannot open it: leave the broker out, never send it blank

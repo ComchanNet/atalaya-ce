@@ -1,20 +1,24 @@
 import { z } from "zod";
+import { MAX_FRAME_BYTES } from "./constants";
+import { MAX_OBSERVER_BROKERS } from "./observer";
 
 export const technologySchema = z.enum(["meshcore"]);
 export type TechnologyId = z.infer<typeof technologySchema>;
 
+/** Where a radio takes connections over the network. */
+export const tcpAddressSchema = z.object({
+  host: z
+    .string()
+    .min(1)
+    .max(253)
+    .regex(/^[A-Za-z0-9.:-]+$/, "Host name or IP address"),
+  port: z.number().int().min(1).max(65535),
+});
+
 /** How the edge reaches a companion radio. */
 export const transportSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("usb"), path: z.string().startsWith("/dev/").max(200) }),
-  z.object({
-    kind: z.literal("tcp"),
-    host: z
-      .string()
-      .min(1)
-      .max(253)
-      .regex(/^[A-Za-z0-9.:-]+$/, "Host name or IP address"),
-    port: z.number().int().min(1).max(65535),
-  }),
+  z.object({ kind: z.literal("tcp"), ...tcpAddressSchema.shape }),
   /** A fake radio with scripted repeaters, for development and tests. */
   z.object({
     kind: z.literal("simulated"),
@@ -23,6 +27,8 @@ export const transportSchema = z.discriminatedUnion("kind", [
     /** Make the probe fail at a step, to exercise error handling. */
     failAt: z.enum(["open", "self_info"]).optional(),
   }),
+  /** The radio the edge itself runs on. Only for an edge whose `hello` has a `device`. */
+  z.object({ kind: z.literal("onboard") }),
 ]);
 export type TransportConfig = z.infer<typeof transportSchema>;
 
@@ -39,8 +45,12 @@ export const radioContactsSchema = z.object({
   autoAdd: z.array(nodeTypeSchema).max(5),
   /** When full, the radio replaces its oldest contact (favorites excepted). Absent: unknown. */
   overwriteOldest: z.boolean().optional(),
-  /** Whether the radio now follows the policy, cannot (older firmware), or could not be set. */
-  policy: z.enum(["applied", "unsupported", "failed"]),
+  /**
+   * Whether the radio now follows the policy, cannot (older firmware), or could not be set.
+   * `device`: the radio runs the edge itself, and its owner chose otherwise there: that is left alone
+   * until it connects again, or for good when they let Atalaya only read it.
+   */
+  policy: z.enum(["applied", "unsupported", "failed", "device"]),
   error: z.string().max(200).optional(),
 });
 export type RadioContacts = z.infer<typeof radioContactsSchema>;
@@ -54,6 +64,21 @@ export const radioSettingsSchema = z.object({
   pathHashSize: pathHashSizeSchema.optional(),
 });
 export type RadioSettings = z.infer<typeof radioSettingsSchema>;
+
+/** What a radio that fetches its own firmware knows about newer firmware. It looks by itself. */
+export const firmwareUpdateSchema = z.object({
+  /** Newer firmware than it runs. Absent: it found none, or has not looked yet. */
+  version: z.string().max(64).optional(),
+  /** That one can only be installed with a cable. */
+  cable: z.boolean().optional(),
+  /** When it last got an answer, in ms since 1970. */
+  checkedAt: z.number().int().positive().optional(),
+  /** Why it could not look the last time. */
+  checkError: z.string().max(200).optional(),
+  /** Why the last update did not happen, until it restarts or tries again. */
+  failed: z.string().max(200).optional(),
+});
+export type FirmwareUpdate = z.infer<typeof firmwareUpdateSchema>;
 
 export const radioInfoSchema = z.object({
   publicKey: z.string().regex(/^[0-9a-f]{64}$/),
@@ -74,10 +99,54 @@ export const radioInfoSchema = z.object({
   contacts: radioContactsSchema.optional(),
   /** The hop hash size the radio uses, as it reports it (firmware v1.14 on). */
   pathHashSize: pathHashSizeSchema.optional(),
+  /**
+   * Its firmware runs CLI commands on the radio itself for whoever holds its link, so its settings,
+   * status and a restart are within reach: commands that name no target. Absent: it does not, or
+   * the edge is older than this.
+   */
+  cli: z.boolean().optional(),
+  /** Absent: it does not fetch its own firmware, or its edge is too old to ask it. */
+  update: firmwareUpdateSchema.optional(),
   /** Why a setting the server asked for could not be set. */
   settingsError: z.string().max(200).optional(),
 });
 export type RadioInfo = z.infer<typeof radioInfoSchema>;
+
+/**
+ * What an edge that runs on the radio itself (in MeshCore firmware) says about it. It has that one
+ * radio, and less room than a computer.
+ */
+export const edgeDeviceSchema = z.object({
+  kind: z.literal("firmware"),
+  /** The firmware's role, such as "companion". */
+  role: z.string().max(32),
+  board: z.string().max(64),
+  /**
+   * What this build can do (see DEVICE_FEATURES). Any string, so that a newer firmware's features
+   * are not refused.
+   */
+  features: z.array(z.string().max(32)).max(32),
+  /**
+   * It takes MQTT brokers from the server (`observer` in radio.sync), within these limits, next to
+   * those set on the device itself. Absent: it publishes only to its own.
+   */
+  observer: z
+    .object({
+      /** Connections it can hold, those to its own brokers included. */
+      maxBrokers: z.number().int().min(1).max(MAX_OBSERVER_BROKERS),
+      maxUrlBytes: z.number().int().min(1).max(512),
+      maxUsernameBytes: z.number().int().min(1).max(512),
+      maxPasswordBytes: z.number().int().min(1).max(1024),
+      maxAudienceBytes: z.number().int().min(1).max(512),
+    })
+    .optional(),
+  /** The largest frame it takes, and the most operations in one command. */
+  maxFrameBytes: z.number().int().min(4096).max(MAX_FRAME_BYTES),
+  maxOperations: z.number().int().min(1).max(100),
+  /** The radio it runs on, as a radio test would report it. */
+  radio: radioInfoSchema,
+});
+export type EdgeDevice = z.infer<typeof edgeDeviceSchema>;
 
 /**
  * How a radio reaches a node. `flood`: every repeater passes the message on, and the reply teaches
@@ -133,6 +202,34 @@ export const stepRetrySchema = z.object({
 export type StepRetry = z.infer<typeof stepRetrySchema>;
 const retry = stepRetrySchema.optional();
 
+export const MAX_FIRMWARE_FILE_BYTES = 8 * 1024 * 1024;
+/** A Wi-Fi network a radio's console can take: it reads printable characters, and lines of 80. */
+export const wifiSchema = z.object({
+  ssid: z.string().regex(/^[\x20-\x7e]{1,32}$/),
+  password: z.string().regex(/^[\x20-\x7e]{0,63}$/),
+});
+export type Wifi = z.infer<typeof wifiSchema>;
+
+export const FLASH_PHASES = ["fetching", "starting", "writing", "joining", "restarting"] as const;
+/** How far a `flash` operation is. */
+export const flashProgressSchema = z.object({
+  phase: z.enum(FLASH_PHASES),
+  percent: z.number().int().min(0).max(100).optional(),
+});
+export type FlashProgress = z.infer<typeof flashProgressSchema>;
+/**
+ * What a `flash` operation ended with: what the radio says it runs now, and where it is. `unreached`,
+ * in a failed one: the firmware is installed, but the edge could not connect to the radio at `address`.
+ */
+export const flashResultSchema = z.object({
+  phase: z.enum(["done", "unreached"]),
+  firmware: z.string().max(64).optional(),
+  model: z.string().max(64).optional(),
+  /** It is on Wi-Fi now, no longer on USB. */
+  address: tcpAddressSchema.optional(),
+});
+export type FlashResult = z.infer<typeof flashResultSchema>;
+
 /** Operations the server plans and the edge executes. Logins never carry a password. */
 export const operationSchema = z.discriminatedUnion("kind", [
   /** A blank-password login: the repeater answers with the rights it saved for this radio. */
@@ -167,6 +264,39 @@ export const operationSchema = z.discriminatedUnion("kind", [
     retry,
   }),
   z.object({ kind: z.literal("reboot"), retry }),
+  /**
+   * Radio-level, only for a device with the `update` feature: install the newest firmware and
+   * restart. The device answers first, and is then away for a minute or more. `from` and `to` are for
+   * the record: what it ran and what its owner was offered. It may find something newer by then.
+   */
+  z.object({
+    kind: z.literal("update"),
+    from: z.string().max(64).optional(),
+    to: z.string().max(64).optional(),
+    retry,
+  }),
+  /**
+   * Radio-level, only for a radio on USB: fetch a firmware file from the server, write it over the
+   * cable and connect again. Reports FlashProgress as the step's data meanwhile. Not stopped once it
+   * writes: a radio with half a program does not start.
+   */
+  z.object({
+    kind: z.literal("flash"),
+    file: z.object({
+      sha256: z.string().regex(/^[0-9a-f]{64}$/),
+      size: z.number().int().min(1).max(MAX_FIRMWARE_FILE_BYTES),
+      name: z.string().max(200),
+    }),
+    /** For the record: what the radio ran, and what this is. */
+    from: z.string().max(64).optional(),
+    to: z.string().max(64).optional(),
+    /**
+     * The new firmware talks to Atalaya over Wi-Fi and not over USB: give it the network, and say
+     * where on it the radio is.
+     */
+    wifi: wifiSchema.optional(),
+    retry,
+  }),
   /** Radio-level: refresh the radio's contact list. Needs no target. */
   z.object({ kind: z.literal("discover"), retry }),
 ]);

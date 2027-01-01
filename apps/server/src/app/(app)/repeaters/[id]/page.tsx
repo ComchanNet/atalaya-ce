@@ -10,6 +10,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ActionButton } from "@/components/action-button";
+import { ChangeSetBadge, ChangeSetPanel, outcomeLabel, valueText } from "@/components/config-change";
 import { CooldownButton } from "@/components/cooldown-button";
 import { MuteButton } from "@/components/mute-button";
 import { isMuted } from "@/server/notifications/noise";
@@ -26,17 +27,11 @@ import { Select } from "@/components/ui/input";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
 import { atStep } from "@/lib/format";
-import { cn } from "@/lib/utils";
 import { SharingPanel } from "@/components/sharing/sharing-panel";
 import { actionCtx } from "@/server/action-context";
 import { requireProperty } from "@/server/dal";
 import { definitions } from "@/server/drivers";
-import {
-  changeHistory,
-  compareSnapshots,
-  snapshotHistory,
-  type ChangeRecord,
-} from "@/server/services/config";
+import { changeHistory, compareSnapshots, snapshotHistory } from "@/server/services/config";
 import { ownProperties } from "@/server/services/properties";
 import { planContext } from "@/server/services/repeater-core";
 import { cliLog } from "@/server/services/cli";
@@ -594,17 +589,28 @@ export default async function RepeaterPage({
                     </Alert>
                   ) : null}
                   {recent ? (
-                    <ChangeSetPanel
-                      set={recent}
-                      canReboot={caps.has("repeater:reboot")}
-                      repeaterId={rep.id}
-                      repeaterName={rep.name}
-                      fields={fields}
-                    />
+                    <ChangeSetPanel set={recent} fields={fields}>
+                      {recent.changes.some((c) => c.needsReboot && c.outcome === "applied") ? (
+                        <>
+                          <p className="text-[13px] text-foreground-2">
+                            Radio changes take effect after {rep.name} reboots.
+                          </p>
+                          {caps.has("repeater:reboot") ? (
+                            <ActionButton
+                              action={rebootAction}
+                              fields={{ repeaterId: rep.id }}
+                              confirm={`Reboot ${rep.name} now? It comes back on the new radio settings, and only nodes using the same settings can reach it.`}
+                            >
+                              Reboot now
+                            </ActionButton>
+                          ) : null}
+                        </>
+                      ) : null}
+                    </ChangeSetPanel>
                   ) : null}
                   <SettingsForm
-                    repeaterId={rep.id}
-                    repeaterName={rep.name}
+                    target={{ repeaterId: rep.id }}
+                    name={rep.name}
                     radioName={radio.name}
                     snapshotId={snapshot!.id}
                     values={values}
@@ -723,8 +729,8 @@ export default async function RepeaterPage({
             />
           ) : tab === "cli" ? (
             <CliConsole
-              repeaterId={rep.id}
-              repeaterName={rep.name}
+              target={{ repeaterId: rep.id }}
+              name={rep.name}
               keyPrefix={rep.publicKey.slice(0, 8).toUpperCase()}
               radioName={radio.name}
               log={(await cliLog(ctx, rep.id)).map(({ at, ...l }) => ({ ...l, time: timeFmt.format(at) }))}
@@ -791,120 +797,8 @@ function finishedWithin(at: Date | null, ms: number): boolean {
   return !!at && Date.now() - at.getTime() < ms;
 }
 
-const outcomeLabel: Record<NonNullable<ChangeRecord["outcome"]>, string> = {
-  applied: "Applied",
-  mismatch: "Read back differently",
-  unverified: "Not read back",
-  failed: "Failed",
-};
-
-function valueText(v: ConfigValue | null, unit?: string, field?: ConfigFieldDescriptor): string {
-  if (v === "" && field?.allowEmpty) return "None";
-  if (v === null || v === undefined || v === "") return "—";
-  const option = field?.options?.find((o) => o.value === String(v));
-  if (option) return option.label;
-  if (field?.type === "regions") return describeRegions(String(v));
-  if (typeof v === "boolean") return v ? "On" : "Off";
-  return unit ? `${v} ${unit}` : String(v);
-}
-
 function sourceLabel(x: { source: string; origin: string | null; requesterName: string | null }) {
   const what =
     { read: "Read", apply: "After a change", verify: "Verified", drift: "Drift check" }[x.source] ?? x.source;
   return x.origin === "user" && x.requesterName ? `${what} by ${x.requesterName}` : what;
-}
-
-function ChangeSetBadge({ status }: { status: string }) {
-  if (status === "applied") return <Badge variant="success">Applied</Badge>;
-  if (status === "applying" || status === "pending")
-    return (
-      <Badge variant="primary" pulse>
-        Applying
-      </Badge>
-    );
-  if (status === "partial") return <Badge variant="warning">Partly applied</Badge>;
-  if (status === "conflict") return <Badge>Not sent · conflict</Badge>;
-  return <Badge variant="destructive">Failed</Badge>;
-}
-
-/** The newest change: progress while it runs, then the outcome of each field. */
-function ChangeSetPanel({
-  set,
-  canReboot,
-  repeaterId,
-  repeaterName,
-  fields,
-}: {
-  set: { status: string; changes: ChangeRecord[]; requesterName: string | null };
-  canReboot: boolean;
-  repeaterId: string;
-  repeaterName: string;
-  fields: ConfigFieldDescriptor[];
-}) {
-  const field = (k: string) => fields.find((f) => f.key === k);
-  const running = set.status === "applying";
-  const reboot = !running && set.changes.some((c) => c.needsReboot && c.outcome === "applied");
-  return (
-    <div
-      className={cn(
-        "grid gap-2 rounded-[20px] border px-5 py-4",
-        running ? "border-info-line bg-info-bg" : "border-border bg-surface",
-      )}
-      role="status"
-    >
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="font-display text-base font-semibold">
-          {running
-            ? `Applying ${set.changes.length} change${set.changes.length === 1 ? "" : "s"}`
-            : "Last change"}
-        </span>
-        <ChangeSetBadge status={set.status} />
-        {set.requesterName ? (
-          <span className="text-[13px] text-muted-foreground">by {set.requesterName}</span>
-        ) : null}
-      </div>
-      <ul className="grid gap-1 text-sm">
-        {set.changes.map((c) => (
-          <li key={c.key} className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <span className="font-medium">{c.label}</span>
-            <span className="text-muted-foreground">
-              {valueText(c.from, c.unit, field(c.key))} → {valueText(c.to, c.unit, field(c.key))}
-            </span>
-            {c.outcome ? (
-              <Badge
-                dot={false}
-                variant={
-                  c.outcome === "applied" ? "success" : c.outcome === "failed" ? "destructive" : "warning"
-                }
-                title={c.detail}
-              >
-                {outcomeLabel[c.outcome]}
-              </Badge>
-            ) : (
-              <span className="text-xs text-muted-foreground">waiting…</span>
-            )}
-            {c.detail && c.outcome !== "applied" ? (
-              <span className="text-xs text-muted-foreground">{c.detail}</span>
-            ) : null}
-          </li>
-        ))}
-      </ul>
-      {reboot ? (
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-2">
-          <p className="text-[13px] text-foreground-2">
-            Radio changes take effect after {repeaterName} reboots.
-          </p>
-          {canReboot ? (
-            <ActionButton
-              action={rebootAction}
-              fields={{ repeaterId }}
-              confirm={`Reboot ${repeaterName} now? It comes back on the new radio settings, and only nodes using the same settings can reach it.`}
-            >
-              Reboot now
-            </ActionButton>
-          ) : null}
-        </div>
-      ) : null}
-    </div>
-  );
 }

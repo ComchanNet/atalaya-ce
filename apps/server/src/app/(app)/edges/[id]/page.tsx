@@ -8,6 +8,8 @@ import {
   repeaters,
 } from "@atalaya/db";
 import {
+  DEVICE_FEATURES,
+  type EdgeDevice,
   OBSERVER_PROTOCOL_VERSION,
   type RadioContacts,
   type RadioInfo,
@@ -31,6 +33,7 @@ import { NodesHeard } from "./nodes-heard";
 import { TimeAgo } from "@/components/time-ago";
 import { edgeVersion } from "@/lib/edge-version";
 import { shortKey } from "@/lib/format";
+import { transportLabel } from "@/lib/transport-label";
 import type { Digits } from "@/lib/locale";
 import { viewerDigits } from "@/server/locale";
 import { describeContacts } from "@/lib/radio-contacts";
@@ -38,8 +41,12 @@ import { MuteButton } from "@/components/mute-button";
 import { requireUser } from "@/server/auth/session";
 import { isMuted } from "@/server/notifications/noise";
 import { db } from "@/server/db";
+import { takesCommands } from "@/server/services/radio-device";
 import { edgesOnline } from "@/server/gateway/bus";
 import { redis } from "@/server/redis";
+import { deviceBrokerProblems, isService, servicesFor } from "@/server/services/brokers";
+import { deviceRadio } from "@/server/services/device-radio";
+import { canInstall, lastInstall } from "@/server/services/firmware";
 import {
   checkNodeStatusAction,
   confirmRadioAction,
@@ -50,6 +57,10 @@ import {
   testRadioAction,
 } from "../actions";
 import { AddRadioForm } from "./add-radio-form";
+import { ConnectionForm } from "./connection-form";
+import { DeviceRadioCard } from "./device-radio-card";
+import { DeviceSection } from "./device-section";
+import { FirmwareSection } from "./firmware-section";
 import { KeyActions } from "./key-actions";
 import { ObserverForm } from "./observer-form";
 import { PathHashForm } from "./path-hash-form";
@@ -57,12 +68,6 @@ import { VersionNotice } from "./version-notice";
 import { viewerTimeFormat } from "@/server/time-zone";
 
 export const metadata: Metadata = { title: "Edge" };
-
-function transportLabel(t: TransportConfig): string {
-  if (t.kind === "usb") return `USB · ${t.path}`;
-  if (t.kind === "tcp") return `TCP · ${t.host}:${t.port}`;
-  return `Simulated · ${t.seed}`;
-}
 
 function RadioIcon() {
   return (
@@ -120,6 +125,12 @@ function radioStats(info: RadioInfo, digits: Digits) {
   ];
 }
 
+/** Installing firmware goes as a restart, which it is as far as the queue is concerned. */
+const commandName = (c: { kind: string; operations: unknown }) =>
+  (c.operations as { kind: string }[]).some((o) => o.kind === "flash" || o.kind === "update")
+    ? "firmware"
+    : c.kind;
+
 function took(ms: number, digits: Digits): string {
   return ms < 1000 ? `${ms} ms` : `${digits(ms / 1000, 1)} s`;
 }
@@ -131,7 +142,8 @@ function summarize(cmd: { status: string; error: string | null; result: unknown 
   const results = (cmd.result as { results?: { ok: boolean; data?: unknown; error?: string }[] } | null)
     ?.results;
   if (!results) return "";
-  const failed = results.find((r) => !r.ok);
+  // A step may fail without failing the command, such as a setting this firmware does not have.
+  const failed = cmd.status === "succeeded" ? undefined : results.find((r) => !r.ok);
   if (failed) return failed.error ?? "failed";
   const last = results.at(-1)?.data;
   if (Array.isArray(last)) return `${last.length} item(s)`;
@@ -140,7 +152,7 @@ function summarize(cmd: { status: string; error: string | null; result: unknown 
     if ("batteryMv" in o)
       return `battery ${digits(Number(o.batteryMv) / 1000, 2)} V, noise ${o.noiseFloor} dBm, uptime ${Math.round(Number(o.uptimeS) / 3600)} h`;
   }
-  return `${results.length} operation(s) ok`;
+  return `${results.filter((r) => r.ok).length} operation(s) ok`;
 }
 
 export default async function EdgePage({ params }: { params: Promise<{ id: string }> }) {
@@ -182,11 +194,7 @@ export default async function EdgePage({ params }: { params: Promise<{ id: strin
           .from(repeaters)
           .where(and(eq(repeaters.ownerId, user.id), inArray(repeaters.radioId, radioIds)))
       : Promise.resolve([]),
-    db()
-      .select({ id: mqttBrokers.id, name: mqttBrokers.name })
-      .from(mqttBrokers)
-      .where(eq(mqttBrokers.ownerId, user.id))
-      .orderBy(asc(mqttBrokers.name)),
+    db().select().from(mqttBrokers).where(eq(mqttBrokers.ownerId, user.id)).orderBy(asc(mqttBrokers.name)),
     radioIds.length
       ? db().select().from(radioObserverBrokers).where(inArray(radioObserverBrokers.radioId, radioIds))
       : Promise.resolve([]),
@@ -202,7 +210,33 @@ export default async function EdgePage({ params }: { params: Promise<{ id: strin
     if (c.targetPublicKey && !lastCheck.has(c.targetPublicKey)) lastCheck.set(c.targetPublicKey, c);
   const revoked = !!edge.revokedAt;
   const version = revoked ? null : edgeVersion(edge);
+  const device = edge.device as EdgeDevice | null;
+  const can = (feature: string) => !device || device.features.includes(feature);
+  const ownRadio = revoked ? null : await deviceRadio(db(), edge);
 
+  const installs = new Map(
+    await Promise.all(
+      radioRows
+        .filter((r) => r.status === "active" && r.transport !== "onboard")
+        .map(async (r) => [r.id, await lastInstall(db(), r.id)] as const),
+    ),
+  );
+
+  const chosenBrokers = (radioId: string) =>
+    observerLinks.filter((l) => l.radioId === radioId).map((l) => l.brokerId);
+  /** What the edge reports of a radio's brokers, and those a device was not sent. */
+  const observerStates = (r: (typeof radioRows)[number]) => {
+    const chosen = chosenBrokers(r.id);
+    const problems = deviceBrokerProblems(
+      device,
+      r.observerRegion ?? "",
+      myBrokers.filter((b) => chosen.includes(b.id)),
+    );
+    return [
+      ...r.observerStatus.filter((s) => !problems.has(s.brokerId)),
+      ...[...problems].map(([brokerId, error]) => ({ brokerId, state: "error", error })),
+    ];
+  };
   const transport = (r: (typeof radioRows)[number]) => transportLabel(r.transportConfig as TransportConfig);
 
   return (
@@ -221,7 +255,8 @@ export default async function EdgePage({ params }: { params: Promise<{ id: strin
         description={
           <>
             Key <span className="font-mono text-primary-strong">atl_edge_{edge.keyPrefix}_…</span>
-            {edge.agentVersion ? ` · agent ${edge.agentVersion}` : ""} · last seen{" "}
+            {device ? ` · on ${device.board}` : ""}
+            {edge.agentVersion ? ` · ${device ? "firmware" : "agent"} ${edge.agentVersion}` : ""} · last seen{" "}
             {isOnline ? "now" : <TimeAgo date={edge.lastSeenAt} />}
             {edge.radioSetAppliedVersion < edge.radioSetVersion ? " · radio changes not yet applied" : ""}
           </>
@@ -247,9 +282,11 @@ export default async function EdgePage({ params }: { params: Promise<{ id: strin
       {revoked ? (
         <Alert variant="destructive">This edge&apos;s key is revoked. It cannot connect again.</Alert>
       ) : null}
-      {version ? <VersionNotice version={version} /> : null}
+      {version ? <VersionNotice version={version} device={!!device} /> : null}
 
-      {radioRows.length === 0 ? (
+      {ownRadio ? <DeviceRadioCard edgeId={edge.id} radio={ownRadio} /> : null}
+
+      {radioRows.length === 0 && !device ? (
         <p className="rounded-[14px] border border-dashed border-primary-selected bg-card p-5 text-[13px] text-muted-foreground">
           No radios on this edge yet.{" "}
           {isOnline ? "Add one below; the edge tests it right away." : "Add one once the edge is online."}
@@ -260,6 +297,40 @@ export default async function EdgePage({ params }: { params: Promise<{ id: strin
         const info = r.selfInfo as RadioInfo | null;
         const radioNodes = nodes.filter((n) => n.radioId === r.id);
         const showInfo = info && r.status !== "test_failed";
+        // Managed as itself: a device that runs this edge, or a radio that takes commands.
+        const own = r.status === "active" && (r.transport === "onboard" ? !!device : takesCommands(r));
+        const lastInstalled = installs.get(r.id) ?? null;
+        // It was found after all.
+        const install =
+          lastInstalled?.state === "unreached" && r.linkStatus === "connected" ? null : lastInstalled;
+        const at = r.transportConfig as TransportConfig;
+        const observer =
+          device && !device.observer ? (
+            <p className="text-[13px] text-muted-foreground">
+              This device publishes to the MQTT brokers set on the device itself, not to those in Atalaya.
+            </p>
+          ) : (
+            <ObserverForm
+              radioId={r.id}
+              region={r.observerRegion}
+              chosen={chosenBrokers(r.id)}
+              brokers={myBrokers.map(({ id, name, url }) => ({ id, name, host: new URL(url).hostname }))}
+              services={servicesFor(device)
+                .filter((s) => !myBrokers.some((b) => isService(b, s)))
+                .map((s) => ({
+                  name: s.name,
+                  host: new URL(s.url).hostname,
+                  plain: s.url.startsWith("mqtt:"),
+                }))}
+              status={observerStates(r)}
+              edgeTooOld={edge.protocolVersion !== null && edge.protocolVersion < OBSERVER_PROTOCOL_VERSION}
+              {...(device?.observer
+                ? {
+                    note: `This device holds ${device.observer.maxBrokers} broker connections, with those set on the device itself, which Atalaya leaves alone.`,
+                  }
+                : {})}
+            />
+          );
         return (
           <section
             key={r.id}
@@ -347,7 +418,9 @@ export default async function EdgePage({ params }: { params: Promise<{ id: strin
             {r.status === "test_failed" && r.lastTestError ? (
               <Alert variant="destructive">{r.lastTestError}</Alert>
             ) : null}
-            {r.status === "active" && r.linkError ? <Alert variant="destructive">{r.linkError}</Alert> : null}
+            {r.status === "active" && r.linkError && install?.state !== "installing" ? (
+              <Alert variant="destructive">{r.linkError}</Alert>
+            ) : null}
             {r.status === "tested" ? (
               <Alert variant="info">
                 This is what answered the test. If it is the radio you expect, confirm it to keep it
@@ -357,7 +430,32 @@ export default async function EdgePage({ params }: { params: Promise<{ id: strin
             {showInfo && radioStats(info, digits).length ? (
               <StatGrid stats={radioStats(info, digits)} />
             ) : null}
-            {r.status === "active" && info && (info.pathHashSize || r.settings.pathHashSize) ? (
+            {r.status === "active" ? (
+              <FirmwareSection radio={r} install={install} able={canInstall(r, edge)} online={isOnline} />
+            ) : null}
+            {!device &&
+            r.confirmedAt &&
+            r.status !== "testing" &&
+            install?.state !== "installing" &&
+            (at.kind === "usb" || at.kind === "tcp") ? (
+              <ConnectionForm
+                key={transport(r)}
+                radioId={r.id}
+                now={at}
+                ports={ports}
+                open={install?.state === "unreached"}
+              />
+            ) : null}
+            {own ? (
+              <DeviceSection
+                radio={r}
+                device={device}
+                online={isOnline && r.linkStatus === "connected"}
+                observer={observer}
+              />
+            ) : null}
+            {/* Managed as itself, the radio has this among its settings above. */}
+            {r.status === "active" && !own && info && (info.pathHashSize || r.settings.pathHashSize) ? (
               <PathHashForm
                 radioId={r.id}
                 {...(info.pathHashSize ? { current: info.pathHashSize } : {})}
@@ -365,18 +463,17 @@ export default async function EdgePage({ params }: { params: Promise<{ id: strin
                 {...(info.settingsError ? { error: info.settingsError } : {})}
               />
             ) : null}
-            {r.status === "active" ? (
-              <ObserverForm
-                radioId={r.id}
-                region={r.observerRegion}
-                chosen={observerLinks.filter((l) => l.radioId === r.id).map((l) => l.brokerId)}
-                brokers={myBrokers}
-                status={r.observerStatus}
-                edgeTooOld={edge.protocolVersion !== null && edge.protocolVersion < OBSERVER_PROTOCOL_VERSION}
-              />
-            ) : null}
+            {/* And this on a tab. */}
+            {r.status === "active" && !own ? observer : null}
 
-            {r.status === "active" ? (
+            {r.status === "active" && !can(DEVICE_FEATURES.nodes) ? (
+              <p className="text-[13px] text-muted-foreground">
+                This device does not reach other nodes for Atalaya, so it cannot manage repeaters. If its
+                firmware is up to date, turn it on in the device&apos;s console:{" "}
+                <code>set atalaya.nodes on</code>
+              </p>
+            ) : null}
+            {r.status === "active" && can(DEVICE_FEATURES.nodes) ? (
               <div className="grid gap-2">
                 <div className="flex items-center justify-between gap-2">
                   <h3 className="font-display text-base font-semibold">Nodes this radio has heard</h3>
@@ -433,7 +530,7 @@ export default async function EdgePage({ params }: { params: Promise<{ id: strin
         );
       })}
 
-      {!revoked ? (
+      {!revoked && !device ? (
         <Card>
           <CardHeader>
             <CardTitle>Add a radio</CardTitle>
@@ -486,7 +583,7 @@ export default async function EdgePage({ params }: { params: Promise<{ id: strin
                         {timeFmt.format(c.queuedAt)}
                       </TD>
                       <TD className="whitespace-nowrap">
-                        <span className="font-mono text-primary-strong">{c.kind}</span>
+                        <span className="font-mono text-primary-strong">{commandName(c)}</span>
                         {c.targetPublicKey ? (
                           <span className="text-foreground-2">
                             {" "}
@@ -517,30 +614,36 @@ export default async function EdgePage({ params }: { params: Promise<{ id: strin
         </CardContent>
       </Card>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Serial ports</CardTitle>
-          <CardDescription>USB serial devices the edge can see.</CardDescription>
-        </CardHeader>
-        <CardContent>
-          {ports.length === 0 ? (
-            <p className="text-[13px] text-muted-foreground">
-              {isOnline ? "None." : "Reported when the edge connects."}
-            </p>
-          ) : (
-            <ul className="grid gap-1 text-[13px]">
-              {ports.map((p) => (
-                <li key={p.path} className="font-mono text-xs">
-                  {p.byId ?? p.path}
-                  {p.product || p.manufacturer ? (
-                    <span className="font-sans text-muted-foreground"> — {p.product ?? p.manufacturer}</span>
-                  ) : null}
-                </li>
-              ))}
-            </ul>
-          )}
-        </CardContent>
-      </Card>
+      {/* A device has none for radios. */}
+      {device ? null : (
+        <Card>
+          <CardHeader>
+            <CardTitle>Serial ports</CardTitle>
+            <CardDescription>USB serial devices the edge can see.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            {ports.length === 0 ? (
+              <p className="text-[13px] text-muted-foreground">
+                {isOnline ? "None." : "Reported when the edge connects."}
+              </p>
+            ) : (
+              <ul className="grid gap-1 text-[13px]">
+                {ports.map((p) => (
+                  <li key={p.path} className="font-mono text-xs [overflow-wrap:anywhere]">
+                    {p.byId ?? p.path}
+                    {p.product || p.manufacturer ? (
+                      <span className="font-sans text-muted-foreground">
+                        {" "}
+                        — {p.product ?? p.manufacturer}
+                      </span>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </CardContent>
+        </Card>
+      )}
     </div>
   );
 }

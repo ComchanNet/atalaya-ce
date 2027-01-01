@@ -88,7 +88,7 @@ const since = (name: string, version: string = REPEATER_FIRMWARE.min): CliName[]
   { since: version, name },
 ];
 
-const num =
+export const num =
   (opts: { min?: number; max?: number; integer?: boolean } = {}) =>
   (raw: string): number => {
     const n = Number(raw.trim());
@@ -115,17 +115,17 @@ const coordinate = (raw: string): number => {
   return n;
 };
 
-const bool = (raw: string): boolean => {
+export const bool = (raw: string): boolean => {
   const v = raw.trim().toLowerCase();
   if (["on", "true", "1", "yes"].includes(v)) return true;
   if (["off", "false", "0", "no"].includes(v)) return false;
   throw new Error(`not on/off: "${raw}"`);
 };
 
-const text = (raw: string): string => raw.trim();
-const fmtNumber = (v: ConfigValue) => String(Number(v));
-const fmtBool = (v: ConfigValue) => (v === true || v === "true" ? "on" : "off");
-const fmtText = (v: ConfigValue) =>
+export const text = (raw: string): string => raw.trim();
+export const fmtNumber = (v: ConfigValue) => String(Number(v));
+export const fmtBool = (v: ConfigValue) => (v === true || v === "true" ? "on" : "off");
+export const fmtText = (v: ConfigValue) =>
   String(v)
     .replace(/[\r\n]+/g, " ")
     .trim();
@@ -534,6 +534,7 @@ export function classifyReply(reply: string): ReplyKind {
   if (/^\?\?|^unknown|unknown (command|config|param)/i.test(r)) return "unsupported";
   // A board without the hardware for a setting, e.g. "Error: unsupported".
   if (/^(err|error)\b[\s:-]*(not\s+)?(unsupported|supported)\b/i.test(r)) return "unsupported";
+  if (/^(err|error)[\s:,-]*gps (provider|toggle) not found\b/i.test(r)) return "unsupported";
   // What `powersaving on` answers there, from v1.16.
   if (/^(board|bridge) not supported\b/i.test(r)) return "unsupported";
   if (/^(err|error)\b/i.test(r)) return "error";

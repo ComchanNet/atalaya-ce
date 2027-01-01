@@ -47,6 +47,8 @@ export async function checkTransport(
   resolve: (host: string) => Promise<string[]> = resolveAll,
 ): Promise<void> {
   if (transport.kind === "simulated") return;
+  if (transport.kind === "onboard")
+    throw new RuleViolation("Only an edge that runs on a radio has a radio of its own.");
   if (transport.kind === "usb") {
     const normalized = posix.normalize(transport.path);
     if (normalized !== transport.path || !normalized.startsWith("/dev/"))

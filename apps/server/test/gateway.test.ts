@@ -34,7 +34,6 @@ import { runMigrations } from "@atalaya/db/migrate";
 import { startTestDatabase } from "@atalaya/db/testing";
 import {
   CloseCode,
-  EDGE_REVISION,
   EDGE_WS_PATH,
   encode,
   MIN_PROTOCOL_VERSION,
@@ -43,20 +42,19 @@ import {
   type RadioInfo,
 } from "@atalaya/protocol";
 import { Aedes } from "aedes";
-import { eq } from "drizzle-orm";
+import { and, eq, gt } from "drizzle-orm";
 import { Redis } from "ioredis";
 import pino from "pino";
 import { GenericContainer, type StartedTestContainer } from "testcontainers";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
-import { ServerConnection } from "../../edge/src/connection";
 
 // Steps are still tried again after no reply, with a short pause instead of 5 s.
 vi.mock("@atalaya/driver-core", async (actual) => ({
   ...(await actual<typeof DriverCore>()),
   STEP_RETRY: { times: 3, delayMs: 200 },
 }));
-import { RadioManager, type Send } from "../../edge/src/radio/manager";
+import { startDockerEdge } from "./docker-edge";
 import { keys } from "@/server/gateway/bus";
 import { pendingNotifications } from "@/server/notifications/queue";
 import { createGateway, MESSAGE_BURST, type Gateway } from "@/server/gateway/gateway";
@@ -67,6 +65,7 @@ import * as auditSvc from "@/server/services/audit";
 import * as cli from "@/server/services/cli";
 import * as cfg from "@/server/services/config";
 import { collectTelemetry, telemetryInFlight } from "@/server/services/telemetry";
+import * as device from "@/server/services/radio-device";
 import * as reps from "@/server/services/repeaters";
 import * as routes from "@/server/services/routes";
 
@@ -93,47 +92,8 @@ async function startReplica() {
   return replica;
 }
 
-/** The edge agent's wiring from apps/edge/src/main.ts, minus serial ports and the outbox. */
 async function startEdge(url: string, apiKey: string) {
-  const holder: { conn?: ServerConnection } = {};
-  const send: Send = (type, payload) => void holder.conn?.sendFrame(encode(type, payload));
-  const mgr = new RadioManager({ allowedHosts: null, logger: log, send });
-  let chain: Promise<unknown> = Promise.resolve();
-  const conn = new ServerConnection({
-    url,
-    apiKey,
-    agentVersion: "test",
-    logger: log,
-    hello: async () => ({
-      protocolVersion: PROTOCOL_VERSION,
-      agentVersion: "test",
-      technologies: ["meshcore"],
-      serialPorts: [],
-      radioSetVersion: mgr.version,
-      edgeRevision: EDGE_REVISION,
-    }),
-    onReady: () => mgr.reportAll(),
-    onMessage: (msg) => {
-      chain = chain.then(async () => {
-        if (msg.type === "radio.sync") send("radio.sync.ack", await mgr.applySync(msg.payload));
-        else if (msg.type === "credential.set") mgr.setCredential(msg.payload.commandId, msg.payload.secret);
-        else if (msg.type === "radio.test")
-          void mgr.test(msg.payload).then((r) => send("radio.test.result", r));
-        else if (msg.type === "cmd.request") mgr.command(msg.payload);
-        else if (msg.type === "edge.revoke") await conn.stop("revoked");
-      });
-    },
-  });
-  holder.conn = conn;
-  conn.start();
-  const edge = {
-    conn,
-    mgr,
-    async stop() {
-      await conn.stop();
-      await mgr.stop();
-    },
-  };
+  const edge = startDockerEdge(url, apiKey);
   edgesRunning.push(edge);
   return edge;
 }
@@ -444,137 +404,40 @@ describe("edge connectivity across replicas", () => {
 
 const repeaterRow = async (id: string) => (await db.select().from(repeaters).where(eq(repeaters.id, id)))[0]!;
 
-describe("adding repeaters", () => {
-  it("keeps the contact settings the edge set on the radio when it connected", async () => {
-    const { edge, key } = await svc.createEdge(ctx, "contacts edge");
-    await startEdge(replicas[0]!.url, key);
-    await waitFor(() => owner(edge.id));
-    const { radio } = await addActiveRadio(edge.id, `sim-contacts-${process.pid}`, 1);
-    // The test probe left the radio alone; connecting set the policy and reported it.
-    const info = await waitFor(async () => {
-      const i = (await radioRow(radio.id)).selfInfo as RadioInfo | null;
-      return i?.contacts ? i : null;
-    });
-    expect(info.contacts).toEqual({
-      max: 350,
-      autoAdd: ["repeater"],
-      overwriteOldest: true,
-      policy: "applied",
-    });
-    expect(info.publicKey).toBe((await radioRow(radio.id)).selfPublicKey);
+/** Adds one of a radio's repeaters with the right password, and waits until its settings are read. */
+async function enrolled(radioId: string, publicKey: string) {
+  const { repeater, delivered } = await reps.addRepeater(ctx, {
+    radioId,
+    publicKey,
+    password: SIM_ADMIN_PASSWORD,
   });
+  expect(delivered).toBe(true);
+  expect(repeater.status).toBe("pending");
+  return waitFor(async () => {
+    const r = await repeaterRow(repeater.id);
+    return r.status === "ready" ? r : null;
+  }, 45_000);
+}
 
-  it("enrolls the radio with the password once, then reads every setting into a snapshot", async () => {
+/**
+ * The repeater most tests work on: Hilltop, behind an edge of its own. Enrolling and reading every
+ * setting takes most of a test's time, so it happens once, for the first test that asks.
+ */
+let shared: Promise<{ radioId: string; repeaterId: string }> | undefined;
+const hilltop = () =>
+  (shared ??= (async () => {
     const { edge, key } = await svc.createEdge(ctx, "repeater edge");
     // Through replica B: the web request (this test) seals the password for whichever replica holds the edge.
     await startEdge(replicas[1]!.url, key);
     await waitFor(() => owner(edge.id));
-    const { radio, nodes } = await addActiveRadio(edge.id, `sim-rep-${process.pid}`, 3);
-    const hilltop = nodes.find((n) => n.name === "Hilltop")!;
+    const { radio, nodes } = await addActiveRadio(edge.id, `sim-rep-${process.pid}`, 1);
+    const ready = await enrolled(radio.id, nodes[0]!.publicKey);
+    return { radioId: radio.id, repeaterId: ready.id };
+  })());
 
-    const { repeater, delivered } = await reps.addRepeater(ctx, {
-      radioId: radio.id,
-      publicKey: hilltop.publicKey,
-      password: SIM_ADMIN_PASSWORD,
-    });
-    expect(delivered).toBe(true);
-    expect(repeater).toMatchObject({ name: "Hilltop", status: "pending" });
-    const ready = await waitFor(async () => {
-      const r = await repeaterRow(repeater.id);
-      return r.status === "ready" ? r : null;
-    }, 45_000);
-    // Hilltop is a Heltec V4.3: the first read names the board, and a second reads its own settings.
-    expect(ready).toMatchObject({ firmwareVersion: "1.19.0", board: "Heltec V4.3 OLED", statusDetail: null });
-    const reads = await db
-      .select()
-      .from(commands)
-      .where(eq(commands.repeaterId, repeater.id))
-      .orderBy(commands.queuedAt);
-    const followUp = reads.filter((c) => c.kind === "config.read").at(-1)!;
-    expect((followUp.operations as { command?: string }[]).map((o) => o.command ?? "login")).toEqual([
-      "login",
-      "ver",
-      "get radio.fem.rxgain",
-    ]);
-    expect(ready.trustStatus).toMatchObject({ trusted: true, radioId: radio.id });
-
-    const [snap] = await db
-      .select()
-      .from(configSnapshots)
-      .where(eq(configSnapshots.id, ready.currentSnapshotId!));
-    const config = snap!.config as unknown as reps.SnapshotConfig;
-    expect(config.complete).toBe(true);
-    expect(config.values).toMatchObject({
-      name: "Hilltop",
-      "radio.freq": 910.525,
-      "radio.sf": 7,
-      tx: 22,
-      repeat: true,
-      "radio.rxgain": true,
-      "radio.fem.rxgain": false,
-    });
-    expect(config.board).toBe("Heltec V4.3 OLED");
-    expect(config.values["guest.password"]).toBeUndefined();
-
-    // The password is in no stored command, result or snapshot.
-    const stored = JSON.stringify(
-      await db.select().from(commands).where(eq(commands.repeaterId, repeater.id)),
-    );
-    expect(stored).not.toContain(`"${SIM_ADMIN_PASSWORD}"`);
-    expect(stored).toContain('"kind":"enrol"');
-    expect(JSON.stringify(snap)).not.toContain(SIM_ADMIN_PASSWORD);
-
-    // A second add of the same repeater is refused.
-    await expect(
-      reps.addRepeater(ctx, { radioId: radio.id, publicKey: hilltop.publicKey, password: "x" }),
-    ).rejects.toThrow(/already added/);
-
-    // Re-reading only the missing fields refuses when nothing is missing; a full re-read works.
-    await expect(reps.readConfig(ctx, repeater.id, { onlyMissing: true })).rejects.toThrow(/Every setting/);
-    await reps.readConfig(ctx, repeater.id);
-    expect((await repeaterRow(repeater.id)).status).toBe("reading");
-    await waitFor(async () => (await repeaterRow(repeater.id)).status === "ready", 45_000);
-    // Asked by hand less than a minute ago: refused until the cooldown ends.
-    await expect(reps.readConfig(ctx, repeater.id)).rejects.toThrow(/Try again in \d+ seconds?/);
-
-    // A telemetry reading on request is recorded like a scheduled one, then cools down the same.
-    const samples = async () =>
-      (await db.select().from(telemetrySamples).where(eq(telemetrySamples.repeaterId, repeater.id))).filter(
-        (s) => s.outcome === "ok",
-      ).length;
-    const before = await samples();
-    // Asked by someone the repeater is shared with: the owner's page and theirs both hear it is on
-    // its way at once, and nobody can ask again until it is back.
-    const sharedId = randomUUID();
-    await db.insert(users).values({
-      id: sharedId,
-      name: "Sam",
-      email: `sam-${sharedId}@example.com`,
-      username: `sam-${sharedId.slice(0, 8)}`,
-    });
-    await db
-      .insert(grants)
-      .values({ userId: sharedId, resourceType: "repeater", resourceId: repeater.id, role: "editor" });
-    const listener = redis.duplicate();
-    const heard: string[] = [];
-    listener.on("message", (channel: string, message: string) => heard.push(`${channel} ${message}`));
-    await listener.subscribe(`user:${ctx.userId}:events`, `user:${sharedId}:events`);
-    const told = (userId: string) =>
-      heard.some((h) => h.startsWith(`user:${userId}:`) && h.includes(`"id":"${repeater.id}"`));
-    const { command: reading } = await reps.requestTelemetry({ ...ctx, userId: sharedId }, repeater.id);
-    expect(reading).toMatchObject({ kind: "telemetry", priority: "interactive", requestedBy: sharedId });
-    expect(await telemetryInFlight(db, repeater.id)).toMatchObject({
-      requestedBy: sharedId,
-      requesterName: "Sam",
-    });
-    await waitFor(async () => told(ctx.userId) && told(sharedId), 5_000);
-    await expect(reps.requestTelemetry(ctx, repeater.id)).rejects.toThrow(/already on its way/);
-    await waitFor(async () => (await samples()) > before, 30_000);
-    expect(await telemetryInFlight(db, repeater.id)).toBeNull();
-    await expect(reps.requestTelemetry(ctx, repeater.id)).rejects.toThrow(/Try again in \d+ seconds?/);
-    listener.disconnect();
-  }, 150_000);
-
+// Tests with a radio of their own mostly wait for replies that never come, so they run side by side,
+// next to those on the shared repeater, which take turns.
+describe.concurrent("a radio of its own", () => {
   it("marks a wrong password untrusted, recovers by enrolling again, and refuses old firmware", async () => {
     const { edge, key } = await svc.createEdge(ctx, "second repeater edge");
     await startEdge(replicas[0]!.url, key);
@@ -627,9 +490,326 @@ describe("adding repeaters", () => {
     ).rejects.toThrow(/offline/);
     expect(await db.select().from(repeaters).where(eq(repeaters.radioId, radio.id))).toHaveLength(0);
   });
+
+  it("records each path, switches to the best other one after failures, and floods when none is left", async () => {
+    const { edge, key } = await svc.createEdge(ctx, "route edge");
+    await startEdge(replicas[0]!.url, key);
+    await waitFor(() => owner(edge.id));
+    // Fixed: the seed picks the relay's one-byte path (a6), which must not be the e5 used below.
+    const seed = "sim-route";
+    const { radio, nodes } = await addActiveRadio(edge.id, seed, 2);
+    const transport = { kind: "simulated" as const, seed, repeaters: 2 };
+    // One relay away: its flooded reply teaches the radio a one-hop path.
+    const tower = nodes.find((n) => n.name === "Water Tower")!;
+    const { repeater } = await reps.addRepeater(ctx, {
+      radioId: radio.id,
+      publicKey: tower.publicKey,
+      password: SIM_ADMIN_PASSWORD,
+    });
+    const ready = await waitFor(async () => {
+      const r = await repeaterRow(repeater.id);
+      return r.status === "ready" && r.route ? r : null;
+    }, 45_000);
+    // The first command flooded; the reply taught the radio its path, used ever since.
+    const learned = ready.route!;
+    expect(learned).toEqual({ kind: "direct", hashSize: 1, path: "a6" });
+    const rows = async () => {
+      const { rows: r } = await routes.routesOf(db, { id: repeater.id, radioId: radio.id });
+      return new Map(r.map((x) => [x.routeKey, x]));
+    };
+    const learnedKey = routes.routeKey(learned);
+    expect((await rows()).get("flood")).toMatchObject({ successes: 1, failures: 0, source: "flood" });
+    expect((await rows()).get(learnedKey)!.successes).toBeGreaterThan(0);
+
+    // Someone knows another way; then the relay moves, and the stored path stops arriving.
+    await routes.addRoute(ctx, repeater.id, "c3 d4");
+    setSimulatedNetwork(transport, tower.publicKey, { floodPath: "c3d4", working: ["c3d4"] });
+    const check = () => routes.testRoute(ctx, repeater.id);
+    await check();
+    await waitFor(async () => (await repeaterRow(repeater.id)).routeFailStreak === 1, 20_000);
+    expect((await repeaterRow(repeater.id)).routeNext).toBeNull();
+    await check();
+    const switched = await waitFor(async () => (await repeaterRow(repeater.id)).routeNext, 20_000);
+    expect(switched).toEqual({ kind: "direct", path: "c3d4", hashSize: 1 });
+    expect((await repeaterRow(repeater.id)).routeNextReason).toBe("failures");
+
+    // The next command sets it on the radio, and gets through.
+    await check();
+    const after = await waitFor(async () => {
+      const r = await repeaterRow(repeater.id);
+      return r.routeNext === null && routes.routeKey(r.route!) === "1:c3d4" ? r : null;
+    }, 20_000);
+    expect(after.routeFailStreak).toBe(0);
+    expect((await rows()).get("1:c3d4")).toMatchObject({ successes: 1, failures: 0, source: "added" });
+    expect((await rows()).get(learnedKey)!.failures).toBe(2);
+
+    // Forget the old path; then this one fails too, and with no path left the radio floods.
+    await routes.forgetRoute(ctx, repeater.id, (await rows()).get(learnedKey)!.id);
+    setSimulatedNetwork(transport, tower.publicKey, { floodPath: "e5", working: ["e5"] });
+    await check();
+    await waitFor(async () => (await repeaterRow(repeater.id)).routeFailStreak === 1, 20_000);
+    await check();
+    expect(await waitFor(async () => (await repeaterRow(repeater.id)).routeNext, 20_000)).toEqual({
+      kind: "flood",
+    });
+    await check();
+    const flooded = await waitFor(async () => {
+      const r = await repeaterRow(repeater.id);
+      return r.routeNext === null && routes.routeKey(r.route!) === "1:e5" ? r : null;
+    }, 20_000);
+    expect(flooded.routeTried).toEqual([]);
+    const final = await rows();
+    expect(final.get("flood")!.successes).toBe(2);
+    expect(final.get("1:e5")).toMatchObject({ source: "learned" });
+    expect(final.has(learnedKey)).toBe(false);
+  }, 180_000);
+
+  it("manages a radio attached to a computer as itself, when its firmware takes commands", async () => {
+    const { edge, key } = await svc.createEdge(ctx, "own radio edge");
+    await startEdge(replicas[0]!.url, key);
+    await waitFor(() => owner(edge.id));
+    const name = `sim-own-${process.pid}`;
+    const { radio } = await addActiveRadio(edge.id, name, 1);
+    const row = () => radioRow(radio.id);
+    const info = async () => (await row()).selfInfo as RadioInfo | null;
+    // It is asked for its settings and status as soon as it connects.
+    const known = await waitFor(async () => device.deviceConfigOf(await row()));
+    expect(known.config).toMatchObject({
+      firmware: "1.19.0",
+      board: "Simulated companion",
+      complete: true,
+      values: { name: `Sim ${name}`, "radio.freq": 910.525, "radio.sf": 7, tx: 22, cad: false },
+      fields: { gps: { status: "unsupported" }, "wifi.ssid": { status: "unsupported" } },
+    });
+    expect((await waitFor(async () => device.deviceStatusOf(await row()))).values).toMatchObject({
+      batteryMv: 4100,
+      packetsRecv: 1832,
+    });
+
+    // The size kept for the radio no longer counts once it is set on the radio itself.
+    await svc.setRadioSettings(ctx, radio.id, { pathHashSize: 2 });
+    await waitFor(async () => (await info())?.pathHashSize === 2 && (await row()).linkStatus === "connected");
+    const change = async (values: Record<string, unknown>) => {
+      const base = device.deviceConfigOf(await row())!;
+      return device.applyDeviceConfig(ctx, radio.id, {
+        baseId: base.id,
+        base: base.config.values,
+        values,
+        confirm: name,
+      });
+    };
+    await waitFor(async () => {
+      const c = await commandRow((await device.readDevice(ctx, radio.id)).id);
+      return waitFor(async () => (await commandRow(c.id)).settledAt);
+    });
+    expect(await change({ name: "Barn", "radio.sf": "8", "path.hash.mode": "2" })).toMatchObject({
+      ok: true,
+    });
+    const done = await waitFor(async () => {
+      const c = device.deviceChangeOf(await row());
+      return c && c.status !== "applying" && c;
+    });
+    expect(done.changes.map((c) => [c.key, c.outcome]).sort()).toEqual([
+      ["name", "applied"],
+      ["path.hash.mode", "applied"],
+      ["radio.sf", "applied"],
+    ]);
+    expect((await row()).settings).toEqual({});
+    // The edge says what the radio is like now, without connecting to it again, and forgets the size.
+    await waitFor(async () => {
+      const [e] = await db.select().from(edges).where(eq(edges.id, edge.id));
+      return e!.radioSetAppliedVersion === e!.radioSetVersion;
+    });
+    const now = await waitFor(async () => {
+      const i = await info();
+      return i?.name === "Barn" ? i : null;
+    });
+    expect(now).toMatchObject({ radio: { sf: 8 }, pathHashSize: 3, cli: true });
+    expect((await row()).name).toBe(name);
+
+    const line = async (l: string) => {
+      const r = await device.runDeviceCli(ctx, radio.id, l);
+      if (r.status !== "sent") return r.status;
+      await waitFor(async () => (await commandRow(r.commandId)).settledAt);
+      return (await device.deviceCliLog(ctx, radio.id)).at(-1)!.reply;
+    };
+    expect(await line("get radio")).toBe("> 910.525,62.5,8,5");
+    expect(await line("poweroff")).toBe("confirm");
+
+    // A restart closes the link; the edge connects again by itself.
+    const before = (await row()).lastConnectedAt!;
+    const restart = await device.restartDevice(ctx, radio.id);
+    await waitFor(async () => (await commandRow(restart.id)).status === "succeeded");
+    await waitFor(async () => {
+      const r = await row();
+      return r.linkStatus === "connected" && r.lastConnectedAt! > before;
+    }, 20_000);
+    expect((await info())?.pathHashSize).toBe(3);
+
+    // One whose firmware does not, as the edge last saw it, is left as it was.
+    const { cli: _, ...older } = (await info())!;
+    await db.update(radios).set({ selfInfo: older }).where(eq(radios.id, radio.id));
+    await expect(device.readDevice(ctx, radio.id)).rejects.toThrow(/firmware, or its edge, is too old/);
+    await db
+      .update(radios)
+      .set({ selfInfo: { ...older, cli: true }, linkStatus: "disconnected" })
+      .where(eq(radios.id, radio.id));
+    await expect(device.readDevice(ctx, radio.id)).rejects.toThrow(/not connected to its edge/);
+  }, 90_000);
+
+  it("keeps the contact settings the edge set, sets the path hash size, and records paths at that size", async () => {
+    const { edge, key } = await svc.createEdge(ctx, "hash edge");
+    await startEdge(replicas[0]!.url, key);
+    await waitFor(() => owner(edge.id));
+    const { radio, nodes } = await addActiveRadio(edge.id, `sim-hash-${process.pid}`, 2);
+    // The test probe left the radio alone; connecting set the contact policy and reported it.
+    const info = await waitFor(async () => {
+      const i = (await radioRow(radio.id)).selfInfo as RadioInfo | null;
+      return i?.contacts ? i : null;
+    });
+    expect(info.contacts).toEqual({
+      max: 350,
+      autoAdd: ["repeater"],
+      overwriteOldest: true,
+      policy: "applied",
+    });
+    expect(info.publicKey).toBe((await radioRow(radio.id)).selfPublicKey);
+    const hashSize = async () => ((await radioRow(radio.id)).selfInfo as RadioInfo | null)?.pathHashSize;
+    expect(await waitFor(hashSize)).toBe(1);
+
+    // Saving it makes the edge reconnect and set it.
+    await svc.setRadioSettings(ctx, radio.id, { pathHashSize: 2 });
+    expect((await radioRow(radio.id)).settings).toEqual({ pathHashSize: 2 });
+    await waitFor(
+      async () => (await hashSize()) === 2 && (await radioRow(radio.id)).linkStatus === "connected",
+      30_000,
+    );
+
+    // A flood from the radio now teaches it a path of 2-byte hashes.
+    const tower = nodes.find((n) => n.name === "Water Tower")!;
+    const { repeater } = await reps.addRepeater(ctx, {
+      radioId: radio.id,
+      publicKey: tower.publicKey,
+      password: SIM_ADMIN_PASSWORD,
+    });
+    const ready = await waitFor(async () => {
+      const r = await repeaterRow(repeater.id);
+      return r.status === "ready" && r.route ? r : null;
+    }, 45_000);
+    expect(ready.route).toMatchObject({ kind: "direct", hashSize: 2, path: /^[0-9a-f]{4}$/ });
+    const { rows } = await routes.routesOf(db, { id: repeater.id, radioId: radio.id });
+    expect(rows.map((r) => r.routeKey)).toContain(routes.routeKey(ready.route!));
+  }, 120_000);
 });
 
-describe("changing settings", () => {
+/** Not side by side with the others in their group. */
+const inTurn = { concurrent: false, timeout: 180_000 };
+
+describe.concurrent("a shared repeater", () => {
+  it(
+    "enrolls the radio with the password once, then reads every setting into a snapshot",
+    inTurn,
+    async () => {
+      const { radioId, repeaterId } = await hilltop();
+      const ready = await repeaterRow(repeaterId);
+      expect(ready.name).toBe("Hilltop");
+      // Hilltop is a Heltec V4.3: the first read names the board, and a second reads its own settings.
+      expect(ready).toMatchObject({
+        firmwareVersion: "1.19.0",
+        board: "Heltec V4.3 OLED",
+        statusDetail: null,
+      });
+      const reads = await db
+        .select()
+        .from(commands)
+        .where(eq(commands.repeaterId, repeaterId))
+        .orderBy(commands.queuedAt);
+      const followUp = reads.filter((c) => c.kind === "config.read").at(-1)!;
+      expect((followUp.operations as { command?: string }[]).map((o) => o.command ?? "login")).toEqual([
+        "login",
+        "ver",
+        "get radio.fem.rxgain",
+      ]);
+      expect(ready.trustStatus).toMatchObject({ trusted: true, radioId });
+
+      const [snap] = await db
+        .select()
+        .from(configSnapshots)
+        .where(eq(configSnapshots.id, ready.currentSnapshotId!));
+      const config = snap!.config as unknown as reps.SnapshotConfig;
+      expect(config.complete).toBe(true);
+      expect(config.values).toMatchObject({
+        name: "Hilltop",
+        "radio.freq": 910.525,
+        "radio.sf": 7,
+        tx: 22,
+        repeat: true,
+        "radio.rxgain": true,
+        "radio.fem.rxgain": false,
+      });
+      expect(config.board).toBe("Heltec V4.3 OLED");
+      expect(config.values["guest.password"]).toBeUndefined();
+
+      // The password is in no stored command, result or snapshot.
+      const stored = JSON.stringify(
+        await db.select().from(commands).where(eq(commands.repeaterId, repeaterId)),
+      );
+      expect(stored).not.toContain(`"${SIM_ADMIN_PASSWORD}"`);
+      expect(stored).toContain('"kind":"enrol"');
+      expect(JSON.stringify(snap)).not.toContain(SIM_ADMIN_PASSWORD);
+
+      // A second add of the same repeater is refused.
+      await expect(
+        reps.addRepeater(ctx, { radioId, publicKey: ready.publicKey, password: "x" }),
+      ).rejects.toThrow(/already added/);
+
+      // Re-reading only the missing fields refuses when nothing is missing; a full re-read works.
+      await expect(reps.readConfig(ctx, repeaterId, { onlyMissing: true })).rejects.toThrow(/Every setting/);
+      await reps.readConfig(ctx, repeaterId);
+      expect((await repeaterRow(repeaterId)).status).toBe("reading");
+      await waitFor(async () => (await repeaterRow(repeaterId)).status === "ready", 45_000);
+      // Asked by hand less than a minute ago: refused until the cooldown ends.
+      await expect(reps.readConfig(ctx, repeaterId)).rejects.toThrow(/Try again in \d+ seconds?/);
+
+      // A telemetry reading on request is recorded like a scheduled one, then cools down the same.
+      const samples = async () =>
+        (await db.select().from(telemetrySamples).where(eq(telemetrySamples.repeaterId, repeaterId))).filter(
+          (s) => s.outcome === "ok",
+        ).length;
+      const before = await samples();
+      // Asked by someone the repeater is shared with: the owner's page and theirs both hear it is on
+      // its way at once, and nobody can ask again until it is back.
+      const sharedId = randomUUID();
+      await db.insert(users).values({
+        id: sharedId,
+        name: "Sam",
+        email: `sam-${sharedId}@example.com`,
+        username: `sam-${sharedId.slice(0, 8)}`,
+      });
+      await db
+        .insert(grants)
+        .values({ userId: sharedId, resourceType: "repeater", resourceId: repeaterId, role: "editor" });
+      const listener = redis.duplicate();
+      const heard: string[] = [];
+      listener.on("message", (channel: string, message: string) => heard.push(`${channel} ${message}`));
+      await listener.subscribe(`user:${ctx.userId}:events`, `user:${sharedId}:events`);
+      const told = (userId: string) =>
+        heard.some((h) => h.startsWith(`user:${userId}:`) && h.includes(`"id":"${repeaterId}"`));
+      const { command: reading } = await reps.requestTelemetry({ ...ctx, userId: sharedId }, repeaterId);
+      expect(reading).toMatchObject({ kind: "telemetry", priority: "interactive", requestedBy: sharedId });
+      expect(await telemetryInFlight(db, repeaterId)).toMatchObject({
+        requestedBy: sharedId,
+        requesterName: "Sam",
+      });
+      await waitFor(async () => told(ctx.userId) && told(sharedId), 5_000);
+      await expect(reps.requestTelemetry(ctx, repeaterId)).rejects.toThrow(/already on its way/);
+      await waitFor(async () => (await samples()) > before, 30_000);
+      expect(await telemetryInFlight(db, repeaterId)).toBeNull();
+      await expect(reps.requestTelemetry(ctx, repeaterId)).rejects.toThrow(/Try again in \d+ seconds?/);
+      listener.disconnect();
+    },
+  );
+
   const changeSet = async (id: string) =>
     (await db.select().from(configChangeSets).where(eq(configChangeSets.id, id)))[0]!;
   const finished = (id: string) =>
@@ -642,22 +822,12 @@ describe("changing settings", () => {
   const lines = (ops: unknown) =>
     (ops as { kind: string; command?: string }[]).map((o) => o.command ?? o.kind);
 
-  it("sends only what changed, verifies it, and keeps who changed what", async () => {
-    const { edge, key } = await svc.createEdge(ctx, "settings edge");
-    await startEdge(replicas[0]!.url, key);
-    await waitFor(() => owner(edge.id));
-    const { radio, nodes } = await addActiveRadio(edge.id, `sim-cfg-${process.pid}`, 1);
-    const { repeater } = await reps.addRepeater(ctx, {
-      radioId: radio.id,
-      publicKey: nodes[0]!.publicKey,
-      password: SIM_ADMIN_PASSWORD,
-    });
-    const ready = await waitFor(async () => {
-      const r = await repeaterRow(repeater.id);
-      return r.status === "ready" ? r : null;
-    }, 45_000);
+  it("sends only what changed, verifies it, and keeps who changed what", inTurn, async () => {
+    const ready = await repeaterRow((await hilltop()).repeaterId);
+    const repeater = { id: ready.id };
     const firstSnapshot = ready.currentSnapshotId!;
     const oldName = ready.name;
+    const readBefore = (await cfg.snapshotHistory(db, repeater.id)).map((x) => x.source);
 
     // One field: one login, exactly one set and one verify get.
     const first = await cfg.applyConfig(ctx, repeater.id, {
@@ -817,16 +987,18 @@ describe("changing settings", () => {
     ]);
     const snaps = await cfg.snapshotHistory(db, repeater.id);
     // Newest first. Enrolling read twice: every setting, then the ones only its board has.
-    expect(snaps.map((s) => s.source)).toEqual(["apply", "apply", "apply", "apply", "read", "read"]);
+    expect(readBefore.slice(-2)).toEqual(["read", "read"]);
+    expect(snaps.map((x) => x.source)).toEqual(["apply", "apply", "apply", "apply", ...readBefore]);
 
     // Telemetry through the edge: status and sensors become one sample, kept out of the history.
+    const asked = new Date();
     expect(await collectTelemetry(db, redis, repeater.id)).toBe("sent");
     expect(await collectTelemetry(db, redis, repeater.id)).toBe("busy");
     const sample = await waitFor(async () => {
       const [row] = await db
         .select()
         .from(telemetrySamples)
-        .where(eq(telemetrySamples.repeaterId, repeater.id));
+        .where(and(eq(telemetrySamples.repeaterId, repeater.id), gt(telemetrySamples.collectedAt, asked)));
       return row;
     }, 30_000);
     expect(sample.outcome).toBe("ok");
@@ -834,27 +1006,16 @@ describe("changing settings", () => {
     expect(sample.temperatureC).toEqual(expect.any(Number));
     expect(sample.uptimeS).toEqual(expect.any(Number));
     const tele = (await db.select().from(commands).where(eq(commands.repeaterId, repeater.id))).find(
-      (c) => c.kind === "telemetry",
+      (c) => c.kind === "telemetry" && c.queuedAt >= asked,
     );
     expect(tele).toMatchObject({ origin: "scheduler", requestedBy: null, priority: "telemetry" });
     const detail = await reps.repeaterDetail(db, ctx.userId, repeater.id);
     expect(detail!.history.some((h) => h.kind === "telemetry")).toBe(false);
-  }, 180_000);
+  });
 
-  it("changes region scopes as region commands, saved on the repeater and verified", async () => {
-    const { edge, key } = await svc.createEdge(ctx, "regions edge");
-    await startEdge(replicas[0]!.url, key);
-    await waitFor(() => owner(edge.id));
-    const { radio, nodes } = await addActiveRadio(edge.id, `sim-regions-${process.pid}`, 1);
-    const { repeater } = await reps.addRepeater(ctx, {
-      radioId: radio.id,
-      publicKey: nodes[0]!.publicKey,
-      password: SIM_ADMIN_PASSWORD,
-    });
-    const ready = await waitFor(async () => {
-      const r = await repeaterRow(repeater.id);
-      return r.status === "ready" ? r : null;
-    }, 45_000);
+  it("changes region scopes as region commands, saved on the repeater and verified", inTurn, async () => {
+    const ready = await repeaterRow((await hilltop()).repeaterId);
+    const repeater = { id: ready.id };
     const values = async (snapshotId: string) =>
       (
         (await db.select().from(configSnapshots).where(eq(configSnapshots.id, snapshotId)))[0]!
@@ -917,280 +1078,175 @@ describe("changing settings", () => {
       ok: false,
       fieldErrors: { regions: expect.stringMatching(/letters, digits/) },
     });
-  }, 120_000);
-});
+  });
 
-// Milestone 6: every CLI line is audited with passwords redacted; editors are refused server-side.
-describe("remote CLI", () => {
-  it("runs lines for owners and admins only, confirms dangerous ones, and never keeps a password", async () => {
-    const { edge, key } = await svc.createEdge(ctx, "cli edge");
-    await startEdge(replicas[1]!.url, key);
-    await waitFor(() => owner(edge.id));
-    const { radio, nodes } = await addActiveRadio(edge.id, `sim-cli-${process.pid}`, 1);
-    const { repeater } = await reps.addRepeater(ctx, {
-      radioId: radio.id,
-      publicKey: nodes[0]!.publicKey,
-      password: SIM_ADMIN_PASSWORD,
-    });
-    const ready = await waitFor(async () => {
-      const r = await repeaterRow(repeater.id);
-      return r.status === "ready" ? r : null;
-    }, 45_000);
+  // Milestone 6: every CLI line is audited with passwords redacted; editors are refused server-side.
+  it(
+    "runs lines for owners and admins only, confirms dangerous ones, and never keeps a password",
+    inTurn,
+    async () => {
+      const ready = await repeaterRow((await hilltop()).repeaterId);
+      const repeater = { id: ready.id };
 
-    const adminId = randomUUID();
-    const editorId = randomUUID();
-    await db.insert(users).values([
-      { id: adminId, name: "Ada", email: "ada@example.com", username: "ada" },
-      { id: editorId, name: "Eddie", email: "eddie@example.com", username: "eddie" },
-    ]);
-    await db.insert(grants).values([
-      { userId: adminId, resourceType: "repeater", resourceId: repeater.id, role: "admin" },
-      { userId: editorId, resourceType: "repeater", resourceId: repeater.id, role: "editor" },
-    ]);
-    const asAdmin: svc.Ctx = { db, redis, userId: adminId, sealKey };
-    const asEditor: svc.Ctx = { db, redis, userId: editorId, sealKey };
-    const cliCommands = async () =>
-      (await db.select().from(commands).where(eq(commands.repeaterId, repeater.id))).filter(
-        (c) => c.kind === "cli",
-      );
-    const settle = (commandId: string) =>
-      waitFor(async () => {
-        const c = await commandRow(commandId);
-        return ["queued", "sent", "acked"].includes(c.status) ? null : c;
-      }, 30_000);
-
-    // Editors are refused before anything is sent, and the console is not theirs to read.
-    const before = (await cliCommands()).length;
-    await expect(cli.runCli(asEditor, repeater.id, "get tx")).rejects.toThrow(/role does not allow/);
-    await expect(cli.cliLog(asEditor, repeater.id)).rejects.toThrow(/role does not allow/);
-    expect((await cliCommands()).length).toBe(before);
-    await expect(cli.runCli(asAdmin, repeater.id, "get tx\nreboot")).rejects.toThrow(/single line/);
-
-    // A read: sent as login + the line, the reply comes back, both ends audited.
-    const read = await cli.runCli(asAdmin, repeater.id, "get tx");
-    if (read.status !== "sent") throw new Error("not sent");
-    expect(read.classification).toBe("read");
-    const readCmd = await settle(read.commandId);
-    expect(readCmd).toMatchObject({ status: "succeeded", requestedBy: adminId, priority: "interactive" });
-    expect(await cli.cliEntry(asAdmin, repeater.id, read.commandId)).toMatchObject({
-      command: "get tx",
-      reply: "> 22",
-      by: "Ada",
-    });
-
-    // What hands over or erases the repeater is the owner's alone, confirmed or not.
-    const sent = (await cliCommands()).length;
-    for (const line of ["password hunter2", " PASSWORD x", `setperm ${"ab".repeat(32)} 3`, "erase"])
-      await expect(cli.runCli(asAdmin, repeater.id, line, { confirm: ready.name })).rejects.toThrow(
-        /Only the owner can send this/,
-      );
-    // The firmware skips a tag, so a line behind one is refused for everyone, two bytes in one letter too.
-    for (const who of [asAdmin, ctx])
-      for (const line of ["ab|password hunter2", "é|erase", `zz|password ${"x".repeat(140)}`])
-        await expect(cli.runCli(who, repeater.id, line, { confirm: ready.name })).rejects.toThrow(
-          /Leave out the tag/,
+      const adminId = randomUUID();
+      const editorId = randomUUID();
+      await db.insert(users).values([
+        { id: adminId, name: "Ada", email: "ada@example.com", username: "ada" },
+        { id: editorId, name: "Eddie", email: "eddie@example.com", username: "eddie" },
+      ]);
+      await db.insert(grants).values([
+        { userId: adminId, resourceType: "repeater", resourceId: repeater.id, role: "admin" },
+        { userId: editorId, resourceType: "repeater", resourceId: repeater.id, role: "editor" },
+      ]);
+      const asAdmin: svc.Ctx = { db, redis, userId: adminId, sealKey };
+      const asEditor: svc.Ctx = { db, redis, userId: editorId, sealKey };
+      const cliCommands = async () =>
+        (await db.select().from(commands).where(eq(commands.repeaterId, repeater.id))).filter(
+          (c) => c.kind === "cli",
         );
-    // Admins may still update the firmware over the air.
-    expect(await cli.runCli(asAdmin, repeater.id, "start ota")).toMatchObject({ status: "confirm" });
-    expect((await cliCommands()).length).toBe(sent);
+      const settle = (commandId: string) =>
+        waitFor(async () => {
+          const c = await commandRow(commandId);
+          return ["queued", "sent", "acked"].includes(c.status) ? null : c;
+        }, 30_000);
 
-    // Dangerous: nothing is sent until the repeater's name is typed.
-    const ask = await cli.runCli(ctx, repeater.id, "password hunter2");
-    expect(ask).toEqual({
-      status: "confirm",
-      classification: "dangerous",
-      command: "password ••••••",
-      repeaterName: ready.name,
-    });
-    await expect(
-      cli.runCli(ctx, repeater.id, "password hunter2", { confirm: "nope" }),
-    ).resolves.toMatchObject({
-      status: "confirm",
-    });
-    const pw = await cli.runCli(ctx, repeater.id, "password hunter2", { confirm: ready.name });
-    if (pw.status !== "sent") throw new Error("not sent");
-    const pwCmd = await settle(pw.commandId);
-    expect(pwCmd.status).toBe("succeeded");
-    // The simulator echoes the new password, as the firmware does; only the redacted form is kept.
-    expect(await cli.cliEntry(asAdmin, repeater.id, pw.commandId)).toMatchObject({
-      command: "password ••••••",
-      reply: "••••••",
-    });
-    const guest = await cli.runCli(asAdmin, repeater.id, "get guest.password");
-    if (guest.status !== "sent") throw new Error("not sent");
-    await settle(guest.commandId);
-    expect((await cli.cliEntry(asAdmin, repeater.id, guest.commandId))!.reply).toBe("••••••");
+      // Editors are refused before anything is sent, and the console is not theirs to read.
+      const before = (await cliCommands()).length;
+      await expect(cli.runCli(asEditor, repeater.id, "get tx")).rejects.toThrow(/role does not allow/);
+      await expect(cli.cliLog(asEditor, repeater.id)).rejects.toThrow(/role does not allow/);
+      expect((await cliCommands()).length).toBe(before);
+      await expect(cli.runCli(asAdmin, repeater.id, "get tx\nreboot")).rejects.toThrow(/single line/);
 
-    // A set of a modeled setting is read back, so the saved settings stay true.
-    const set = await cli.runCli(asAdmin, repeater.id, "set name Hilltop CLI");
-    if (set.status !== "sent") throw new Error("not sent");
-    await settle(set.commandId);
-    const reread = await waitFor(async () => {
-      const r = await repeaterRow(repeater.id);
-      if (r.status !== "ready" || r.currentSnapshotId === ready.currentSnapshotId) return null;
-      const [snap] = await db
+      // A read: sent as login + the line, the reply comes back, both ends audited.
+      const [now] = await db
         .select()
         .from(configSnapshots)
-        .where(eq(configSnapshots.id, r.currentSnapshotId!));
-      return (snap!.config as unknown as reps.SnapshotConfig).values.name === "Hilltop CLI" ? snap : null;
-    }, 30_000);
-    expect(reread.source).toBe("read");
-    const rereadCmd = await commandRow(reread.commandId!);
-    expect((rereadCmd.operations as { command?: string }[]).map((o) => o.command).filter(Boolean)).toEqual([
-      "ver",
-      "get name",
-    ]);
+        .where(eq(configSnapshots.id, ready.currentSnapshotId!));
+      const { tx } = (now!.config as unknown as reps.SnapshotConfig).values;
+      const read = await cli.runCli(asAdmin, repeater.id, "get tx");
+      if (read.status !== "sent") throw new Error("not sent");
+      expect(read.classification).toBe("read");
+      const readCmd = await settle(read.commandId);
+      expect(readCmd).toMatchObject({ status: "succeeded", requestedBy: adminId, priority: "interactive" });
+      expect(await cli.cliEntry(asAdmin, repeater.id, read.commandId)).toMatchObject({
+        command: "get tx",
+        reply: `> ${tx}`,
+        by: "Ada",
+      });
 
-    // Every line is in the audit log, sent and finished, and the password is nowhere.
-    const events = await db
-      .select()
-      .from(auditEvents)
-      .where(eq(auditEvents.resourceId, repeater.id))
-      .orderBy(auditEvents.id);
-    const cliEvents = events.filter((e) => e.action.startsWith("cli."));
-    const byWhom = cliEvents.filter((e) => e.action === "cli.command");
-    expect(byWhom.map((e) => [e.details.command, e.actorUserId])).toEqual([
-      ["get tx", adminId],
-      ["password ••••••", ctx.userId],
-      ["get guest.password", adminId],
-      ["set name Hilltop CLI", adminId],
-    ]);
-    expect(cliEvents.filter((e) => e.action === "cli.finished")).toHaveLength(4);
-    const everything = JSON.stringify([
-      await db.select().from(commands),
-      await db.select().from(auditEvents),
-    ]);
-    expect(everything).not.toContain("hunter2");
-    expect(everything).not.toMatch(/password now/);
-    expect((await verifyAuditChain(db)).ok).toBe(true);
+      // What hands over or erases the repeater is the owner's alone, confirmed or not.
+      const sent = (await cliCommands()).length;
+      for (const line of ["password hunter2", " PASSWORD x", `setperm ${"ab".repeat(32)} 3`, "erase"])
+        await expect(cli.runCli(asAdmin, repeater.id, line, { confirm: ready.name })).rejects.toThrow(
+          /Only the owner can send this/,
+        );
+      // The firmware skips a tag, so a line behind one is refused for everyone, two bytes in one letter too.
+      for (const who of [asAdmin, ctx])
+        for (const line of ["ab|password hunter2", "é|erase", `zz|password ${"x".repeat(140)}`])
+          await expect(cli.runCli(who, repeater.id, line, { confirm: ready.name })).rejects.toThrow(
+            /Leave out the tag/,
+          );
+      // Admins may still update the firmware over the air.
+      expect(await cli.runCli(asAdmin, repeater.id, "start ota")).toMatchObject({ status: "confirm" });
+      expect((await cliCommands()).length).toBe(sent);
 
-    // Activity: the admin sees the CLI; the editor sees only their own actions and settings history.
-    const full = await auditSvc.repeaterActivity(db, {
-      repeaterId: repeater.id,
-      userId: adminId,
-      full: true,
-      kind: "cli",
-    });
-    expect(full.events).toHaveLength(8);
-    const limited = await auditSvc.repeaterActivity(db, {
-      repeaterId: repeater.id,
-      userId: editorId,
-      full: false,
-    });
-    expect(limited.events.some((e) => e.action.startsWith("cli."))).toBe(false);
+      // Dangerous: nothing is sent until the repeater's name is typed.
+      const ask = await cli.runCli(ctx, repeater.id, "password hunter2");
+      expect(ask).toEqual({
+        status: "confirm",
+        classification: "dangerous",
+        command: "password ••••••",
+        repeaterName: ready.name,
+      });
+      await expect(
+        cli.runCli(ctx, repeater.id, "password hunter2", { confirm: "nope" }),
+      ).resolves.toMatchObject({
+        status: "confirm",
+      });
+      const pw = await cli.runCli(ctx, repeater.id, "password hunter2", { confirm: ready.name });
+      if (pw.status !== "sent") throw new Error("not sent");
+      const pwCmd = await settle(pw.commandId);
+      expect(pwCmd.status).toBe("succeeded");
+      // The simulator echoes the new password, as the firmware does; only the redacted form is kept.
+      expect(await cli.cliEntry(asAdmin, repeater.id, pw.commandId)).toMatchObject({
+        command: "password ••••••",
+        reply: "••••••",
+      });
+      const guest = await cli.runCli(asAdmin, repeater.id, "get guest.password");
+      if (guest.status !== "sent") throw new Error("not sent");
+      await settle(guest.commandId);
+      expect((await cli.cliEntry(asAdmin, repeater.id, guest.commandId))!.reply).toBe("••••••");
 
-    // A burst of lines is cut off.
-    await redis.set(`atalaya:rate:cli:${adminId}`, String(cli.CLI_RATE_LIMIT), "EX", 60);
-    await expect(cli.runCli(asAdmin, repeater.id, "ver")).rejects.toThrow(/Too many/);
-  }, 180_000);
-});
+      // A set of a modeled setting is read back, so the saved settings stay true.
+      const set = await cli.runCli(asAdmin, repeater.id, "set name Hilltop CLI");
+      if (set.status !== "sent") throw new Error("not sent");
+      await settle(set.commandId);
+      const reread = await waitFor(async () => {
+        const r = await repeaterRow(repeater.id);
+        if (r.status !== "ready" || r.currentSnapshotId === ready.currentSnapshotId) return null;
+        const [snap] = await db
+          .select()
+          .from(configSnapshots)
+          .where(eq(configSnapshots.id, r.currentSnapshotId!));
+        return (snap!.config as unknown as reps.SnapshotConfig).values.name === "Hilltop CLI" ? snap : null;
+      }, 30_000);
+      expect(reread.source).toBe("read");
+      const rereadCmd = await commandRow(reread.commandId!);
+      expect((rereadCmd.operations as { command?: string }[]).map((o) => o.command).filter(Boolean)).toEqual([
+        "ver",
+        "get name",
+      ]);
 
-describe("routes to a repeater", () => {
-  it("records each path, switches to the best other one after failures, and floods when none is left", async () => {
-    const { edge, key } = await svc.createEdge(ctx, "route edge");
-    await startEdge(replicas[0]!.url, key);
-    await waitFor(() => owner(edge.id));
-    // Fixed: the seed picks the relay's one-byte path (a6), which must not be the e5 used below.
-    const seed = "sim-route";
-    const { radio, nodes } = await addActiveRadio(edge.id, seed, 2);
-    const transport = { kind: "simulated" as const, seed, repeaters: 2 };
-    // One relay away: its flooded reply teaches the radio a one-hop path.
-    const tower = nodes.find((n) => n.name === "Water Tower")!;
-    const { repeater } = await reps.addRepeater(ctx, {
-      radioId: radio.id,
-      publicKey: tower.publicKey,
-      password: SIM_ADMIN_PASSWORD,
-    });
-    const ready = await waitFor(async () => {
-      const r = await repeaterRow(repeater.id);
-      return r.status === "ready" && r.route ? r : null;
-    }, 45_000);
-    // The first command flooded; the reply taught the radio its path, used ever since.
-    const learned = ready.route!;
-    expect(learned).toEqual({ kind: "direct", hashSize: 1, path: "a6" });
-    const rows = async () => {
-      const { rows: r } = await routes.routesOf(db, { id: repeater.id, radioId: radio.id });
-      return new Map(r.map((x) => [x.routeKey, x]));
-    };
-    const learnedKey = routes.routeKey(learned);
-    expect((await rows()).get("flood")).toMatchObject({ successes: 1, failures: 0, source: "flood" });
-    expect((await rows()).get(learnedKey)!.successes).toBeGreaterThan(0);
+      // Every line is in the audit log, sent and finished, and the password is nowhere.
+      const events = await db
+        .select()
+        .from(auditEvents)
+        .where(eq(auditEvents.resourceId, repeater.id))
+        .orderBy(auditEvents.id);
+      const cliEvents = events.filter((e) => e.action.startsWith("cli."));
+      const byWhom = cliEvents.filter((e) => e.action === "cli.command");
+      expect(byWhom.map((e) => [e.details.command, e.actorUserId])).toEqual([
+        ["get tx", adminId],
+        ["password ••••••", ctx.userId],
+        ["get guest.password", adminId],
+        ["set name Hilltop CLI", adminId],
+      ]);
+      expect(cliEvents.filter((e) => e.action === "cli.finished")).toHaveLength(4);
+      const everything = JSON.stringify([
+        await db.select().from(commands),
+        await db.select().from(auditEvents),
+      ]);
+      expect(everything).not.toContain("hunter2");
+      expect(everything).not.toMatch(/password now/);
+      expect((await verifyAuditChain(db)).ok).toBe(true);
 
-    // Someone knows another way; then the relay moves, and the stored path stops arriving.
-    await routes.addRoute(ctx, repeater.id, "c3 d4");
-    setSimulatedNetwork(transport, tower.publicKey, { floodPath: "c3d4", working: ["c3d4"] });
-    const check = () => routes.testRoute(ctx, repeater.id);
-    await check();
-    await waitFor(async () => (await repeaterRow(repeater.id)).routeFailStreak === 1, 20_000);
-    expect((await repeaterRow(repeater.id)).routeNext).toBeNull();
-    await check();
-    const switched = await waitFor(async () => (await repeaterRow(repeater.id)).routeNext, 20_000);
-    expect(switched).toEqual({ kind: "direct", path: "c3d4", hashSize: 1 });
-    expect((await repeaterRow(repeater.id)).routeNextReason).toBe("failures");
+      // Activity: the admin sees the CLI; the editor sees only their own actions and settings history.
+      const full = await auditSvc.repeaterActivity(db, {
+        repeaterId: repeater.id,
+        userId: adminId,
+        full: true,
+        kind: "cli",
+      });
+      expect(full.events).toHaveLength(8);
+      const limited = await auditSvc.repeaterActivity(db, {
+        repeaterId: repeater.id,
+        userId: editorId,
+        full: false,
+      });
+      expect(limited.events.some((e) => e.action.startsWith("cli."))).toBe(false);
+      // Nothing on record is an empty list, with nobody to name.
+      const none = await auditSvc.repeaterActivity(db, {
+        repeaterId: randomUUID(),
+        userId: adminId,
+        full: true,
+      });
+      expect(none).toMatchObject({ events: [], names: new Map(), more: false });
 
-    // The next command sets it on the radio, and gets through.
-    await check();
-    const after = await waitFor(async () => {
-      const r = await repeaterRow(repeater.id);
-      return r.routeNext === null && routes.routeKey(r.route!) === "1:c3d4" ? r : null;
-    }, 20_000);
-    expect(after.routeFailStreak).toBe(0);
-    expect((await rows()).get("1:c3d4")).toMatchObject({ successes: 1, failures: 0, source: "added" });
-    expect((await rows()).get(learnedKey)!.failures).toBe(2);
-
-    // Forget the old path; then this one fails too, and with no path left the radio floods.
-    await routes.forgetRoute(ctx, repeater.id, (await rows()).get(learnedKey)!.id);
-    setSimulatedNetwork(transport, tower.publicKey, { floodPath: "e5", working: ["e5"] });
-    await check();
-    await waitFor(async () => (await repeaterRow(repeater.id)).routeFailStreak === 1, 20_000);
-    await check();
-    expect(await waitFor(async () => (await repeaterRow(repeater.id)).routeNext, 20_000)).toEqual({
-      kind: "flood",
-    });
-    await check();
-    const flooded = await waitFor(async () => {
-      const r = await repeaterRow(repeater.id);
-      return r.routeNext === null && routes.routeKey(r.route!) === "1:e5" ? r : null;
-    }, 20_000);
-    expect(flooded.routeTried).toEqual([]);
-    const final = await rows();
-    expect(final.get("flood")!.successes).toBe(2);
-    expect(final.get("1:e5")).toMatchObject({ source: "learned" });
-    expect(final.has(learnedKey)).toBe(false);
-  }, 180_000);
-
-  it("sets the radio's path hash size, and records paths at that size", async () => {
-    const { edge, key } = await svc.createEdge(ctx, "hash edge");
-    await startEdge(replicas[0]!.url, key);
-    await waitFor(() => owner(edge.id));
-    const seed = `sim-hash-${process.pid}`;
-    const { radio, nodes } = await addActiveRadio(edge.id, seed, 2);
-    const hashSize = async () => ((await radioRow(radio.id)).selfInfo as RadioInfo | null)?.pathHashSize;
-    expect(await waitFor(hashSize)).toBe(1);
-
-    // Saving it makes the edge reconnect and set it.
-    await svc.setRadioSettings(ctx, radio.id, { pathHashSize: 2 });
-    expect((await radioRow(radio.id)).settings).toEqual({ pathHashSize: 2 });
-    await waitFor(
-      async () => (await hashSize()) === 2 && (await radioRow(radio.id)).linkStatus === "connected",
-      30_000,
-    );
-
-    // A flood from the radio now teaches it a path of 2-byte hashes.
-    const tower = nodes.find((n) => n.name === "Water Tower")!;
-    const { repeater } = await reps.addRepeater(ctx, {
-      radioId: radio.id,
-      publicKey: tower.publicKey,
-      password: SIM_ADMIN_PASSWORD,
-    });
-    const ready = await waitFor(async () => {
-      const r = await repeaterRow(repeater.id);
-      return r.status === "ready" && r.route ? r : null;
-    }, 45_000);
-    expect(ready.route).toMatchObject({ kind: "direct", hashSize: 2, path: /^[0-9a-f]{4}$/ });
-    const { rows } = await routes.routesOf(db, { id: repeater.id, radioId: radio.id });
-    expect(rows.map((r) => r.routeKey)).toContain(routes.routeKey(ready.route!));
-  }, 120_000);
+      // A burst of lines is cut off.
+      await redis.set(`atalaya:rate:cli:${adminId}`, String(cli.CLI_RATE_LIMIT), "EX", 60);
+      await expect(cli.runCli(asAdmin, repeater.id, "ver")).rejects.toThrow(/Too many/);
+    },
+  );
 });
 
 describe("MQTT observers", () => {

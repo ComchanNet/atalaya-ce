@@ -108,7 +108,7 @@ export const roleLabel: Record<Role, string> = {
 /** One line per grant role, for pickers. */
 export const roleSummary: Record<GrantRole, string> = {
   admin:
-    "Everything but deleting it or taking it over: settings, radio parameters, reboot, sharing, and the CLI except password, setperm and erase.",
+    "Everything but deleting it or taking it over: settings, radio parameters, reboot, sharing, and the CLI except lines that hand it over or erase it, such as password, setperm and erase.",
   editor: "Telemetry, and settings that cannot strand a repeater.",
   viewer: "Telemetry and status only.",
 };

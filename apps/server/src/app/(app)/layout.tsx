@@ -12,12 +12,11 @@ import { requireUser } from "@/server/auth/session";
 import { rememberBrowser } from "@/server/browser";
 import { db } from "@/server/db";
 import { edgesOnline } from "@/server/gateway/bus";
+import { TRANSPORT_NAMES } from "@/lib/transport-label";
 import { pushWebConfig } from "@/server/push";
 import { browserLocale } from "@/server/locale";
 import { redis } from "@/server/redis";
 import { browserTimeZone } from "@/server/time-zone";
-
-const transportName = { usb: "USB", tcp: "TCP", simulated: "Simulated" } as const;
 
 /** Confirmed radios for the menu, with a status dot. */
 async function menuRadios(userId: string): Promise<MenuRadio[]> {
@@ -38,7 +37,7 @@ async function menuRadios(userId: string): Promise<MenuRadio[]> {
     .limit(8);
   const online = await edgesOnline(redis(), [...new Set(rows.map((r) => r.edgeId))]);
   return rows.map((r) => {
-    const kind = transportName[(r.transport as TransportConfig).kind];
+    const kind = TRANSPORT_NAMES[(r.transport as TransportConfig).kind];
     const via = `${kind} · ${r.edgeName}`;
     if (r.status === "disabled") return { ...r, tone: "offline", detail: `Disabled · ${r.edgeName}` };
     if (!online.has(r.edgeId)) return { ...r, tone: "offline", detail: `Edge offline · ${r.edgeName}` };

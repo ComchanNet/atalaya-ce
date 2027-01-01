@@ -4,6 +4,7 @@
 import { can } from "@atalaya/auth-policy";
 import type { repeaters } from "@atalaya/db";
 import { appendAuditEvent, auditEvents, commands, users, type Database } from "@atalaya/db";
+import type { PlanContext, TechnologyDefinition } from "@atalaya/driver-core";
 import type { Operation } from "@atalaya/protocol";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { ForbiddenError, requireRepeater } from "../dal";
@@ -137,7 +138,11 @@ export async function cliEntry(ctx: Ctx, repeaterId: string, commandId: string):
   return entry ?? null;
 }
 
-async function cliEntries(db: Database, where: ReturnType<typeof eq>, limit: number): Promise<CliEntry[]> {
+export async function cliEntries(
+  db: Database,
+  where: ReturnType<typeof eq>,
+  limit: number,
+): Promise<CliEntry[]> {
   const rows = await db
     .select({
       id: commands.id,
@@ -168,48 +173,11 @@ export async function onCliFinished(
   cmd: typeof commands.$inferSelect,
   rep: typeof repeaters.$inferSelect,
 ): Promise<{ reread: string[] }> {
-  const { command, reply, error } = cliLineOf(cmd);
-  const late = isLate(cmd);
-  // Run again after a failure part-way: the reply is audited once.
-  const [audited] = await db
-    .select({ id: auditEvents.id })
-    .from(auditEvents)
-    .where(
-      and(
-        eq(auditEvents.resourceType, "repeater"),
-        eq(auditEvents.resourceId, rep.id),
-        eq(auditEvents.commandId, cmd.id),
-        eq(auditEvents.action, "cli.finished"),
-        ...(late ? [sql`${auditEvents.details} @> '{"late":true}'::jsonb`] : []),
-      ),
-    )
-    .limit(1);
-  if (!audited)
-    await appendAuditEvent(db, {
-      actorKind: "system",
-      action: "cli.finished",
-      resourceType: "repeater",
-      resourceId: rep.id,
-      commandId: cmd.id,
-      details: {
-        command,
-        requestedBy: cmd.requestedBy,
-        status: cmd.status,
-        ...(late ? { late: true } : {}),
-        ...(reply !== null ? { reply: reply.slice(0, 500) } : {}),
-        ...(error ? { error: error.slice(0, 500) } : {}),
-      },
-    });
+  const command = await auditCliReply(db, cmd, { resourceType: "repeater", resourceId: rep.id });
   if (cmd.status !== "succeeded") return { reread: [] };
   const driver = definitions.get(rep.technology);
   const plan = planContext(rep);
-  const readable = new Set(
-    driver
-      .configFields(plan)
-      .filter((f) => !f.writeOnly)
-      .map((f) => f.key),
-  );
-  const fields = driver.cliTouches(command, plan).filter((k) => readable.has(k));
+  const fields = readableTouched(driver, command, plan);
   if (!fields.length) return { reread: [] };
   const issued = await commandRepeater({ db, redis, userId: rep.ownerId }, rep, {
     kind: "config.read",
@@ -220,4 +188,55 @@ export async function onCliFinished(
   }).catch(() => undefined);
   // Not issued (the radio was disabled, say): nothing is being read.
   return { reread: issued ? fields : [] };
+}
+
+/** The settings a line may have changed that can be read back. */
+export function readableTouched(driver: TechnologyDefinition, command: string, plan: PlanContext): string[] {
+  const readable = new Set(
+    driver
+      .configFields(plan)
+      .filter((f) => !f.writeOnly)
+      .map((f) => f.key),
+  );
+  return driver.cliTouches(command, plan).filter((k) => readable.has(k));
+}
+
+/** Records a console line's reply in the audit log, once. Returns the line. */
+export async function auditCliReply(
+  db: Database,
+  cmd: typeof commands.$inferSelect,
+  on: { resourceType: "repeater" | "radio"; resourceId: string },
+): Promise<string> {
+  const { command, reply, error } = cliLineOf(cmd);
+  const late = isLate(cmd);
+  // Run again after a failure part-way: the reply is audited once.
+  const [audited] = await db
+    .select({ id: auditEvents.id })
+    .from(auditEvents)
+    .where(
+      and(
+        eq(auditEvents.resourceType, on.resourceType),
+        eq(auditEvents.resourceId, on.resourceId),
+        eq(auditEvents.commandId, cmd.id),
+        eq(auditEvents.action, "cli.finished"),
+        ...(late ? [sql`${auditEvents.details} @> '{"late":true}'::jsonb`] : []),
+      ),
+    )
+    .limit(1);
+  if (!audited)
+    await appendAuditEvent(db, {
+      actorKind: "system",
+      action: "cli.finished",
+      ...on,
+      commandId: cmd.id,
+      details: {
+        command,
+        requestedBy: cmd.requestedBy,
+        status: cmd.status,
+        ...(late ? { late: true } : {}),
+        ...(reply !== null ? { reply: reply.slice(0, 500) } : {}),
+        ...(error ? { error: error.slice(0, 500) } : {}),
+      },
+    });
+  return command;
 }

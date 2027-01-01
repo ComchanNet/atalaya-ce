@@ -27,6 +27,7 @@ export function describeContacts(c: RadioContacts): { ok: boolean; text: string 
   const size = c.max ? ` (up to ${c.max})` : "";
   const what = `Contacts: ${adds}${full}${size}.`;
   if (c.policy === "applied") return { ok: true, text: what };
+  if (c.policy === "device") return { ok: true, text: `${what} Set on the device.` };
   if (c.policy === "unsupported")
     return {
       ok: false,

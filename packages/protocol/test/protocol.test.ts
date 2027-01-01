@@ -5,7 +5,9 @@ import {
   decodeFromEdge,
   decodeFromServer,
   EDGE_KEY_PATTERN,
+  type EdgeDevice,
   encode,
+  FIRMWARE_EDGE_PROTOCOL_VERSION,
   MAX_FRAME_BYTES,
   observerRegionSchema,
   ProtocolError,
@@ -64,6 +66,41 @@ describe("protocol codec", () => {
     const tampered = frame.replace('"role":"admin"', '"role":"admin","password":"hunter2"');
     const msg = decodeFromServer(tampered);
     expect(JSON.stringify(msg)).not.toContain("hunter2");
+  });
+
+  it("takes what a device says about itself, features it does not know included", () => {
+    const device: EdgeDevice = {
+      kind: "firmware",
+      role: "companion",
+      board: "Heltec V4",
+      features: ["nodes", "something-newer"],
+      observer: {
+        maxBrokers: 5,
+        maxUrlBytes: 63,
+        maxUsernameBytes: 31,
+        maxPasswordBytes: 63,
+        maxAudienceBytes: 63,
+      },
+      maxFrameBytes: 16_384,
+      maxOperations: 32,
+      radio: { publicKey: "a".repeat(64), name: "Ridge" },
+    };
+    const hello = {
+      protocolVersion: FIRMWARE_EDGE_PROTOCOL_VERSION,
+      agentVersion: "1.19.0",
+      technologies: ["meshcore" as const],
+      serialPorts: [],
+      radioSetVersion: 0,
+    };
+    const msg = decodeFromEdge(encode("hello", { ...hello, device }));
+    expect(msg.type === "hello" && msg.payload.device).toEqual(device);
+    // An edge on a computer has none.
+    const plain = decodeFromEdge(encode("hello", hello));
+    expect(plain.type === "hello" && plain.payload.device).toBeUndefined();
+    for (const bad of [{ maxFrameBytes: 100 }, { maxFrameBytes: MAX_FRAME_BYTES + 1 }, { maxOperations: 0 }])
+      expect(() => decodeFromEdge(encode("hello", { ...hello, device: { ...device, ...bad } }))).toThrow(
+        /invalid hello: device/,
+      );
   });
 
   it("matches the edge key format", () => {

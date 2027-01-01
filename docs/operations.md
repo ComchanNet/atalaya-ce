@@ -135,6 +135,11 @@ CALL refresh_continuous_aggregate('telemetry_daily', now() - INTERVAL '380 days'
 - Pass WebSocket upgrades on `/api/edge/v1/ws`, and allow idle connections of at least 60
   seconds. Edges and the server ping every 25 seconds.
 - `/api/events` is a server-sent event stream: turn off response buffering for it.
+- `/api/edge/v1/firmware/…` serves edges the firmware file they are to install, up to 8 MB, and
+  `/api/radios/…/firmware` takes uploads of that size.
+- Atalaya itself connects to `api.github.com` and `github.com` when someone looks for firmware to install
+  on a radio (GitHub redirects downloads to `release-assets.githubusercontent.com`). Without that, uploading a
+  file still works.
 - Sticky sessions are not needed. Any replica can serve any request, and commands reach an edge
   through Redis whichever replica holds its connection.
 - Health check: `GET /api/health` returns 200 when PostgreSQL and Redis answer, and 503
@@ -280,11 +285,12 @@ repeaters or which radios to use.
    working with the previous release's code, so old and new replicas can run side by side during
    the roll. A release that cannot do this says so and needs a short stop instead.
 5. Upgrade edges afterwards. The server accepts edges from protocol version 2 up to its own, and
-   refuses others; a refused edge stops trying until it is restarted. **Connected radios** marks
+   refuses others; a refused edge tries again every hour, or when it is restarted. **Connected radios** marks
    edges that are out of date or refused, and an edge's page says what it lacks. An edge that is not
    marked can stay as it is, though its release may be older. To upgrade an edge, pull the image and
    re-create the container (see the [Raspberry Pi guide](edge-raspberry-pi.md#upgrading)); a plain
-   `docker restart` keeps the old image.
+   `docker restart` keeps the old image. An edge in a MeshCore device's firmware is never marked out of
+   date; to upgrade it, install newer firmware on the device.
 
 Rolling back: start the previous image. If the release had a migration, restore the database from
 just before the upgrade first.

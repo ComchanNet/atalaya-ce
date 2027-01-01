@@ -25,7 +25,7 @@ import { startTestDatabase } from "@atalaya/db/testing";
 import {
   EDGE_WS_PATH,
   encode,
-  PROTOCOL_VERSION,
+  COMPUTER_EDGE_PROTOCOL_VERSION,
   type MessageType,
   type OperationResult,
   type Payload,
@@ -105,7 +105,7 @@ async function connect(key: string, edgeId: string) {
   await new Promise<void>((resolve) => ws.on("open", () => resolve()));
   const send = <T extends MessageType>(type: T, payload: Payload<T>) => ws.send(encode(type, payload));
   send("hello", {
-    protocolVersion: PROTOCOL_VERSION,
+    protocolVersion: COMPUTER_EDGE_PROTOCOL_VERSION,
     agentVersion: "test",
     technologies: ["meshcore"],
     serialPorts: [],

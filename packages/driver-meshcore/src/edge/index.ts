@@ -13,6 +13,8 @@ function connection(transport: TransportConfig) {
       return new TcpCompanion(transport.host, transport.port);
     case "simulated":
       return new SimulatedCompanion(transport);
+    case "onboard":
+      throw new Error("This edge has no radio of its own.");
   }
 }
 
@@ -49,7 +51,9 @@ export {
   SIM_ADMIN_PASSWORD,
   SimulatedCompanion,
   simulateAdvert,
+  simulateInstall,
   simulateNeighbourHeard,
+  simulateNewer,
   simulatedSigningKey,
   simulateRadio,
   simulateSigning,

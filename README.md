@@ -40,6 +40,18 @@ confirm it to keep it connected. One edge can run several radios.
   the container and add the `dialout` group (see the commented `devices:` lines in
   `docker/compose.yaml`). Prefer the stable `/dev/serial/by-id/...` path.
 - **TCP**: a companion radio with Wi-Fi firmware, by host and port (MeshCore's default is 5000).
+
+  A radio attached either way whose firmware takes CLI commands from the app (companion protocol 14 or
+  later) also shows its own status, settings, CLI and a restart on the edge's page.
+
+  A radio on USB can also get new firmware from there: a MeshCore or MeshCore observer release, or a file
+  you upload, for ESP32 and nRF52 boards. The edge needs all of `/dev` for nRF52 boards, as in the
+  `docker run` line that the page gives you: they come back as another USB device while they are updated.
+
+- **On a MeshCore device**: companion firmware with the Atalaya edge built in needs no computer next to
+  it. Pick **On a MeshCore device** when you create the edge, and type the lines it shows on the device's
+  console. The radio attaches itself, and the edge's page has the device's own status, settings,
+  CLI and restart. If you had it on another edge, the page offers to move it, with its repeaters.
 - **Simulated**: the compose stack enables simulated radios (`ATALAYA_DEV_RADIOS`), so you can try
   everything without hardware. Their repeaters' admin password is `password`; the third one runs
   firmware that is too old, on purpose.
@@ -83,8 +95,8 @@ and every five minutes, and each run happens once whichever replica picks it up.
 Owners and Admins of a repeater get a **CLI** tab: one line at a time, sent through the owner's
 radio after a blank-password admin login. Editors and Viewers are refused by the server, not just
 hidden from the tab. Dangerous lines (`reboot`, `password`, `set radio`, `set tx`, `setperm`, …) are
-sent only after the repeater's name is typed. `password`, `setperm` and `erase` are for the owner
-alone, because taking an Admin's access away would not undo them. Each line is audited when it is
+sent only after the repeater's name is typed. `password`, `setperm`, `erase`, and `set` of `prv.key`,
+`web.password` or `atalaya.*` are for the owner alone, because taking an Admin's access away would not undo them. Each line is audited when it is
 sent and when it finishes; passwords are replaced by `••••••` in the stored line, the stored reply
 and the audit entry. A `set` of a setting Atalaya tracks is read back from the repeater afterwards.
 
@@ -97,9 +109,10 @@ the whole hash chain every night and on demand, and lists account events.
 A companion radio can also be an observer: it publishes every packet it hears to MQTT brokers, in
 the format MeshCore's packet-capture observers use, so services such as
 CoreScope can map the mesh, for example through
-[meshcore-mqtt-broker](https://github.com/Dhovin/meshcore-mqtt-broker). Add brokers once under
-**Settings → MQTT brokers**, then on the edge's page give each radio a region (a three-letter
-airport code, or `TEST`) and tick the brokers it publishes to. The edge publishes to
+[meshcore-mqtt-broker](https://github.com/Dhovin/meshcore-mqtt-broker). On the edge's page give each
+radio a region (a three-letter airport code, or `TEST`) and pick a known service: the presets of the
+MeshCore observer firmware. Add your own brokers once under **Settings → MQTT brokers**, then tick the
+ones each radio publishes to. The edge publishes to
 `meshcore/<REGION>/<RADIO KEY>/packets`, `…/raw` and a retained `…/status` (online, or offline as the
 last will), and the page shows each broker's state.
 
@@ -119,7 +132,7 @@ username or email; a site admin creates accounts. Roles:
 | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Viewer | See status and telemetry                                                                                                                                                                            |
 | Editor | Also see and re-read settings, change safe settings, send an advert                                                                                                                                 |
-| Admin  | Also change settings that can cut a repeater off (radio parameters, TX power, repeating, flood hops), reboot, use the CLI except `password`, `setperm` and `erase`, see all history, manage sharing |
+| Admin  | Also change settings that can cut a repeater off (radio parameters, TX power, repeating, flood hops), reboot, use the CLI except the lines only the owner can send, see all history, manage sharing |
 | Owner  | Everything, including enrolling, moving, removing and deleting; never a grant                                                                                                                       |
 
 A repeater's role is the higher of its own grant and its property's. **Access Sharing** lists what

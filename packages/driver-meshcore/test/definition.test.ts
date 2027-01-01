@@ -455,6 +455,39 @@ describe("MeshCore safety", () => {
     expect(meshcore.redactResult({ kind: "cli", command: "get name" }, plain)).toBe(plain);
   });
 
+  it.each([
+    "guest.password",
+    "ro.password",
+    "web.password",
+    "prv.key",
+    "bridge.secret",
+    "wifi.pwd",
+    "alert.psk",
+    // Older observer firmware, with one broker.
+    "mqtt.password",
+    "mqtt1.password",
+    "mqtt6.token",
+    "atalaya.key",
+  ])("redacts %s, set or read back", (name) => {
+    const set: Operation = { kind: "cli", command: `set ${name} hunter2 and more` };
+    expect(meshcore.redact(set)).toEqual({ kind: "cli", command: `set ${name} ••••••` });
+    expect(meshcore.redact({ kind: "cli", command: ` SET  ${name} hunter2` })).toMatchObject({
+      command: ` SET  ${name} ••••••`,
+    });
+    const reply = { index: 1, ok: true, data: "> hunter2", durationMs: 40 };
+    for (const command of [`get ${name}`, `set ${name} ••••••`])
+      expect(meshcore.redactResult({ kind: "cli", command }, reply).data).toBe("••••••");
+  });
+
+  it("leaves the settings next to the secret ones readable", () => {
+    const reply = { index: 1, ok: true, data: "> Ridge", durationMs: 40 };
+    for (const name of ["wifi.ssid", "mqtt1.preset", "mqtt1.username", "atalaya.url", "alert.region"]) {
+      const op: Operation = { kind: "cli", command: `set ${name} Ridge` };
+      expect(meshcore.redact(op)).toBe(op);
+      expect(meshcore.redactResult({ kind: "cli", command: `get ${name}` }, reply)).toBe(reply);
+    }
+  });
+
   it("knows which settings a CLI set changes", () => {
     expect(meshcore.cliTouches("set tx 20", { firmware: "1.19.0" })).toEqual(["tx"]);
     expect(meshcore.cliTouches("SET radio 869.5,250,11,5", { firmware: "1.19.0" }).sort()).toEqual([
@@ -474,6 +507,8 @@ describe("MeshCore safety", () => {
     expect(meshcore.classifyCli("advert")).toBe("write");
     expect(meshcore.classifyCli("set radio 869.5,250,11,5")).toBe("dangerous");
     expect(meshcore.classifyCli("reboot")).toBe("dangerous");
+    expect(meshcore.classifyCli("set atalaya.url https://atalaya.example.org")).toBe("dangerous");
+    expect(meshcore.classifyCli("get atalaya.url")).toBe("read");
   });
 
   it("knows the lines that change who controls a repeater, or erase it", () => {
@@ -485,9 +520,21 @@ describe("MeshCore safety", () => {
       "SETPERM",
       "erase",
       "erase all",
+      `set prv.key ${"ab".repeat(64)}`,
+      "set web.password x",
+      "SET atalaya.url https://atalaya.example.org",
+      "set atalaya.key x",
     ])
       expect([line, meshcore.controlsNode(line)]).toEqual([line, true]);
-    for (const line of ["start ota", "reboot", "set guest.password x", "get acl", "set radio 869.5,250,11,5"])
+    for (const line of [
+      "start ota",
+      "reboot",
+      "set guest.password x",
+      "set wifi.pwd x",
+      "get atalaya.url",
+      "get acl",
+      "set radio 869.5,250,11,5",
+    ])
       expect([line, meshcore.controlsNode(line)]).toEqual([line, false]);
   });
 
@@ -505,6 +552,7 @@ describe("MeshCore safety", () => {
       expect(meshcore.repeatable(op)).toBe(true);
     for (const op of [
       { kind: "reboot" },
+      { kind: "update" },
       { kind: "cli", command: "reboot" },
       { kind: "cli", command: " Erase" },
       { kind: "cli", command: "start ota" },
@@ -711,5 +759,88 @@ describe("MeshCore region scopes", () => {
     expect(meshcore.cliTouches("region denyf uk")).toEqual(["regions"]);
     expect(meshcore.cliTouches("region default uk")).toEqual(["region.default", "regions"]);
     expect(meshcore.cliTouches("region")).toEqual([]);
+  });
+});
+
+describe("a device that runs the edge itself", () => {
+  const ctx = { product: "radio", firmware: "v1.19.0-observer", board: "Heltec V4 OLED" } as const;
+
+  it("reads its own settings without a login", () => {
+    const ops = meshcore.planConfigRead(ctx);
+    const lines = ops.map((o) => (o.kind === "cli" ? o.command : o.kind));
+    expect(lines.slice(0, 2)).toEqual(["ver", "board"]);
+    expect(lines).toEqual(expect.arrayContaining(["gps", "get tz.offset", "get radio", "get wifi.ssid"]));
+    expect(lines).not.toContain("get wifi.pwd");
+    expect(lines).not.toContain("get repeat");
+    expect(meshcore.planTelemetryCollect(ctx)).toEqual([{ kind: "status" }]);
+    // A repeater's are as before.
+    expect(meshcore.planConfigRead({ firmware: "1.19.0" })[0]).toEqual({ kind: "login", role: "admin" });
+    expect(meshcore.configFields({ firmware: "1.19.0" }).map((f) => f.key)).not.toContain("wifi.ssid");
+  });
+
+  it("asks for the front end only on boards that have one", () => {
+    const keys = (board: string) => meshcore.configFields({ ...ctx, board }).map((f) => f.key);
+    expect(keys("Heltec V4 OLED")).toContain("radio.fem.rxgain");
+    expect(keys("Heltec V3")).not.toContain("radio.fem.rxgain");
+  });
+
+  it("understands the console's own words for a setting", () => {
+    const ops = meshcore.planConfigRead({ ...ctx, fields: ["gps", "tz.offset", "radio.fem.rxgain"] });
+    const replies: Record<string, string> = {
+      ver: "v1.19.0 (Build: today)",
+      gps: "> on, active, fix, 7 sats",
+      "get tz.offset": "> -3.50",
+      "get radio.fem.rxgain": "Error: unsupported",
+    };
+    const read = (over: Record<string, string> = {}) =>
+      meshcore.parseConfigRead(
+        ops,
+        ops.map((o, index) => ({
+          index,
+          ok: true,
+          durationMs: 1,
+          data: { ...replies, ...over }[o.kind === "cli" ? o.command : ""]!,
+        })),
+        ctx,
+      );
+    expect(read()).toMatchObject({
+      values: { gps: true, "tz.offset": -3.5 },
+      fields: { "radio.fem.rxgain": { status: "unsupported" } },
+    });
+    expect(read({ gps: "Error, gps provider not found" }).fields.gps!.status).toBe("unsupported");
+  });
+
+  it("sets Wi-Fi and GPS, and hides the password", () => {
+    const changes = meshcore.diffConfig(
+      { gps: false, "wifi.ssid": "home" },
+      { gps: true, "wifi.ssid": "barn", "wifi.pwd": "secret pass" },
+      ctx,
+    );
+    const ops = meshcore.planApplyAndVerify(changes, { gps: false, "wifi.ssid": "home" }, ctx);
+    const lines = ops.map((o) => (o.kind === "cli" ? o.command : o.kind));
+    expect(lines).toEqual([
+      "gps on",
+      "set wifi.ssid barn",
+      "set wifi.pwd secret pass",
+      "gps",
+      "get wifi.ssid",
+    ]);
+    expect(JSON.stringify(ops.map((o) => meshcore.redact(o)))).not.toContain("secret pass");
+  });
+
+  it("asks before a line that can cut the device off", () => {
+    for (const line of [
+      "set wifi.ssid x",
+      "set wifi.pwd x",
+      "set wifi.clear",
+      "set radio 1,2,3,4",
+      "reboot",
+      "poweroff",
+    ])
+      expect([line, meshcore.classifyCli(line, ctx)]).toEqual([line, "dangerous"]);
+    for (const line of ["gps", "memory", "get wifi.status", "ver", "ota check"])
+      expect([line, meshcore.classifyCli(line, ctx)]).toEqual([line, "read"]);
+    expect(meshcore.classifyCli("gps on", ctx)).toBe("write");
+    expect(meshcore.cliTouches("gps on", ctx)).toEqual(["gps"]);
   });
 });

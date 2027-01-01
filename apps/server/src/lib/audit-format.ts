@@ -36,6 +36,12 @@ const actionLabel: Record<string, string> = {
   "repeater.route_forgotten": "Path forgotten",
   "radio.settings_changed": "Radio settings changed",
   "radio.observer_changed": "Observer changed",
+  "radio.connection_changed": "Radio connection changed",
+  "radio.attached": "Device radio attached",
+  "radio.reboot": "Device restart sent",
+  "radio.update": "Firmware update sent",
+  "radio.firmware_install": "Firmware install sent",
+  "radio.moved": "Radio moved to its own edge",
   "broker.created": "MQTT broker added",
   "broker.changed": "MQTT broker changed",
   "broker.removed": "MQTT broker removed",
@@ -96,6 +102,10 @@ export function summaryOf(e: AuditLike, names: Map<string, string>): string {
     case "repeater.route_chosen":
     case "repeater.route_forgotten":
       return routeWords(d.route);
+    case "radio.update":
+      return `${str(d.from)} → ${str(d.to)}`;
+    case "radio.firmware_install":
+      return `${str(d.file)}${d.source === "upload" ? " · uploaded" : ""}`;
     case "radio.settings_changed":
       return d.pathHashSize ? `Path hash size ${Number(d.pathHashSize)}-byte` : "";
     case "radio.observer_changed":

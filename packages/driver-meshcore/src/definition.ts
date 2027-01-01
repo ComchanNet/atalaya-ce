@@ -19,7 +19,6 @@ import {
   classifyReply,
   cliName,
   COMPANION_FIRMWARE,
-  FIELD_BY_KEY,
   FIELDS,
   fitsBoard,
   ReadError,
@@ -27,8 +26,13 @@ import {
   stripReplyPrefix,
   type FieldSpec,
 } from "./cli-table";
+import { COMPANION_FIELDS } from "./companion-table";
 
 type CliOp = Extract<Operation, { kind: "cli" }>;
+
+/** The settings of what is managed: a repeater, or the edge's own radio. */
+const fieldsOf = (ctx?: PlanContext) => (ctx?.product === "radio" ? COMPANION_FIELDS : FIELDS);
+const fieldOf = (key: string, ctx?: PlanContext) => fieldsOf(ctx).find((f) => f.key === key);
 
 const describe = (f: FieldSpec): ConfigFieldDescriptor => {
   const {
@@ -60,6 +64,8 @@ function byCommand(fields: FieldSpec[], ctx: PlanContext = {}): Map<string, Fiel
 }
 
 const login: Operation = { kind: "login", role: "admin" };
+/** The edge's own radio is not logged in to. */
+const loginFor = (ctx?: PlanContext): Operation[] => (ctx?.product === "radio" ? [] : [login]);
 
 /** The command that reads a field under one of its CLI names. */
 const readCommand = (f: FieldSpec, name: string) => f.read ?? `get ${name}`;
@@ -132,24 +138,42 @@ const TELEMETRY_KEYS: Record<string, keyof Omit<NormalizedTelemetry, "extra">> =
 // CLI commands by risk. Anything not listed as read or dangerous is a write.
 const READ_COMMANDS =
   /^(ver|board|clock|powersaving|neighbors|neighbours|stats-core|stats-radio|stats-packets|get\s+\S+|region(\s+(home|default))?|region\s+(get|list)\s+\S+)$/i;
-/** Commands whose replies can carry a secret: the new password is echoed, or read back. */
-const SECRET_REPLY = /^(password\b|(get|set)\s+guest\.password\b)/i;
+/**
+ * Settings that hold a secret. All but `guest.password` are in newer or observer firmware only, or
+ * read back over the serial port only, and none has a field of its own.
+ */
+const SECRET_SETTINGS =
+  "(?:(?:guest|ro|web)\\.password|prv\\.key|bridge\\.secret|wifi\\.pwd|alert\\.psk|mqtt\\d*\\.(?:password|token)|atalaya\\.key|pin)";
+const SECRET_SET = new RegExp(`^(\\s*set\\s+${SECRET_SETTINGS}\\s+).+$`, "i");
+/**
+ * Commands whose replies can carry a secret: the new password is echoed, or read back. The firmware
+ * compares only the start of the name, so nothing is said about what follows it.
+ */
+const SECRET_REPLY = new RegExp(`^(password\\b|(get|set)\\s+${SECRET_SETTINGS})`, "i");
 /**
  * Never sent twice: a repeater rebooting or erasing does not reply, so no reply does not mean it
  * did not happen.
  */
 const NOT_REPEATED = /^(reboot|erase|start\s+ota)\b/i;
 const DANGEROUS_COMMANDS =
-  /^(reboot|erase|start\s+ota|password\b|setperm\b|set\s+(freq|bw|sf|cr)\b|clear\s+stats|region\s+load\b)/i;
+  /^(reboot|erase|start\s+ota|password\b|setperm\b|set\s+(freq|bw|sf|cr|prv\.key|web\.password|atalaya\.\w+)\b|clear\s+stats|region\s+load\b)/i;
 /**
- * Lines that change the admin password or the access list, or erase the repeater. Matched by how they
- * start, since the firmware compares only that for some commands.
+ * Lines that change the admin password or the access list, or erase the repeater; that give it
+ * another identity, or its web page another password; or that point a device at another Atalaya.
+ * Matched by how they start, since the firmware compares only that for some commands.
  */
-const CONTROL_COMMANDS = /^(password|setperm|erase)/i;
+const CONTROL_COMMANDS = /^(password|setperm|erase|set\s+(prv\.key|web\.password|atalaya\.))/i;
 /** Settings the form asks to confirm, by CLI name: `set` lines for them are as dangerous. */
-const DANGEROUS_SETTINGS = new Set(
-  FIELDS.filter((f) => f.danger === "dangerous").flatMap((f) => f.names.map((n) => n.name.toLowerCase())),
-);
+const dangerousSettings = (fields: FieldSpec[]) =>
+  new Set(
+    fields.filter((f) => f.danger === "dangerous").flatMap((f) => f.names.map((n) => n.name.toLowerCase())),
+  );
+const DANGEROUS_SETTINGS = dangerousSettings(FIELDS);
+/** On the edge's own radio, others can cut its connection to Atalaya too. */
+const DANGEROUS_ON_RADIO = new Set([...dangerousSettings(COMPANION_FIELDS), "wifi.clear", "wifi.enabled"]);
+const READ_ON_RADIO = /^(memory|gps|ota\s+check)$/i;
+/** Turned off, it needs someone to go there and turn it on. */
+const DANGEROUS_LINE_ON_RADIO = /^(poweroff|shutdown)\b/i;
 
 export const meshcore: TechnologyDefinition = {
   id: "meshcore",
@@ -163,12 +187,14 @@ export const meshcore: TechnologyDefinition = {
   },
 
   configFields(ctx?: PlanContext) {
-    return FIELDS.filter((f) => cliName(f, ctx?.firmware, ctx?.board)).map(describe);
+    return fieldsOf(ctx)
+      .filter((f) => cliName(f, ctx?.firmware, ctx?.board))
+      .map(describe);
   },
 
   planConfigRead(ctx = {}) {
-    const wanted = FIELDS.filter((f) => !f.writeOnly && (!ctx.fields || ctx.fields.includes(f.key)));
-    const ops: Operation[] = [login, { kind: "cli", command: "ver", expect: "value" }];
+    const wanted = fieldsOf(ctx).filter((f) => !f.writeOnly && (!ctx.fields || ctx.fields.includes(f.key)));
+    const ops: Operation[] = [...loginFor(ctx), { kind: "cli", command: "ver", expect: "value" }];
     // A full read asks the board too: it decides which board-only settings to read next time, or
     // straight after this read when they were not known yet.
     if (!ctx.fields) ops.push({ kind: "cli", command: "board", expect: "value", optional: true });
@@ -190,7 +216,7 @@ export const meshcore: TechnologyDefinition = {
     const resultAt = new Map(results.map((r) => [r.index, r]));
     // Which fields each `get` addressed. The read may have been planned for other firmware than
     // the repeater reports, so match on the names the plan used.
-    const readable = FIELDS.filter((f) => !f.writeOnly);
+    const readable = fieldsOf(ctx).filter((f) => !f.writeOnly);
     const commands = new Map<string, FieldSpec[]>();
     for (const f of readable)
       for (const n of f.names) {
@@ -245,10 +271,10 @@ export const meshcore: TechnologyDefinition = {
     } satisfies ConfigReadResult;
   },
 
-  diffConfig(current, desired) {
+  diffConfig(current, desired, ctx) {
     const changes: ConfigChange[] = [];
     for (const [key, to] of Object.entries(desired)) {
-      const f = FIELD_BY_KEY.get(key);
+      const f = fieldOf(key, ctx);
       if (!f) continue;
       if (!f.writeOnly && sameConfigValue(current[key], to)) continue;
       changes.push({ key, from: f.writeOnly ? undefined : current[key], to });
@@ -257,8 +283,8 @@ export const meshcore: TechnologyDefinition = {
   },
 
   planConfigApply(changes, current, ctx = {}) {
-    const ops: Operation[] = [login];
-    const touched = changes.map((c) => FIELD_BY_KEY.get(c.key)).filter((f): f is FieldSpec => !!f);
+    const ops: Operation[] = loginFor(ctx);
+    const touched = changes.map((c) => fieldOf(c.key, ctx)).filter((f): f is FieldSpec => !!f);
     const after = { ...current, ...Object.fromEntries(changes.map((c) => [c.key, c.to])) };
     for (const [name, specs] of byCommand(touched, ctx)) {
       if (specs.some((f) => f.write)) {
@@ -269,9 +295,9 @@ export const meshcore: TechnologyDefinition = {
         }
       } else if (specs.some((f) => f.part !== undefined)) {
         // A shared command needs all its parts: changed ones from `changes`, the rest from `current`.
-        const all = FIELDS.filter((f) => cliName(f, ctx.firmware, ctx.board) === name).sort(
-          (a, b) => (a.part ?? 0) - (b.part ?? 0),
-        );
+        const all = fieldsOf(ctx)
+          .filter((f) => cliName(f, ctx.firmware, ctx.board) === name)
+          .sort((a, b) => (a.part ?? 0) - (b.part ?? 0));
         const parts = all.map((f) => {
           const v = changes.find((c) => c.key === f.key)?.to ?? current[f.key];
           if (v === undefined)
@@ -295,9 +321,7 @@ export const meshcore: TechnologyDefinition = {
   },
 
   planVerify(changes, ctx = {}) {
-    const fields = [
-      ...new Set(changes.flatMap((c) => [c.key, ...(FIELD_BY_KEY.get(c.key)?.alsoRead ?? [])])),
-    ];
+    const fields = [...new Set(changes.flatMap((c) => [c.key, ...(fieldOf(c.key, ctx)?.alsoRead ?? [])]))];
     return meshcore
       .planConfigRead({ ...ctx, fields })
       .filter((op) => !(op.kind === "cli" && op.command === "ver"));
@@ -317,7 +341,7 @@ export const meshcore: TechnologyDefinition = {
       if (op.kind !== "cli") return;
       const name = op.command.match(/^set\s+(\S+)\s/)?.[1];
       const carried = changes.filter((c) => {
-        const f = FIELD_BY_KEY.get(c.key);
+        const f = fieldOf(c.key, ctx);
         if (!f) return false;
         return f.writes ? f.writes.test(op.command) : !!name && cliName(f, ctx.firmware, ctx.board) === name;
       });
@@ -338,7 +362,7 @@ export const meshcore: TechnologyDefinition = {
       for (const c of carried) {
         // A setting sent as several commands failed if any of them did: keep the first failure.
         if (setResult.get(c.key)?.ok === false) continue;
-        const f = FIELD_BY_KEY.get(c.key)!;
+        const f = fieldOf(c.key, ctx)!;
         setResult.set(
           c.key,
           !state.ok && f.writes
@@ -350,7 +374,7 @@ export const meshcore: TechnologyDefinition = {
     const verified = meshcore.parseConfigRead(operations, results, ctx);
     const outcomes: ApplyResult["outcomes"] = {};
     for (const c of changes) {
-      const f = FIELD_BY_KEY.get(c.key);
+      const f = fieldOf(c.key, ctx);
       const set = setResult.get(c.key) ?? { ok: false, detail: "Not sent." };
       if (!set.ok) {
         outcomes[c.key] = { outcome: "failed", ...(set.detail ? { detail: set.detail } : {}) };
@@ -374,7 +398,8 @@ export const meshcore: TechnologyDefinition = {
     return [{ kind: "enrol" }];
   },
 
-  planTelemetryCollect() {
+  planTelemetryCollect(ctx) {
+    if (ctx?.product === "radio") return [{ kind: "status" }];
     return [login, { kind: "status" }, { kind: "telemetry" }];
   },
 
@@ -402,10 +427,11 @@ export const meshcore: TechnologyDefinition = {
   },
 
   redact(op) {
+    if (op.kind === "flash" && op.wifi) return { ...op, wifi: { ...op.wifi, password: REDACTED } };
     if (op.kind !== "cli") return op;
     const redacted = op.command
       .replace(/^(\s*password\s+).+$/i, `$1${REDACTED}`)
-      .replace(/^(\s*set\s+guest\.password\s+).+$/i, `$1${REDACTED}`);
+      .replace(SECRET_SET, `$1${REDACTED}`);
     return redacted === op.command ? op : ({ ...op, command: redacted } satisfies CliOp);
   },
 
@@ -429,18 +455,18 @@ export const meshcore: TechnologyDefinition = {
 
   cliTouches(command, ctx = {}) {
     const c = command.trim();
-    const written = FIELDS.filter((f) => f.writes?.test(c) && cliName(f, ctx.firmware, ctx.board));
+    const written = fieldsOf(ctx).filter((f) => f.writes?.test(c) && cliName(f, ctx.firmware, ctx.board));
     if (written.length) return [...new Set(written.flatMap((f) => [f.key, ...(f.alsoRead ?? [])]))];
     const m = c.match(/^set\s+(\S+)/i);
     if (!m) return [];
     const name = m[1]!.toLowerCase();
-    return [...byCommand(FIELDS, ctx).entries()]
+    return [...byCommand(fieldsOf(ctx), ctx).entries()]
       .filter(([n]) => n.toLowerCase() === name)
       .flatMap(([, fs]) => fs.map((f) => f.key));
   },
 
   repeatable(op) {
-    if (op.kind === "reboot") return false;
+    if (op.kind === "reboot" || op.kind === "update" || op.kind === "flash") return false;
     return op.kind !== "cli" || !NOT_REPEATED.test(op.command.trim());
   },
 
@@ -448,12 +474,14 @@ export const meshcore: TechnologyDefinition = {
     return CONTROL_COMMANDS.test(command.trim());
   },
 
-  classifyCli(command) {
+  classifyCli(command, ctx) {
     const c = command.trim();
     if (DANGEROUS_COMMANDS.test(c)) return "dangerous";
+    if (ctx?.product === "radio" && DANGEROUS_LINE_ON_RADIO.test(c)) return "dangerous";
     const setting = /^set\s+(\S+)/i.exec(c)?.[1]?.toLowerCase();
-    if (setting && DANGEROUS_SETTINGS.has(setting)) return "dangerous";
-    if (READ_COMMANDS.test(c)) return "read";
+    if (setting && (ctx?.product === "radio" ? DANGEROUS_ON_RADIO : DANGEROUS_SETTINGS).has(setting))
+      return "dangerous";
+    if (READ_COMMANDS.test(c) || (ctx?.product === "radio" && READ_ON_RADIO.test(c))) return "read";
     return "write";
   },
 };

@@ -10,6 +10,9 @@ import {
   CloseCode,
   decodeFromEdge,
   CONFIRMED,
+  DEVICE_FEATURES,
+  type EdgeDevice,
+  type FirmwareUpdate,
   ENROL_PROTOCOL_VERSION,
   encode,
   HEARTBEAT_INTERVAL_MS,
@@ -23,13 +26,14 @@ import {
   type MessageType,
   type Operation,
   type Payload,
+  type RadioInfo,
   type RadioObserver,
   type RadioSettings,
   type SyncedRadio,
   type TransportConfig,
 } from "@atalaya/protocol";
 import { SpanKind } from "@opentelemetry/api";
-import { and, asc, eq, inArray, isNotNull, isNull, lt, ne, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, lt, ne, sql } from "drizzle-orm";
 import type { Redis } from "ioredis";
 import type { Logger } from "pino";
 import { WebSocket, WebSocketServer } from "ws";
@@ -47,12 +51,15 @@ import { forgetTrace, instruments, observe, traceOf, withSpan } from "../observa
 import { unseal, type SealKey } from "../secrets";
 import { observersForEdge } from "../services/brokers";
 import type { SealedCommand } from "../services/edges";
+import { onDeviceHello, radioProblem, transportProblem } from "../services/device-radio";
 import { holdApplyLock } from "../services/config";
 import { onTrustReport } from "../services/repeaters";
+import { onDeviceRadioConnected } from "../services/radio-device";
 import { settleCommand, unsettledCommands } from "../services/settle";
 import { edgeConnected, edgeDisconnected, radioLinkChanged } from "../notifications/alerts";
+import { emit } from "../notifications/queue";
 import { pendingRoute, recordCommandRoute } from "../services/routes";
-import { edgeKeyMatches, parseEdgeKey } from "./keys";
+import { edgeOfKey } from "./keys";
 
 export const RADIO_TEST_DEADLINE_MS = 30_000;
 const HELLO_TIMEOUT_MS = 10_000;
@@ -99,6 +106,8 @@ interface Connection {
   alive: boolean;
   ready: boolean;
   protocolVersion: number;
+  /** What it said about itself, if it runs on a radio. */
+  device: EdgeDevice | null;
   frames: Bucket;
   /** Nodes reported, in messages of up to 500. */
   nodes: Bucket;
@@ -145,6 +154,22 @@ function rejectUpgrade(socket: Duplex, status: number, text: string): void {
   socket.end(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
 }
 
+/** Why a device cannot take a command, by what it said it can do. Null: it can. */
+function refusedByDevice(device: EdgeDevice, request: Payload<"cmd.request">): string | null {
+  const { operations, target } = request;
+  if (
+    (target || operations.some((o) => o.kind === "discover")) &&
+    !device.features.includes(DEVICE_FEATURES.nodes)
+  )
+    return "This device cannot reach other nodes for Atalaya. Its firmware may be too old, or its owner has turned that off (atalaya.nodes).";
+  if (
+    operations.length > device.maxOperations ||
+    Buffer.byteLength(encode("cmd.request", request)) > device.maxFrameBytes
+  )
+    return "This device cannot take a command this large.";
+  return null;
+}
+
 export function createGateway(deps: GatewayDeps): Gateway {
   const { db, redis, subscriber } = deps;
   const instanceId = deps.instanceId ?? randomUUID();
@@ -165,24 +190,12 @@ export function createGateway(deps: GatewayDeps): Gateway {
 
   // ---- authentication -------------------------------------------------------------------
 
-  async function authenticate(header: string | undefined) {
-    const key = header?.startsWith("Bearer ") ? header.slice(7).trim() : undefined;
-    const parsed = key ? parseEdgeKey(key) : null;
-    if (!key || !parsed) return null;
-    const [edge] = await db
-      .select({ id: edges.id, ownerId: edges.ownerId, keyHash: edges.keyHash })
-      .from(edges)
-      .where(and(eq(edges.keyPrefix, parsed.prefix), isNull(edges.revokedAt)))
-      .limit(1);
-    return edge && edgeKeyMatches(key, edge.keyHash) ? edge : null;
-  }
-
   async function handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
     const ip = clientIp(req);
     try {
       const failures = Number(await redis.get(keys.handshakeFailures(ip))) || 0;
       if (failures >= MAX_HANDSHAKE_FAILURES) return rejectUpgrade(socket, 429, "Too Many Requests");
-      const edge = await authenticate(req.headers.authorization);
+      const edge = await edgeOfKey(db, req.headers.authorization);
       if (!edge) {
         await redis
           .multi()
@@ -211,6 +224,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
       alive: true,
       ready: false,
       protocolVersion: 0,
+      device: null,
       frames: bucket(MESSAGE_BURST, MESSAGES_PER_SECOND),
       nodes: bucket(NODE_BURST, NODES_PER_MINUTE / 60),
       nodesRefused: false,
@@ -433,20 +447,21 @@ export function createGateway(deps: GatewayDeps): Gateway {
       log.warn({ edgeId: c.edgeId, version: hello.protocolVersion }, "unsupported protocol version");
       c.ws.close(
         CloseCode.UnsupportedVersion,
-        `protocol ${hello.protocolVersion} unsupported; upgrade the edge`,
+        `protocol ${hello.protocolVersion} unsupported; upgrade the ${hello.protocolVersion > PROTOCOL_VERSION ? "server" : "edge"}`,
       );
-      // The edge does not try again: its page says why it stays offline.
+      // The edge seldom tries again: its page says why it stays offline.
       await db
         .update(edges)
         .set({
           agentVersion: hello.agentVersion,
           protocolVersion: hello.protocolVersion,
           edgeRevision: hello.edgeRevision ?? null,
+          device: hello.device ?? null,
         })
         .where(eq(edges.id, c.edgeId));
       return void notify(c, { kind: "edge", id: c.edgeId });
     }
-    await db
+    const [edge] = await db
       .update(edges)
       .set({
         status: "online",
@@ -454,12 +469,22 @@ export function createGateway(deps: GatewayDeps): Gateway {
         protocolVersion: hello.protocolVersion,
         // Cleared when an older edge takes the key over.
         edgeRevision: hello.edgeRevision ?? null,
+        device: hello.device ?? null,
         inventory: hello.serialPorts,
         lastSeenAt: new Date(),
       })
-      .where(eq(edges.id, c.edgeId));
-    c.ready = true;
+      .where(eq(edges.id, c.edgeId))
+      .returning();
+    if (!edge) return void c.ws.close(CloseCode.Revoked, "unknown edge");
     c.protocolVersion = hello.protocolVersion;
+    c.device = hello.device ?? null;
+    // Before the first sync, so that it has the radio in it.
+    if (hello.device) {
+      const radio = await onDeviceHello(db, edge, hello.device);
+      if (radio?.state !== "attached")
+        log.info({ edgeId: c.edgeId, state: radio?.state }, "device's radio not attached");
+    }
+    c.ready = true;
     void edgeConnected({ db, redis, logger: log }, c.edgeId).catch((err: Error) =>
       log.warn({ edgeId: c.edgeId, err: err.message }, "could not clear the offline alert"),
     );
@@ -558,6 +583,41 @@ export function createGateway(deps: GatewayDeps): Gateway {
           ),
         );
     void notify(c, { kind: "radio", id: s.radioId, edgeId: c.edgeId });
+    if (s.info?.update?.version) void tellOfUpdate(c, s.radioId, s.info.update);
+    if (s.state === "connected" && (c.device || s.info?.cli))
+      void onDeviceRadioConnected(db, redis, s.radioId).catch((err: Error) =>
+        log.warn({ radioId: s.radioId, err: err.message }, "could not read the radio's settings"),
+      );
+  }
+
+  /** The device found newer firmware. It says so on each connection; its owner hears once. */
+  async function tellOfUpdate(c: Connection, radioId: string, { version, cable }: FirmwareUpdate) {
+    try {
+      const [radio] = await db
+        .select({ name: radios.name, selfInfo: radios.selfInfo })
+        .from(radios)
+        .where(and(eq(radios.id, radioId), eq(radios.edgeId, c.edgeId)));
+      if (!radio) return;
+      const firmware = (radio.selfInfo as RadioInfo | null)?.firmware;
+      await emit(
+        redis,
+        {
+          event: "radio.update_available",
+          resource: { type: "radio", id: radioId },
+          details: {
+            radioName: radio.name,
+            edgeId: c.edgeId,
+            version: version!,
+            cable: !!cable,
+            ...(firmware ? { firmware } : {}),
+          },
+          dedupKey: `radio.update_available:radio:${radioId}:${version}`,
+        },
+        log,
+      );
+    } catch (err) {
+      log.warn({ radioId, err: (err as Error).message }, "could not tell of newer firmware");
+    }
   }
 
   async function setLink(
@@ -782,9 +842,19 @@ export function createGateway(deps: GatewayDeps): Gateway {
     // Observers only for edges that know them; an older edge would ignore them anyway.
     const observers =
       c.protocolVersion >= OBSERVER_PROTOCOL_VERSION
-        ? await observersForEdge(db, deps.sealKey, c.edgeId)
+        ? await observersForEdge(db, deps.sealKey, c.edgeId, c.device)
         : new Map<string, RadioObserver>();
-    const set: SyncedRadio[] = active.map((r) => ({
+    // A radio the edge cannot use stays out: an older edge refuses a transport it does not know.
+    const usable: typeof active = [];
+    for (const r of active) {
+      const problem = radioProblem(c.device, {
+        transport: (r.transport as TransportConfig).kind,
+        publicKey: r.publicKey,
+      });
+      if (problem) await setLink(c, r.id, "error", problem);
+      else usable.push(r);
+    }
+    const set: SyncedRadio[] = usable.map((r) => ({
       radioId: r.id,
       technology: r.technology,
       transport: r.transport as TransportConfig,
@@ -820,6 +890,13 @@ export function createGateway(deps: GatewayDeps): Gateway {
       )
       .limit(1);
     if (!cmd || !cmd.radioId) return;
+    // Before anything is sent, a password above all: what is there now may be another device.
+    const [radio] = await db
+      .select({ transport: radios.transport, publicKey: radios.selfPublicKey })
+      .from(radios)
+      .where(eq(radios.id, cmd.radioId));
+    const problem = radio && radioProblem(c.device, radio);
+    if (problem) return failCommand(c, cmd.id, problem);
     const operations = sealed?.operations ?? (cmd.operations as Operation[]);
     if (cmd.attempts > 0 && !(await holdApplyLock(redis, cmd)))
       return failCommand(c, cmd.id, "Another settings change started in the meantime.");
@@ -828,6 +905,20 @@ export function createGateway(deps: GatewayDeps): Gateway {
       return failCommand(c, cmd.id, "This command carried a secret and cannot be re-sent. Run it again.");
     if (cmd.kind === "enrol" && !sealed?.secret && cmd.status === "queued")
       return failCommand(c, cmd.id, "The admin password did not reach the edge. Enter it again.");
+    // A route waiting for the next command: chosen after commands got no reply, or by someone.
+    const route = cmd.repeaterId && cmd.targetPublicKey ? await pendingRoute(db, cmd.repeaterId) : undefined;
+    const request: Payload<"cmd.request"> = {
+      commandId: cmd.id,
+      radioId: cmd.radioId,
+      ...(cmd.targetPublicKey
+        ? { target: { publicKey: cmd.targetPublicKey, ...(route ? { route } : {}) } }
+        : {}),
+      operations,
+      priority: cmd.priority,
+      timeoutMs: cmd.timeoutMs,
+    };
+    const refused = c.device && refusedByDevice(c.device, request);
+    if (refused) return failCommand(c, cmd.id, refused);
     if (sealed?.secret) {
       if (c.protocolVersion < ENROL_PROTOCOL_VERSION)
         return failCommand(
@@ -838,18 +929,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
       // Just before the command, in memory on both ends; never stored or logged.
       send(c, "credential.set", { commandId: cmd.id, secret: sealed.secret });
     }
-    // A route waiting for the next command: chosen after commands got no reply, or by someone.
-    const route = cmd.repeaterId && cmd.targetPublicKey ? await pendingRoute(db, cmd.repeaterId) : undefined;
-    send(c, "cmd.request", {
-      commandId: cmd.id,
-      radioId: cmd.radioId,
-      ...(cmd.targetPublicKey
-        ? { target: { publicKey: cmd.targetPublicKey, ...(route ? { route } : {}) } }
-        : {}),
-      operations,
-      priority: cmd.priority,
-      timeoutMs: cmd.timeoutMs,
-    });
+    send(c, "cmd.request", request);
     await db
       .update(commands)
       .set({
@@ -884,6 +964,8 @@ export function createGateway(deps: GatewayDeps): Gateway {
       .where(and(eq(radios.id, radioId), eq(radios.edgeId, c.edgeId), eq(radios.status, "testing")))
       .limit(1);
     if (!radio?.lastTestId) return;
+    // The edge has changed since it was asked to: it may not even know the transport.
+    if (transportProblem(c.device, radio.transport)) return;
     send(c, "radio.test", {
       testId: radio.lastTestId,
       radioId: radio.id,

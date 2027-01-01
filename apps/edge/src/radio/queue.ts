@@ -8,6 +8,8 @@ export interface Job {
   priority: CommandPriority;
   run(signal: AbortSignal): Promise<void>;
   controller: AbortController;
+  /** Runs without the link too, such as installing firmware on a radio that no longer starts. */
+  offline?: boolean;
 }
 
 export class RadioQueue {
@@ -73,7 +75,9 @@ export class RadioQueue {
     if (this.#running) return;
     while (this.#pending.length) {
       // Aborted jobs still run, so they can report their cancellation; others wait for the link.
-      const nextIndex = this.#paused ? this.#pending.findIndex((j) => j.controller.signal.aborted) : 0;
+      const nextIndex = this.#paused
+        ? this.#pending.findIndex((j) => j.offline || j.controller.signal.aborted)
+        : 0;
       if (nextIndex < 0) return;
       const [job] = this.#pending.splice(nextIndex, 1);
       this.#running = job;

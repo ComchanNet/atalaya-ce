@@ -63,13 +63,23 @@ export function dockerComposeSnippet({ apiKey, publicUrl, image }: EdgeDeployOpt
   ].join("\n");
 }
 
+/** What to type on a MeshCore device that runs the edge itself. It takes no plain HTTP server. */
+export function deviceSnippet({ apiKey, publicUrl }: EdgeDeployOptions): string {
+  return [
+    `set atalaya.url ${publicUrl}`,
+    `set atalaya.key ${apiKey}`,
+    "set atalaya.enabled on",
+    "get atalaya.status",
+  ].join("\n");
+}
+
 /** The ways to start an edge, in the order of their tabs. The first is shown at first. */
 export const EDGE_DEPLOY_FORMATS: readonly [EdgeDeployFormat, ...EdgeDeployFormat[]] = [
   {
     id: "docker-run",
     label: "docker run",
     copyLabel: "Copy command",
-    hint: "Run this command on the computer your radios are plugged into.",
+    hint: "Run this command on the computer your radios are plugged into. It gives the edge `/dev`, so radios plugged in later can be added without restarting it.",
     snippet: dockerRunSnippet,
   },
   {
@@ -78,5 +88,12 @@ export const EDGE_DEPLOY_FORMATS: readonly [EdgeDeployFormat, ...EdgeDeployForma
     copyLabel: "Copy file",
     hint: "Save this as `compose.yaml` on the computer your radios are plugged into, then run `docker compose up -d` in the same folder. The file holds the key, so keep it private.",
     snippet: dockerComposeSnippet,
+  },
+  {
+    id: "device",
+    label: "On a MeshCore device",
+    copyLabel: "Copy lines",
+    hint: "For a companion radio whose firmware has the Atalaya edge built in, with Wi-Fi set up. Type these lines one at a time on its own console (USB, app or web client). Its radio then appears by itself. The server needs an `https://` address.",
+    snippet: deviceSnippet,
   },
 ];

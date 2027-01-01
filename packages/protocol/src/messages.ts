@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   discoveredNodeSchema,
+  edgeDeviceSchema,
   operationResultSchema,
   operationSchema,
   radioInfoSchema,
@@ -51,6 +52,8 @@ export const payloads = {
     radioSetVersion: z.number().int().min(0),
     /** EDGE_REVISION of the edge's build. Absent: an edge from before there was one. */
     edgeRevision: z.number().int().min(1).max(1_000_000).optional(),
+    /** Set by an edge that runs on the radio itself. Absent: one that runs on a computer. */
+    device: edgeDeviceSchema.optional(),
   }),
   "edge.inventory": z.object({ serialPorts: z.array(serialPortSchema).max(64) }),
   "radio.test.result": z.discriminatedUnion("ok", [

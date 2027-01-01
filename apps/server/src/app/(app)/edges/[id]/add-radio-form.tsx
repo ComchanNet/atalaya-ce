@@ -6,8 +6,7 @@ import { Input, Select } from "@/components/ui/input";
 import { Field } from "@/components/ui/label";
 import type { ActionState } from "@/server/errors";
 import { createRadioAction } from "../actions";
-
-type Port = { path: string; byId?: string; manufacturer?: string; product?: string };
+import { TransportFields, type Port } from "./transport-fields";
 
 export function AddRadioForm({
   edgeId,
@@ -63,50 +62,7 @@ export function AddRadioForm({
           </Select>
         </Field>
       </div>
-      {transport === "usb" ? (
-        <Field
-          label="Serial port"
-          htmlFor="path"
-          hint={
-            err.path ??
-            (ports.length
-              ? "Ports the edge can see. Stable /dev/serial/by-id names are preferred."
-              : "The edge reports no USB serial ports. Enter a path or plug the radio in.")
-          }
-        >
-          {ports.length ? (
-            <Select id="path" name="path" aria-invalid={!!err.path}>
-              {ports.map((p) => (
-                <option key={p.path} value={p.byId ?? p.path}>
-                  {(p.byId ?? p.path) +
-                    (p.product || p.manufacturer ? ` — ${p.product ?? p.manufacturer}` : "")}
-                </option>
-              ))}
-            </Select>
-          ) : (
-            <Input id="path" name="path" placeholder="/dev/ttyACM0" required aria-invalid={!!err.path} />
-          )}
-        </Field>
-      ) : null}
-      {transport === "tcp" ? (
-        <div className="grid gap-4 sm:grid-cols-[1fr_8rem]">
-          <Field label="Host" htmlFor="host" hint={err.host}>
-            <Input id="host" name="host" placeholder="192.168.1.50" required aria-invalid={!!err.host} />
-          </Field>
-          <Field label="Port" htmlFor="port" hint={err.port}>
-            <Input
-              id="port"
-              name="port"
-              type="number"
-              defaultValue={5000}
-              min={1}
-              max={65535}
-              required
-              aria-invalid={!!err.port}
-            />
-          </Field>
-        </div>
-      ) : null}
+      <TransportFields kind={transport} ports={ports} errors={err} />
       {transport === "simulated" ? (
         <div className="grid gap-4 sm:grid-cols-[1fr_8rem]">
           <Field

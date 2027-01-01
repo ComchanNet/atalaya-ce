@@ -135,6 +135,51 @@ export async function createRadioAction(_prev: ActionState, formData: FormData):
   return { ok: true, message: "Radio added. Testing it now." };
 }
 
+/** Changes how the edge reaches a radio: its port, or its address on the network. */
+export async function setRadioConnectionAction(formData: FormData): Promise<ActionState> {
+  const c = await ctx();
+  const radioId = id.parse(formData.get("radioId"));
+  const transport = transportFromForm(formData);
+  if (!transport.success) {
+    const issue = transport.error.issues[0]!;
+    return { ok: false, fieldErrors: { [String(issue.path[0] ?? "transport")]: issue.message } };
+  }
+  try {
+    const { from } = await svc.setRadioConnection(c, radioId, transport.data);
+    await auditUserAction(c.userId, {
+      action: "radio.connection_changed",
+      resourceType: "radio",
+      resourceId: radioId,
+      details: { from, to: transport.data },
+    });
+  } catch (error) {
+    return failure(error);
+  }
+  revalidatePath("/edges/[id]", "page");
+  return { ok: true, message: "Saved. The edge connects to the radio there." };
+}
+
+/** Attaches a device's own radio, or moves it here from the edge that has it. */
+export async function attachDeviceRadioAction(formData: FormData): Promise<ActionState> {
+  const c = await ctx();
+  const edgeId = id.parse(formData.get("edgeId"));
+  let done: Awaited<ReturnType<typeof svc.attachDeviceRadio>>;
+  try {
+    done = await svc.attachDeviceRadio(c, edgeId);
+  } catch (error) {
+    return failure(error);
+  }
+  const { radio, moved, movedFrom } = done;
+  await auditUserAction(c.userId, {
+    action: moved ? "radio.moved" : "radio.attached",
+    resourceType: "radio",
+    resourceId: radio.id,
+    details: { edgeId, name: radio.name, ...(movedFrom ? { from: movedFrom } : {}) },
+  });
+  revalidatePath("/edges/[id]", "page");
+  return { ok: true, message: moved ? `Moved ${radio.name} here.` : `Attached ${radio.name}.` };
+}
+
 const radioAction = (
   action: string,
   run: (c: svc.Ctx, radioId: string, formData: FormData) => Promise<unknown>,

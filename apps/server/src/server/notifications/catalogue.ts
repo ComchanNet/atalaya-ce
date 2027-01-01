@@ -28,6 +28,15 @@ export interface EventDetails {
   "repeater.apply_failed": { repeaterName: string; fields: string[]; status: ApplyStatus };
   "edge.offline": { edgeName: string; since: string };
   "radio.disconnected": { radioName: string; edgeName: string; edgeId: string; since: string };
+  "radio.update_available": {
+    radioName: string;
+    edgeId: string;
+    /** What it runs now, if it said. */
+    firmware?: string;
+    version: string;
+    /** Only a cable can install it. */
+    cable: boolean;
+  };
   "share.received": { sharedBy: string; resourceName: string; role: "admin" | "editor" | "viewer" };
   "admin.audit_chain_broken": { rowId: number; reason: string };
 }
@@ -270,6 +279,27 @@ export const CATALOGUE: { [E in NotificationEvent]: EventDef<E> } = {
             link: `/edges/${d.edgeId}`,
             email: { subject: `${d.radioName} is connected again`, more: [], action: "Open the edge" },
           },
+  },
+  "radio.update_available": {
+    label: "New firmware for a device",
+    description:
+      "A MeshCore device that fetches its own firmware, such as an observer companion, found a newer version. You hear once for each version.",
+    defaults: { email: false, push: false },
+    audience: "owner",
+    render: (d) => ({
+      title: `New firmware for ${d.radioName}`,
+      body: `${d.version} is available${d.firmware ? `. ${d.radioName} runs ${d.firmware}` : ""}.`,
+      link: `/edges/${d.edgeId}`,
+      email: {
+        subject: `New firmware for ${d.radioName}`,
+        more: [
+          d.cable
+            ? "This version can only be installed with a cable."
+            : "You can install it from the device's page. The device is offline for about two minutes meanwhile.",
+        ],
+        action: "Open the device",
+      },
+    }),
   },
   "share.received": {
     label: "Something is shared with you",

@@ -1,3 +1,4 @@
+import { OBSERVER_SERVICES, serviceAudience } from "@atalaya/driver-meshcore";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { ActionButton } from "@/components/action-button";
@@ -7,7 +8,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { requireUser } from "@/server/auth/session";
 import { db } from "@/server/db";
 import { redis } from "@/server/redis";
-import { listBrokers } from "@/server/services/brokers";
+import { isService, listBrokers } from "@/server/services/brokers";
 import { deleteBrokerAction } from "./actions";
 import { BrokerForm } from "./broker-form";
 
@@ -22,6 +23,17 @@ const AUTH_LABEL = {
 export default async function BrokersPage() {
   const user = await requireUser();
   const list = await listBrokers({ db: db(), redis: redis(), userId: user.id });
+
+  // One only a MeshCore device can publish to is picked on that device's own page.
+  const services = OBSERVER_SERVICES.filter((s) => !s.deviceOnly && !list.some((b) => isService(b, s)))
+    .map((s) => ({
+      name: s.name,
+      url: s.url,
+      auth: s.auth,
+      audience: serviceAudience(s) ?? "",
+      login: s.login,
+    }))
+    .toSorted((a, b) => a.name.localeCompare(b.name));
 
   return (
     <div className="grid max-w-3xl grid-cols-[minmax(0,1fr)] gap-5">
@@ -100,7 +112,7 @@ export default async function BrokersPage() {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <BrokerForm />
+          <BrokerForm services={services} />
         </CardContent>
       </Card>
     </div>

@@ -4,6 +4,7 @@
 import { commands, type Database } from "@atalaya/db";
 import { and, asc, eq, gt, isNotNull, isNull, lt } from "drizzle-orm";
 import type { Redis } from "ioredis";
+import { onRadioCommandFinished } from "./radio-device";
 import { onRepeaterCommandFinished } from "./repeaters";
 
 /** One run at a time, and the pause before another after a failure. */
@@ -24,6 +25,7 @@ export async function settleCommand(db: Database, redis: Redis, commandId: strin
     .where(eq(commands.id, commandId));
   if (cmd?.completedAt) {
     await onRepeaterCommandFinished(db, redis, commandId);
+    await onRadioCommandFinished(db, redis, commandId);
     // Not if a late result replaced this outcome meanwhile: that one still has to run.
     await db
       .update(commands)

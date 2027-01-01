@@ -28,19 +28,27 @@ const MISSING: [version: number, text: string][] = [
 
 /**
  * What an edge older than a revision does wrong or cannot do: a line or more for each EDGE_REVISION
- * from 2 on, such as `[2, "It can …"]`. None so far.
+ * from 2 on, such as `[2, "It can …"]`.
  */
-export const REVISIONS: [revision: number, text: string][] = [];
+export const REVISIONS: [revision: number, text: string][] = [
+  [2, "It cannot show or change the settings of a radio attached to it, even one whose firmware lets it."],
+  [3, "It cannot install firmware on a radio attached to it."],
+];
 
-/** Null when the edge lacks nothing worth an upgrade, or has never said its version. */
+/**
+ * Null when the edge lacks nothing worth an upgrade, or has never said its version. An edge in a
+ * device's firmware sends the lowest version that has what it uses, and has no revisions, so only a
+ * version the server refuses says anything about it.
+ */
 export function edgeVersion(
-  edge: { protocolVersion: number | null; edgeRevision: number | null },
+  edge: { protocolVersion: number | null; edgeRevision: number | null; device: unknown },
   revisions = REVISIONS,
 ): EdgeVersion | null {
   const protocol = edge.protocolVersion;
   if (protocol === null) return null;
   if (protocol > PROTOCOL_VERSION) return { state: "newer" };
   if (protocol < MIN_PROTOCOL_VERSION) return { state: "refused" };
+  if (edge.device) return null;
   const revision = edge.edgeRevision ?? 1;
   const missing = [...revisions.filter(([r]) => revision < r), ...MISSING.filter(([v]) => protocol < v)].map(
     ([, text]) => text,

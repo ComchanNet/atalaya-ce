@@ -10,18 +10,80 @@ commits; its notes start with the section here headed with that version.
 ### Upgrading
 
 - Upgrade the server before the edges: it refuses an edge with a newer protocol than its own, and
-  edges now speak protocol 6. Edges from protocol 2 on keep working.
+  edges on a computer now speak protocol 6, and those in a device's firmware 7. Edges from protocol 2 on
+  keep working. A refused edge tries again every hour.
 - **Upgrade the edges too.** Some fixes are in the edge, and upgrading the server does not bring them:
   until an edge is upgraded it can send `erase` and `start ota` to a repeater more than once, leave a
   password from an unanswered CLI line in its log or outbox file, and lose results sent as its
   connection drops. Connected radios marks the edges that are out of date.
-- Migrations 0016 to 0018 run when the first new server replica starts. Back up the database first.
+- Migrations 0016 to 0019 run when the first new server replica starts. Back up the database first.
 - If someone changed a repeater's password from the CLI and the repeater did not answer, the new
   password may be in the edge's log and, until its results were delivered, in its outbox file. Migration
   0016 removes it from the database. Check old edge logs, and database backups you share.
 - The Compose example in `deploy/` needs two new values in `.env`: `REDIS_PASSWORD` and
   `ATALAYA_VERSION`. See [Upgrading](deploy/README.md#upgrading). The development stack in `docker/`
   listens on this computer only; set `ATALAYA_DEV_BIND=0.0.0.0` to reach it from others.
+
+- Someone who set a Wi-Fi password, MQTT password or token, alert key, bridge secret, read-only or web
+  password, or private key from the CLI tab has it in the database, in the command history and the audit
+  log. New ones are hidden (see Access and audit). Change those that matter: the audit log cannot be
+  edited.
+
+### Edges on a MeshCore device
+
+- **A MeshCore device can be an edge itself**, with no computer next to it, once it runs a companion
+  firmware with the Atalaya edge built in. Create an edge and pick **On a MeshCore device** for the lines
+  to type on it. Its radio attaches itself when it first connects: there is nothing to add, test or confirm.
+- **The device is managed from its edge's page**: battery, noise and packets, its radio, GPS, time zone and
+  Wi-Fi settings, its MQTT observer and CLI on tabs, and a restart. Changes are read back, and risky
+  ones ask for the radio's name first. Only the edge's owner can do this. The device's own
+  `set atalaya.self` limits Atalaya to reading it, or to nothing.
+- **It can be updated from there too.** The device looks for newer firmware a few minutes after it
+  connects and then every six hours. Its page says when there is some, and **Update now** has the device
+  download and install it, which takes it offline for about two minutes. The page follows along, and says why
+  when it did not work. A new notification, **New firmware for a device**, tells you without opening the
+  page; it is off until you turn it on. Firmware you built yourself does not update itself.
+- **So is a radio attached to a computer's edge**, over USB or TCP, when its firmware takes CLI commands
+  from the app (companion protocol 14 or later): the same status, settings, CLI and restart. Upgrade the
+  edge for it. A radio with older firmware keeps the page it had.
+- **It manages other repeaters like any edge**: enroll them through its radio, read and change their
+  settings, use their console, follow their telemetry. `set atalaya.nodes off` on the device keeps
+  Atalaya from using its radio for that.
+- Like any companion radio, the device adds only repeaters to its contact list and replaces its oldest
+  contact when the list is full. It is set each time it connects, unless its owner lets Atalaya only read it.
+- The device publishes to the MQTT brokers you choose for its radio, next to those set on the device
+  itself, which Atalaya leaves alone. Brokers it has no room for are refused with the reason.
+- A radio you already use over USB or TCP can be moved to its own edge, with its repeaters, from the
+  device's page.
+
+### Firmware for radios on USB
+
+- **Install firmware on a radio from its edge's page**, over the USB cable it is attached with: MeshCore's
+  own companion releases, those of the MeshCore observer project, or a file you upload. It works for ESP32
+  and nRF52 boards, and also when the radio does not start any more. Upgrade the edge for it.
+- **Nothing is written before you have seen what it is.** Atalaya checks that the file is whole, that it is
+  firmware for the radio's chip and that it fits, refuses repeater and Bluetooth builds, and asks you to
+  confirm the board: a chip is on many boards, and the wrong board's firmware may not start. Test versions
+  are marked. The page follows the install and says why when it did not work.
+- **Observer firmware moves the radio to Wi-Fi.** Its USB port no longer talks to apps, so you enter a
+  network, the edge has the radio join it, and Atalaya reaches it there from then on. The password is not kept.
+  When the edge cannot reach it there, the page says at which address it is.
+  Atalaya cannot install another kind of firmware on such a radio: use MeshCore's flasher for that.
+- **Change the connection** of a radio you already have, when its address or port has changed or you moved
+  it between USB and Wi-Fi. It keeps its repeaters. Before, it had to be removed and added again.
+- **A radio on Wi-Fi that fetches its own firmware** says when there is newer, and **Update now** installs
+  it, as for a device that is its own edge.
+- The server asks GitHub for the list of releases when someone opens that window, and downloads the file
+  they choose. Uploads work without that.
+
+### MQTT observers
+
+- **The services MeshCore observers know are a choice now**, such as MeshMapper and the Let's Mesh
+  analyzers: the presets of the observer firmware, on an edge on a computer too. Pick one under
+  **Add a known service** on the radio, or fill in the form on the MQTT brokers page with it. Two presets
+  are left out, meshrank and mesh-chaun14, which work in ways Atalaya's brokers do not. Services
+  whose observers share one public login come with it, as in the firmware; inwmesh, which gives each user
+  a login, asks for it.
 
 ### Commands
 
@@ -42,6 +104,11 @@ commits; its notes start with the section here headed with that version.
   use them to take the repeater over, and removing their access did not undo it. They keep the rest
   of the CLI, `start ota` included. A line that starts with a tag (`ab|`) is refused, since the
   repeater would skip it.
+- **More secrets are hidden** in stored CLI lines, replies and audit entries: the read-only and web
+  passwords, the private key, the bridge secret, and on observer firmware the Wi-Fi password, MQTT
+  passwords and tokens, the alert key and the Atalaya key. Before, only the admin and guest passwords were.
+- Only the owner can `set` a repeater's `prv.key`, `web.password` or `atalaya.*` from the CLI, and
+  confirms it with the repeater's name: these hand the repeater over too.
 - **Editors can no longer change TX power, repeating or the flood hop limit**, which can cut a
   repeater off. Admins and the owner confirm these with the repeater's name, as from the CLI.
 - Site admins can no longer sign in as another user, and accounts change only through the Users
@@ -122,7 +189,10 @@ commits; its notes start with the section here headed with that version.
   connected radios there, which only wider screens showed.
 - Pages fit a phone: the users, edge, Paths and Activity tables scroll in their own box instead of
   widening the page, the telemetry charts shrink to the screen, and each region scope's name has a
-  line of its own above its controls.
+  line of its own above its controls. A long USB port name on an edge's page wraps.
+- **Rotate key**, **Revoke** and **Delete edge** on an edge's page are as high as the buttons beside them
+  and on other pages.
+- A long CLI log can be scrolled with the keyboard.
 
 ### Edges
 
@@ -148,6 +218,8 @@ commits; its notes start with the section here headed with that version.
 - Settings and Connected radios show the version the server runs.
 - A new edge's key is shown with a choice of ways to start the edge: the `docker run` command, or a
   Docker Compose file to copy and paste.
+- A radio on USB that had been left unread no longer fails its test or its first connection: the edge drops
+  what waited in the port before it asks the radio anything.
 
 ### Deployment
 
