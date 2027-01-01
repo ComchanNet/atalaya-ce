@@ -81,6 +81,8 @@ export async function joinWifi(ports: FlashPorts, path: string, wifi: Wifi): Pro
       ["wifi.enabled", "1"],
     ]) {
       const reply = await ask(`set ${setting} ${value}`);
+      // Newer firmware has no such switch: its Wi-Fi is on whenever it has a network.
+      if (setting === "wifi.enabled" && /unknown command/i.test(reply ?? "")) continue;
       // Not the reply itself: it can repeat what was typed.
       if (reply === undefined || /^(error|err\b|unknown)/i.test(reply))
         throw new Error(`The firmware is installed, but the radio did not take its ${setting}.`);

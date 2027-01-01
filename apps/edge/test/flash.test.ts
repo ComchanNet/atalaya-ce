@@ -80,6 +80,13 @@ describe.concurrent("observer firmware's console", { timeout: 30_000 }, () => {
     expect(radio.restarts).toBe(1);
   });
 
+  it("joins with firmware that has no switch for its Wi-Fi", async () => {
+    const radio = new FakeConsole({ wifiSwitch: false });
+    await expect(joinWifi(radio, "/dev/ttyACM0", wifi)).resolves.toBe("192.0.2.7");
+    expect(radio.settings).toEqual({ "wifi.ssid": "My net", "wifi.pwd": "right" });
+    expect(radio.restarts).toBe(1);
+  });
+
   it.each([
     ["a wrong password", new FakeConsole(), { ...wifi, password: "wr0ng-pass" }, /did not join "My net"/],
     ["firmware without Wi-Fi", new FakeConsole({ wifi: false }), wifi, /has no Wi-Fi/],
