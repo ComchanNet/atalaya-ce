@@ -113,6 +113,11 @@ interface Connection {
   nodes: Bucket;
   nodesRefused: boolean;
   /**
+   * Commands sent on this connection and not finished. One made while the edge connects is also among
+   * those that waited for it, and must not go out again: without its secret it would be given up.
+   */
+  sent: Set<string>;
+  /**
    * The edge's messages, handled one at a time in the order sent. A later message must not land
    * before an earlier one: a radio's "connected" status overwritten by the sync ack's "connecting"
    * left it shown as connecting while it was connected.
@@ -228,6 +233,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
       frames: bucket(MESSAGE_BURST, MESSAGES_PER_SECOND),
       nodes: bucket(NODE_BURST, NODES_PER_MINUTE / 60),
       nodesRefused: false,
+      sent: new Set(),
       inbox: Promise.resolve(),
     };
     // Listeners first, so no frame is missed while presence is being recorded.
@@ -423,6 +429,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
         return commandChanged(c, updated);
       }
       case "cmd.result":
+        c.sent.delete(msg.payload.commandId);
         return onCommandResult(c, msg.payload);
       case "node.discovered":
         return upsertNodes(c, msg.payload.radioId, msg.payload.nodes);
@@ -895,6 +902,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
       .select({ transport: radios.transport, publicKey: radios.selfPublicKey })
       .from(radios)
       .where(eq(radios.id, cmd.radioId));
+    if (c.sent.has(cmd.id)) return;
     const problem = radio && radioProblem(c.device, radio);
     if (problem) return failCommand(c, cmd.id, problem);
     const operations = sealed?.operations ?? (cmd.operations as Operation[]);
@@ -907,6 +915,8 @@ export function createGateway(deps: GatewayDeps): Gateway {
       return failCommand(c, cmd.id, "The admin password did not reach the edge. Enter it again.");
     // A route waiting for the next command: chosen after commands got no reply, or by someone.
     const route = cmd.repeaterId && cmd.targetPublicKey ? await pendingRoute(db, cmd.repeaterId) : undefined;
+    // Again: it may have gone out while the route was looked up. Nothing is awaited from here to sending.
+    if (c.sent.has(cmd.id)) return;
     const request: Payload<"cmd.request"> = {
       commandId: cmd.id,
       radioId: cmd.radioId,
@@ -929,6 +939,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
       // Just before the command, in memory on both ends; never stored or logged.
       send(c, "credential.set", { commandId: cmd.id, secret: sealed.secret });
     }
+    c.sent.add(cmd.id);
     send(c, "cmd.request", request);
     await db
       .update(commands)

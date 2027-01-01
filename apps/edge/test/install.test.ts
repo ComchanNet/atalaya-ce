@@ -70,9 +70,11 @@ async function setup(
   const state = () => mgr.links.get(radioId)!.state;
   const run = (operations: Payload<"cmd.request">["operations"], timeoutMs = 20_000) => {
     const commandId = randomUUID();
-    mgr.command({ commandId, radioId, operations, priority: "interactive", timeoutMs });
+    const send = () => mgr.command({ commandId, radioId, operations, priority: "interactive", timeoutMs });
+    send();
     return {
       commandId,
+      send,
       result: () => waitFor(() => all("cmd.result").find((r) => r.commandId === commandId), 15_000),
     };
   };
@@ -106,6 +108,8 @@ describe("installing firmware", () => {
     );
     await waitFor(() => (r.state() === "connected" ? true : undefined));
     const install = r.run([flash()]);
+    // The server sends a command again when it cannot tell whether it arrived.
+    install.send();
     const after = r.run([{ kind: "cli", command: "ver" }]);
     expect(await install.result()).toMatchObject({
       status: "succeeded",
@@ -124,6 +128,11 @@ describe("installing firmware", () => {
     ]);
     expect(r.all("radio.status").map((s) => s.error)).toContain("Firmware is being installed.");
     expect((await after.result()).status).toBe("succeeded");
+    // Sent once more after it is done, it is only answered again.
+    install.send();
+    expect((await r.run([{ kind: "cli", command: "ver" }]).result()).status).toBe("succeeded");
+    expect(r.all("cmd.result").filter((m) => m.commandId === install.commandId)).toHaveLength(2);
+    expect(seen).toHaveLength(4);
     await r.mgr.stop();
   });
 

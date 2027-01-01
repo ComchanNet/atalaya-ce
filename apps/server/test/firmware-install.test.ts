@@ -5,7 +5,15 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
 import type { StartedPostgreSqlContainer } from "@testcontainers/postgresql";
-import { auditEvents, commands, createDatabase, radios, users, type Database } from "@atalaya/db";
+import {
+  auditEvents,
+  commands,
+  createDatabase,
+  radioObserverBrokers,
+  radios,
+  users,
+  type Database,
+} from "@atalaya/db";
 import { runMigrations } from "@atalaya/db/migrate";
 import { startTestDatabase } from "@atalaya/db/testing";
 import { sampleDfuPackage, sampleEsp32App } from "@atalaya/driver-core/firmware-samples";
@@ -21,7 +29,7 @@ import {
   type RadioInfo,
   type TransportConfig,
 } from "@atalaya/protocol";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { Redis } from "ioredis";
 import pino from "pino";
 import { GenericContainer, type StartedTestContainer } from "testcontainers";
@@ -266,6 +274,35 @@ describe("a file its owner uploads", () => {
 });
 
 describe("observer firmware", () => {
+  it("is sent once when asked for while the edge connects, with what waits for it", async () => {
+    // The edge is greeted, then gets its radios, then what waited. Reading the radios' brokers is held up.
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    let locked!: () => void;
+    const ready = new Promise<void>((r) => (locked = r));
+    const lock = db.transaction(async (tx) => {
+      await tx.execute(sql`lock table ${radioObserverBrokers} in access exclusive mode`);
+      locked();
+      await held;
+    });
+    await ready;
+    const s = await site();
+    const file = await upload(s.radioId, "heltec_v4_companion_observer_mqtt-v1.19.0.20-dev-5acfdd7.bin");
+    const wifi = { ssid: "My net", password: "do-not-store" };
+    await fw.installFirmware(ctx, s.radioId, { sha256: file.sha256, boardConfirmed: true, wifi });
+    const req = await s.request();
+    expect(s.got.map((m) => m.type)).not.toContain("radio.sync");
+    release();
+    await lock;
+    // The ping is answered after what waited was sent.
+    s.send("ping", {});
+    await waitFor(() => s.got.some((m) => m.type === "pong"));
+    expect(s.got.filter((m) => m.type === "cmd.request" && isFlash(m))).toHaveLength(1);
+    expect(req.operations[0]).toMatchObject({ wifi });
+    // Sent again without its password, it was given up while the edge was installing it.
+    expect(await fw.lastInstall(db, s.radioId)).toMatchObject({ state: "installing" });
+  });
+
   it("takes the Wi-Fi password to the edge only, and moves the radio to its new address", async () => {
     const s = await site();
     const file = await upload(s.radioId, "heltec_v4_companion_observer_mqtt-v1.19.0.20-dev-5acfdd7.bin");
