@@ -128,6 +128,8 @@ export function KeyReveal({
             </p>
             <pre
               ref={snippetRef}
+              // It scrolls sideways where there is little room, and the keyboard must be able to.
+              tabIndex={0}
               className="overflow-x-auto p-4 font-mono text-xs leading-relaxed text-[#e9e7f5]"
             >
               {f.snippet(options)}

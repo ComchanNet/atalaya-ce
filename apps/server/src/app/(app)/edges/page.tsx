@@ -1,4 +1,5 @@
 import { edges, radios } from "@atalaya/db";
+import { FLASH_BOARDS } from "@atalaya/driver-meshcore";
 import type { RadioInfo, TransportConfig } from "@atalaya/protocol";
 import { asc, desc, eq, inArray } from "drizzle-orm";
 import type { Metadata } from "next";
@@ -7,6 +8,7 @@ import { PageHeader } from "@/components/page-header";
 import { ServerVersion } from "@/components/server-version";
 import { EdgeStatusBadge, LinkBadge, RadioStatusBadge } from "@/components/status-badges";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { env } from "@/env";
 import { TimeAgo } from "@/components/time-ago";
@@ -75,8 +77,8 @@ export default async function ConnectedRadiosPage() {
       <div className="grid gap-3">
         {edgeRows.length === 0 ? (
           <p className="rounded-[14px] border border-dashed border-primary-selected bg-card p-5 text-[13px] text-muted-foreground">
-            No edges yet. Create one below, run it next to your radio, then add the radio on its page. On a
-            MeshCore device that runs the edge itself, the radio adds itself.
+            No edges yet. Set up a device below, whose radio adds itself. Or create an edge, run it next to
+            your radio, then add the radio on its page.
           </p>
         ) : null}
         {edgeRows.map((e) => {
@@ -158,13 +160,32 @@ export default async function ConnectedRadiosPage() {
       <Card>
         <CardHeader>
           <CardTitle>Add an edge</CardTitle>
-          <CardDescription>
-            Creates an API key for one edge client. It needs only the key and this server&apos;s address;
-            radios are added on its page once it is online, and a device&apos;s own radio adds itself.
-          </CardDescription>
+          <CardDescription>Choose where it runs.</CardDescription>
         </CardHeader>
-        <CardContent>
-          <CreateEdgeForm publicUrl={env().ATALAYA_PUBLIC_URL} image={env().ATALAYA_EDGE_IMAGE} />
+        <CardContent className="grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-2">
+          <section className="flex min-w-0 flex-col items-start gap-3 rounded-[14px] border border-primary-line bg-primary-soft p-5">
+            <h3 className="font-display text-base font-semibold">On the radio itself</h3>
+            <p className="text-sm text-foreground-2">
+              Plug a {FLASH_BOARDS.map((b) => b.label).join(" or ")} into this computer. Atalaya installs the
+              firmware and sets it up from your browser. After that it needs only power and Wi-Fi.
+            </p>
+            <Button asChild>
+              <Link href="/edges/setup">Set up a device</Link>
+            </Button>
+            <p className="text-[13px] text-foreground-2">
+              Has the firmware already? Create an edge “on a computer”, and choose “On a MeshCore device” for
+              the lines to type.
+            </p>
+          </section>
+          {/* The lines to run it with need the width. */}
+          <section className="grid min-w-0 grid-cols-[minmax(0,1fr)] content-start gap-3 rounded-[14px] border border-border p-5 lg:has-[[role=tablist]]:col-span-2">
+            <h3 className="font-display text-base font-semibold">On a computer</h3>
+            <p className="text-sm text-foreground-2">
+              Runs in Docker next to one or more radios, for example on a Raspberry Pi. It needs only an API
+              key and this server&apos;s address.
+            </p>
+            <CreateEdgeForm publicUrl={env().ATALAYA_PUBLIC_URL} image={env().ATALAYA_EDGE_IMAGE} />
+          </section>
         </CardContent>
       </Card>
       {activeRadios.length === 0 && edgeRows.some((e) => online.has(e.id)) ? (
