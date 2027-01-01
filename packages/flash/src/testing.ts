@@ -4,6 +4,7 @@ import { samplePartitionTable } from "@atalaya/driver-core/firmware-samples";
 import { createHash } from "node:crypto";
 import { inflateSync } from "node:zlib";
 import type { FlashDevice, FlashPort, FlashPorts } from "./port";
+import type { SerialLike, SerialPortLike } from "./web-serial";
 
 /** A port whose other end is `radio`. */
 export function port(radio: {
@@ -255,5 +256,84 @@ export class FakeConsole implements FlashPorts {
       return "Error: unknown command";
     this.settings[set[1]!] = set[2]!;
     return `> ${set[1]} is now ${set[2]}`;
+  }
+}
+
+// ---- a browser's serial ports ----------------------------------------------------------------
+
+class FakeSerialPort extends EventTarget implements SerialPortLike {
+  readable: ReadableStream<Uint8Array> | null = null;
+  writable: WritableStream<Uint8Array> | null = null;
+  opened = 0;
+  /** Another program has it. */
+  busy = false;
+  lost = false;
+  #port: FlashPort | undefined;
+  #in: ReadableStreamDefaultController<Uint8Array> | undefined;
+
+  constructor(
+    readonly radio: FlashPorts,
+    readonly ids = { usbVendorId: 0x303a, usbProductId: 0x1001 },
+  ) {
+    super();
+  }
+  getInfo() {
+    return this.ids;
+  }
+  async open({ baudRate }: { baudRate: number }) {
+    if (this.lost || this.busy) throw new DOMException("Failed to open serial port.", "NetworkError");
+    if (this.readable) throw new DOMException("The port is already open.", "InvalidStateError");
+    this.#port = await this.radio.open("usb", baudRate);
+    this.#port.onData = (b) => this.#in?.enqueue(Uint8Array.from(b));
+    this.readable = new ReadableStream({ start: (c) => void (this.#in = c) });
+    this.writable = new WritableStream({ write: (b) => this.#port!.write(b) });
+    this.opened++;
+  }
+  async setSignals(s: { dataTerminalReady?: boolean; requestToSend?: boolean }) {
+    this.#lines = {
+      dtr: s.dataTerminalReady ?? this.#lines.dtr,
+      rts: s.requestToSend ?? this.#lines.rts,
+    };
+    await this.#port!.signals(this.#lines);
+  }
+  #lines = { dtr: false, rts: false };
+  async close() {
+    if (this.readable?.locked || this.writable?.locked) throw new TypeError("Cannot cancel a locked stream");
+    this.readable = this.writable = null;
+    await this.#port?.close();
+  }
+  lose() {
+    this.lost = true;
+    this.#in?.error(new DOMException("The device has been lost.", "NetworkError"));
+    this.readable = this.writable = null;
+    void this.#port?.close();
+  }
+}
+
+/** `navigator.serial` with radios behind it. What it lists is what its user has allowed. */
+export class FakeSerial extends EventTarget implements SerialLike {
+  allowed: FakeSerialPort[] = [];
+  /** What the user picks from the browser's list. Undefined: closes it. */
+  pick: FakeSerialPort | undefined;
+  asked = 0;
+
+  plug(radio: FlashPorts, ids?: FakeSerialPort["ids"]) {
+    return new FakeSerialPort(radio, ids);
+  }
+  async getPorts() {
+    return [...this.allowed];
+  }
+  async requestPort() {
+    this.asked++;
+    if (!this.pick) throw new DOMException("No port selected by the user.", "NotFoundError");
+    if (!this.allowed.includes(this.pick)) this.allowed.push(this.pick);
+    return this.pick;
+  }
+  unplug(port: FakeSerialPort) {
+    port.lose();
+    this.allowed = this.allowed.filter((p) => p !== port);
+    const event = new Event("disconnect");
+    Object.defineProperty(event, "target", { value: port });
+    this.dispatchEvent(event);
   }
 }

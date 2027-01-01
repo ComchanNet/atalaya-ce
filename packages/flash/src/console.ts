@@ -28,7 +28,8 @@ export class Console {
     private readonly path: string,
   ) {}
 
-  async #opened(): Promise<FlashPort> {
+  /** Opens the port when it is not. In a browser that can wait for its owner. */
+  async opened(): Promise<FlashPort> {
     if (this.#port?.open) return this.#port;
     const port = await openSoon(this.ports, this.path, 115_200, CONSOLE_TIMES.startMs);
     port.onData = (bytes) => {
@@ -40,7 +41,7 @@ export class Console {
 
   /** Runs a line. It comes back as it was typed, and then the reply, indented. */
   async line(command: string): Promise<string | undefined> {
-    const port = await this.#opened();
+    const port = await this.opened();
     this.#text = "";
     await port.write(typed(command));
     const until = Date.now() + CONSOLE_TIMES.replyMs;
@@ -60,7 +61,7 @@ export class Console {
   }
 
   async restart() {
-    const port = await this.#opened();
+    const port = await this.opened();
     await port.write(typed("reboot"));
     await delay(CONSOLE_TIMES.restartMs);
     await this.close();

@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./web-serial": "./src/web-serial.ts",
     "./testing": "./src/testing.ts"
   },
   "scripts": {
@@ -15,6 +16,7 @@
   "dependencies": {
     "@atalaya/driver-core": "workspace:*",
     "@atalaya/protocol": "workspace:*",
+    "@noble/hashes": "^2.5.0",
     "esptool-js": "0.7.1"
   },
   "devDependencies": {

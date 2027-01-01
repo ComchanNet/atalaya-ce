@@ -339,6 +339,9 @@ importers:
       '@atalaya/protocol':
         specifier: workspace:*
         version: link:../protocol
+      '@noble/hashes':
+        specifier: ^2.5.0
+        version: 2.5.0
       esptool-js:
         specifier: 0.7.1
         version: 0.7.1

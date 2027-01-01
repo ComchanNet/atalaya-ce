@@ -96,6 +96,16 @@ describe("setting up a device", () => {
     expect(radio.settings["wifi.pwd"]).toBe("");
   });
 
+  it("does not count the time its owner takes to choose the port again", async () => {
+    const radio = device();
+    const open = radio.open.bind(radio);
+    radio.open = async () => {
+      if (radio.restarts) await new Promise((r) => setTimeout(r, 1_500)); // longer than joinMs
+      return open();
+    };
+    await setUp(radio).done;
+  });
+
   it("makes no key for a device that does not answer", async () => {
     const s = setUp(Object.assign(device(), { readyAt: Infinity }));
     await expect(s.done).rejects.toMatchObject({ code: "no-console" });

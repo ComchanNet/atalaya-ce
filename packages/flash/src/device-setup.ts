@@ -80,8 +80,14 @@ export async function setUpDevice(
     if (reply !== undefined) hooks.said(`  ${hide(reply, secret)}`);
     return reply;
   };
+  /** Before a wait with a limit, which is for the device and not for its owner. */
+  const opened = () =>
+    console.opened().catch(() => {
+      throw new FlashError("unplugged", "The device's USB port did not come back. Plug it in again.");
+    });
   try {
     hooks.step("console");
+    await opened();
     await waitForConsole(ask, CONSOLE_TIMES.firstStartMs);
     hooks.step("settings");
     for (const { setting, line, secret } of setupLines(settings, await edge())) {
@@ -93,6 +99,7 @@ export async function setUpDevice(
     hooks.step("restart");
     hooks.said("reboot");
     await console.restart();
+    await opened();
     hooks.step("wifi");
     await waitForWifi(ask, settings.wifi.ssid);
     hooks.step("atalaya");
