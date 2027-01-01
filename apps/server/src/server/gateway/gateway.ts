@@ -63,6 +63,8 @@ import { edgeOfKey } from "./keys";
 
 export const RADIO_TEST_DEADLINE_MS = 30_000;
 const HELLO_TIMEOUT_MS = 10_000;
+/** How long a command made while its edge connects may wait for the message that brings its secret. */
+const SECRET_WAIT_MS = 3_000;
 const MAX_HANDSHAKE_FAILURES = 20; // per IP per minute
 const SWEEP_INTERVAL_MS = 5_000;
 /** An edge that has said nothing for this long, and that no replica holds, is offline. */
@@ -884,7 +886,8 @@ export function createGateway(deps: GatewayDeps): Gateway {
     await settle(commandId);
   }
 
-  async function sendCommand(c: Connection, commandId: string, sealed?: SealedCommand) {
+  /** `waited`: it is among the commands that waited for the edge, and may be on its way by itself too. */
+  async function sendCommand(c: Connection, commandId: string, sealed?: SealedCommand, waited = false) {
     const [cmd] = await db
       .select()
       .from(commands)
@@ -909,7 +912,21 @@ export function createGateway(deps: GatewayDeps): Gateway {
     if (cmd.attempts > 0 && !(await holdApplyLock(redis, cmd)))
       return failCommand(c, cmd.id, "Another settings change started in the meantime.");
     // A stored command with a redacted secret can only run with its sealed original.
-    if (!sealed?.operations && JSON.stringify(operations).includes(REDACTED))
+    const redacted = !sealed?.operations && JSON.stringify(operations).includes(REDACTED);
+    if (waited && cmd.status === "queued" && (redacted || cmd.kind === "enrol")) {
+      // Just made: its secret comes with a message of its own. Given up below if that never arrives.
+      const giveUp = () => {
+        if (conns.get(c.edgeId) !== c) return;
+        sendCommand(c, cmd.id).catch((err: Error) =>
+          log.error(
+            { commandId: cmd.id, err: err.message },
+            "could not give up a command without its secret",
+          ),
+        );
+      };
+      return void setTimeout(giveUp, SECRET_WAIT_MS).unref();
+    }
+    if (redacted)
       return failCommand(c, cmd.id, "This command carried a secret and cannot be re-sent. Run it again.");
     if (cmd.kind === "enrol" && !sealed?.secret && cmd.status === "queued")
       return failCommand(c, cmd.id, "The admin password did not reach the edge. Enter it again.");
@@ -964,7 +981,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
         ),
       )
       .orderBy(asc(commands.queuedAt));
-    for (const { id } of pending) await sendCommand(c, id);
+    for (const { id } of pending) await sendCommand(c, id, undefined, true);
     if (pending.length) log.info({ edgeId: c.edgeId, count: pending.length }, "replayed pending commands");
   }
 

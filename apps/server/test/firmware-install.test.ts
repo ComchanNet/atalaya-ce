@@ -274,33 +274,89 @@ describe("a file its owner uploads", () => {
 });
 
 describe("observer firmware", () => {
-  it("is sent once when asked for while the edge connects, with what waits for it", async () => {
-    // The edge is greeted, then gets its radios, then what waited. Reading the radios' brokers is held up.
-    let release!: () => void;
-    const held = new Promise<void>((r) => (release = r));
-    let locked!: () => void;
-    const ready = new Promise<void>((r) => (locked = r));
-    const lock = db.transaction(async (tx) => {
-      await tx.execute(sql`lock table ${radioObserverBrokers} in access exclusive mode`);
-      locked();
-      await held;
-    });
-    await ready;
-    const s = await site();
-    const file = await upload(s.radioId, "heltec_v4_companion_observer_mqtt-v1.19.0.20-dev-5acfdd7.bin");
+  describe("asked for while the edge connects", () => {
     const wifi = { ssid: "My net", password: "do-not-store" };
-    await fw.installFirmware(ctx, s.radioId, { sha256: file.sha256, boardConfirmed: true, wifi });
-    const req = await s.request();
-    expect(s.got.map((m) => m.type)).not.toContain("radio.sync");
-    release();
-    await lock;
-    // The ping is answered after what waited was sent.
-    s.send("ping", {});
-    await waitFor(() => s.got.some((m) => m.type === "pong"));
-    expect(s.got.filter((m) => m.type === "cmd.request" && isFlash(m))).toHaveLength(1);
-    expect(req.operations[0]).toMatchObject({ wifi });
-    // Sent again without its password, it was given up while the edge was installing it.
-    expect(await fw.lastInstall(db, s.radioId)).toMatchObject({ state: "installing" });
+    const queued = (radioId: string) =>
+      waitFor(async () => {
+        const rows = await db.select().from(commands).where(eq(commands.radioId, radioId));
+        return rows.length > 0;
+      });
+
+    /**
+     * An edge that was greeted and waits for its radios, which come before what waited for it.
+     * `goOn` ends that, and returns once what waited was dealt with.
+     */
+    async function connecting() {
+      let release!: () => void;
+      const held = new Promise<void>((r) => (release = r));
+      let locked!: () => void;
+      const ready = new Promise<void>((r) => (locked = r));
+      const lock = db.transaction(async (tx) => {
+        await tx.execute(sql`lock table ${radioObserverBrokers} in access exclusive mode`);
+        locked();
+        await held;
+      });
+      await ready;
+      const s = await site();
+      const file = await upload(s.radioId, "heltec_v4_companion_observer_mqtt-v1.19.0.20-dev-5acfdd7.bin");
+      const goOn = async () => {
+        expect(s.got.map((m) => m.type)).not.toContain("radio.sync");
+        release();
+        await lock;
+        s.send("ping", {});
+        await waitFor(() => s.got.some((m) => m.type === "pong"));
+      };
+      const ask = (c = ctx) =>
+        fw.installFirmware(c, s.radioId, { sha256: file.sha256, boardConfirmed: true, wifi });
+      const requests = () => s.got.filter((m) => m.type === "cmd.request" && isFlash(m));
+      return { s, ask, goOn, requests };
+    }
+
+    /** The user's context, whose messages to the edge's server go out through `publish`. */
+    const through = (publish: (...args: [string, string]) => Promise<number>): svc.Ctx => ({
+      ...ctx,
+      redis: new Proxy(redis, {
+        get: (target, name) => {
+          if (name === "publish") return publish;
+          const value = Reflect.get(target, name) as unknown;
+          return typeof value === "function" ? (value.bind(target) as unknown) : value;
+        },
+      }),
+    });
+
+    it("is sent once, when its message comes before what waited", async () => {
+      const { s, ask, goOn, requests } = await connecting();
+      await ask();
+      expect((await s.request()).operations[0]).toMatchObject({ wifi });
+      await goOn();
+      expect(requests()).toHaveLength(1);
+      expect(await fw.lastInstall(db, s.radioId)).toMatchObject({ state: "installing" });
+    });
+
+    it("is sent once, when its message comes after", async () => {
+      const { s, ask, goOn, requests } = await connecting();
+      let deliver!: () => void;
+      const arrives = new Promise<void>((r) => (deliver = r));
+      const asked = ask(through(async (...args) => (await arrives, redis.publish(...args))));
+      await queued(s.radioId);
+      await goOn();
+      expect(requests()).toHaveLength(0);
+      deliver();
+      await asked;
+      expect((await s.request()).operations[0]).toMatchObject({ wifi });
+      expect(requests()).toHaveLength(1);
+      expect(await fw.lastInstall(db, s.radioId)).toMatchObject({ state: "installing" });
+    });
+
+    it("fails soon, when its message is lost with the password", async () => {
+      const { s, ask, goOn, requests } = await connecting();
+      await ask(through(async () => 1));
+      await goOn();
+      await waitFor(async () => (await fw.lastInstall(db, s.radioId))?.state === "failed");
+      const [cmd] = await db.select().from(commands).where(eq(commands.radioId, s.radioId));
+      expect(cmd!.error).toMatch(/cannot be re-sent/);
+      expect(requests()).toHaveLength(0);
+    });
   });
 
   it("takes the Wi-Fi password to the edge only, and moves the radio to its new address", async () => {
