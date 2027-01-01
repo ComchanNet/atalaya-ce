@@ -9,6 +9,7 @@ const nextConfig: NextConfig = {
     "@atalaya/db",
     "@atalaya/driver-core",
     "@atalaya/driver-meshcore",
+    "@atalaya/flash",
     "@atalaya/mailer",
     "@atalaya/protocol",
     "@atalaya/push",

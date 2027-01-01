@@ -4,9 +4,7 @@
 // lie elsewhere and stay.
 import { delay } from "@atalaya/driver-core";
 import { crc16, type Nrf52Firmware } from "@atalaya/driver-core/firmware";
-import type { SerialDevice } from "../serial";
-import type { WriteHooks } from "./index";
-import { openSoon, type FlashPort, type FlashPorts } from "./port";
+import { openSoon, type FlashDevice, type FlashPort, type FlashPorts, type WriteHooks } from "@atalaya/flash";
 
 const TOUCH_BAUD = 1200;
 const BAUD = 115_200;
@@ -74,11 +72,11 @@ export async function writeNrf52(
 
 // ---- finding it in its update mode ------------------------------------------------------------
 
-const same = (a: SerialDevice, b: SerialDevice) =>
+const same = (a: FlashDevice, b: FlashDevice) =>
   a.path === b.path && a.vendorId === b.vendorId && a.productId === b.productId && a.byId === b.byId;
 /** USB vendors of the start-up code, which numbers its products as the radio's own do, less 0x8000. */
 const BOOT_VENDORS = ["239a", "2886"];
-const inUpdateMode = (d: SerialDevice) =>
+const inUpdateMode = (d: FlashDevice) =>
   BOOT_VENDORS.includes(d.vendorId ?? "") && parseInt(d.productId ?? "ffff", 16) < 0x8000;
 
 const NOT_BACK =

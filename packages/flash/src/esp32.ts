@@ -8,13 +8,19 @@ import {
   programSlot,
   readPartitions,
   startNote,
-  type Esp32Firmware,
-} from "@atalaya/driver-core/firmware";
+} from "@atalaya/driver-core/partitions";
+import type { Esp32Firmware } from "@atalaya/driver-core/firmware";
+import type { FlashProgress } from "@atalaya/protocol";
 import { ESPLoader, Transport } from "esptool-js";
-import { createHash } from "node:crypto";
-import { setImmediate as turn } from "node:timers/promises";
 import type { FlashPort, FlashPorts } from "./port";
-import type { WriteHooks } from "./index";
+
+export interface WriteHooks {
+  progress(p: FlashProgress): void;
+  /** Called right before the first change to the radio: from here on it must not be stopped. */
+  writing(): void;
+}
+/** In hexadecimal. Browsers have none of their own. */
+export type Md5 = (data: Uint8Array) => string;
 
 const ROM_BAUD = 115_200;
 /** For a radio with a USB chip in front of it. One on its own USB port ignores the speed. */
@@ -50,7 +56,10 @@ class PortTransport extends Transport {
     const self = this as unknown as { buffer: Uint8Array };
     self.buffer = new Uint8Array(0);
     port.onData = (bytes) => {
-      self.buffer = Buffer.concat([self.buffer, bytes]);
+      const both = new Uint8Array(self.buffer.length + bytes.length);
+      both.set(self.buffer);
+      both.set(bytes, self.buffer.length);
+      self.buffer = both;
     };
   }
 
@@ -62,7 +71,7 @@ class PortTransport extends Transport {
 
   /** Does not wait out the time for an answer from a radio that is no longer there. */
   override async read(timeout: number): Promise<Uint8Array> {
-    let timer: NodeJS.Timeout | undefined;
+    let timer: ReturnType<typeof setInterval> | undefined;
     const gone = new Promise<never>((_, reject) => {
       timer = setInterval(() => {
         if (!this.#port?.open) reject(new Error(UNPLUGGED));
@@ -78,14 +87,14 @@ class PortTransport extends Transport {
   }
 
   /**
-   * esptool-js looks at the clock before it looks at what came in. When the edge itself was held up for
+   * esptool-js looks at the clock before it looks at what came in. When the program itself was held up for
    * longer than the time for an answer, as short as 200 ms, it gave up on one that was there.
    */
   async #answer(timeout: number): Promise<Uint8Array> {
     try {
       return await super.read(timeout);
     } catch (err) {
-      await turn();
+      await delay(0);
       if ((this as unknown as { buffer: Uint8Array }).buffer.length === 0) throw err;
       return super.read(timeout);
     }
@@ -123,13 +132,12 @@ class PortTransport extends Transport {
 
 const hexId = (id: string | undefined) => (id ? parseInt(id, 16) : undefined);
 
-const md5 = (data: Uint8Array) => createHash("md5").update(data).digest("hex");
-
 export async function writeEsp32(
   ports: FlashPorts,
   path: string,
   firmware: Esp32Firmware,
   { progress, writing }: WriteHooks,
+  md5: Md5,
 ): Promise<void> {
   const device = (await ports.list()).find((d) => d.path === path || d.byId === path);
   const transport = new PortTransport(ports, path, device);
@@ -137,7 +145,7 @@ export async function writeEsp32(
     const loader = new ESPLoader({
       transport,
       baudrate: device?.vendorId === "303a" ? ROM_BAUD : FAST_BAUD,
-      // It would write its progress to the edge's log.
+      // It would write its progress to the log.
       terminal: { clean: () => undefined, write: () => undefined, writeLine: () => undefined },
     });
     try {

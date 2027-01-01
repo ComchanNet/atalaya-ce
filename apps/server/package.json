@@ -23,6 +23,7 @@
     "@atalaya/db": "workspace:*",
     "@atalaya/driver-core": "workspace:*",
     "@atalaya/driver-meshcore": "workspace:*",
+    "@atalaya/flash": "workspace:*",
     "@atalaya/mailer": "workspace:*",
     "@atalaya/protocol": "workspace:*",
     "@atalaya/push": "workspace:*",

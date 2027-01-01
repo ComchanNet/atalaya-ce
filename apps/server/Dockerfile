@@ -20,6 +20,7 @@ COPY packages/protocol/package.json packages/protocol/
 COPY packages/auth-policy/package.json packages/auth-policy/
 COPY packages/driver-core/package.json packages/driver-core/
 COPY packages/driver-meshcore/package.json packages/driver-meshcore/
+COPY packages/flash/package.json packages/flash/
 RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
     pnpm install --frozen-lockfile --filter atalaya --filter "@atalaya/server..."
 COPY tsconfig.base.json eslint.config.mjs ./
@@ -30,6 +31,7 @@ COPY packages/protocol packages/protocol
 COPY packages/auth-policy packages/auth-policy
 COPY packages/driver-core packages/driver-core
 COPY packages/driver-meshcore packages/driver-meshcore
+COPY packages/flash packages/flash
 COPY apps/server apps/server
 RUN pnpm --filter @atalaya/server build
 # The native modules in the image are the target's, not those of the machine building it.

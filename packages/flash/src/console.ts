@@ -13,6 +13,8 @@ export const CONSOLE_TIMES = {
   pollMs: 2_000,
 };
 
+const typed = (command: string) => new TextEncoder().encode(`${command}\r`);
+
 class Console {
   #port: FlashPort | undefined;
   #text = "";
@@ -26,7 +28,7 @@ class Console {
     if (this.#port?.open) return this.#port;
     const port = await openSoon(this.ports, this.path, 115_200, CONSOLE_TIMES.startMs);
     port.onData = (bytes) => {
-      this.#text = (this.#text + Buffer.from(bytes).toString("latin1")).slice(-4096);
+      this.#text = (this.#text + String.fromCharCode(...bytes)).slice(-4096);
     };
     this.#port = port;
     return port;
@@ -36,7 +38,7 @@ class Console {
   async line(command: string): Promise<string | undefined> {
     const port = await this.#opened();
     this.#text = "";
-    await port.write(Buffer.from(`${command}\r`));
+    await port.write(typed(command));
     const until = Date.now() + CONSOLE_TIMES.replyMs;
     while (Date.now() < until) {
       const echo = this.#text.indexOf(`${command}\r`);
@@ -55,7 +57,7 @@ class Console {
 
   async restart() {
     const port = await this.#opened();
-    await port.write(Buffer.from("reboot\r"));
+    await port.write(typed("reboot"));
     await delay(CONSOLE_TIMES.restartMs);
     await this.close();
   }
