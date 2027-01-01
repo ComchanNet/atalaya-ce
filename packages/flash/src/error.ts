@@ -17,6 +17,8 @@ export class FlashError extends Error {
   constructor(
     readonly code: FlashErrorCode,
     message: string,
+    /** The setting that was not taken, or what the device said of its link. */
+    readonly detail?: string,
   ) {
     super(message);
     this.name = "FlashError";

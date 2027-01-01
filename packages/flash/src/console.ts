@@ -18,6 +18,9 @@ export const CONSOLE_TIMES = {
 };
 
 const typed = (command: string) => new TextEncoder().encode(`${command}\r`);
+// What arrives is kept as one character per byte: a name's letters can be several, and come in parts.
+const asBytes = (bytes: Uint8Array) => String.fromCharCode(...bytes);
+const asText = (kept: string) => new TextDecoder().decode(Uint8Array.from(kept, (c) => c.charCodeAt(0)));
 
 export class Console {
   #port: FlashPort | undefined;
@@ -33,7 +36,7 @@ export class Console {
     if (this.#port?.open) return this.#port;
     const port = await openSoon(this.ports, this.path, 115_200, CONSOLE_TIMES.startMs);
     port.onData = (bytes) => {
-      this.#text = (this.#text + String.fromCharCode(...bytes)).slice(-4096);
+      this.#text = (this.#text + asBytes(bytes)).slice(-4096);
     };
     this.#port = port;
     return port;
@@ -43,13 +46,14 @@ export class Console {
   async line(command: string): Promise<string | undefined> {
     const port = await this.opened();
     this.#text = "";
-    await port.write(typed(command));
+    const sent = typed(command);
+    await port.write(sent);
     const until = Date.now() + CONSOLE_TIMES.replyMs;
     while (Date.now() < until) {
-      const echo = this.#text.indexOf(`${command}\r`);
+      const echo = this.#text.indexOf(asBytes(sent));
       const reply =
-        echo < 0 ? null : /(?:^|[\r\n]) {2}([^\r\n]*)\r?\n/.exec(this.#text.slice(echo + command.length));
-      if (reply) return reply[1]!.replace(/^> /, "").trim();
+        echo < 0 ? null : /(?:^|[\r\n]) {2}([^\r\n]*)\r?\n/.exec(this.#text.slice(echo + sent.length - 1));
+      if (reply) return asText(reply[1]!).replace(/^> /, "").trim();
       await delay(20);
     }
     return undefined;

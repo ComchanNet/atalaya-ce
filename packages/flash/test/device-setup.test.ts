@@ -89,6 +89,15 @@ describe("setting up a device", () => {
     for (const secret of ["right-password", key, "kkkk"]) expect(text).not.toContain(secret);
   });
 
+  it("takes a name that is not only English letters", async () => {
+    const radio = device();
+    const s = setUp(radio, { name: "Café 塔" });
+    await s.done;
+    expect(radio.settings.name).toBe("Café 塔");
+    expect(s.said.join("\n")).toContain("name is now Café 塔");
+    expect((await readDevice(radio, PORT))?.name).toBe("Café 塔");
+  });
+
   it("clears the old password for an open network", async () => {
     const radio = device({ password: "" });
     radio.settings["wifi.pwd"] = "old-password";
@@ -117,20 +126,20 @@ describe("setting up a device", () => {
       "a setting",
       device(),
       { name: "Roof:V4" },
-      { code: "setting", message: expect.stringContaining("name") },
+      { code: "setting", detail: "name", message: expect.stringContaining("name") },
     ],
     ["the network", device({ password: "other" }), {}, { code: "wifi" }],
     [
       "the key",
       device({ status: "key refused for 2s, atalaya.test" }),
       {},
-      { code: "refused", message: expect.stringContaining("key refused") },
+      { code: "refused", detail: "key refused for 2s, atalaya.test" },
     ],
     [
       "the server",
       device({ status: "connecting for 9s, atalaya.test, last error: no route" }),
       {},
-      { code: "not-online", message: expect.stringContaining("no route") },
+      { code: "not-online", detail: expect.stringContaining("no route") },
     ],
   ])("says what is wrong: %s", async (_, radio, over, error) => {
     const s = setUp(radio, over);

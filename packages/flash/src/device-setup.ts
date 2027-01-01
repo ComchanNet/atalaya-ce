@@ -94,7 +94,7 @@ export async function setUpDevice(
       // Once more when its reply was lost in the log it writes: setting it twice does no harm.
       const reply = (await shown(line, secret)) ?? (await shown(line, secret));
       if (reply === undefined || isRefusal(reply))
-        throw new FlashError("setting", `The device did not take its ${setting}.`);
+        throw new FlashError("setting", `The device did not take its ${setting}.`, setting);
     }
     hooks.step("restart");
     hooks.said("reboot");
@@ -113,13 +113,14 @@ export async function setUpDevice(
         last = text;
         if (state === "online") return;
         if (state === "refused")
-          throw new FlashError("refused", `Atalaya does not take this device. It says: ${text}`);
+          throw new FlashError("refused", `Atalaya does not take this device. It says: ${text}`, text);
       }
       await delay(CONSOLE_TIMES.pollMs);
     }
     throw new FlashError(
       "not-online",
       `The device is on the network, but does not reach Atalaya.${last ? ` It says: ${last}` : ""}`,
+      last,
     );
   } finally {
     await console.close();
