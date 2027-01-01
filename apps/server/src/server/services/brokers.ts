@@ -176,8 +176,11 @@ export async function createBroker(ctx: Ctx, input: BrokerInput): Promise<Broker
   return b!;
 }
 
-/** The services a radio can start publishing to at once: all but those that give each user a login. */
-export const servicesFor = (device: EdgeDevice | null) =>
+/**
+ * The services a radio can start publishing to at once: all but those that give each user a login.
+ * `true`: a device that is still to come.
+ */
+export const servicesFor = (device: EdgeDevice | true | null) =>
   OBSERVER_SERVICES.filter((s) => (s.auth !== "password" || s.login) && (device || !s.deviceOnly)).toSorted(
     (a, b) => a.name.localeCompare(b.name),
   );
@@ -248,13 +251,13 @@ export async function deleteBroker(ctx: Ctx, brokerId: string): Promise<Broker> 
 }
 
 /**
- * Like `setRadioObserver`, also publishing to a known service. Its broker is added to the user's, and
- * goes again when the radio does not take it.
+ * Like `setRadioObserver`, also publishing to known services. Their brokers are added to the user's,
+ * and go again when the radio does not take them all.
  */
-export async function setRadioObserverWithService(
+export async function setRadioObserverWithServices(
   ctx: Ctx,
   radioId: string,
-  input: { region: string; brokerIds: string[]; service: string },
+  input: { region: string; brokerIds: string[]; services: string[] },
 ) {
   const [row] = await ctx.db
     .select({ device: edges.device })
@@ -263,17 +266,37 @@ export async function setRadioObserverWithService(
     .where(and(eq(radios.id, radioId), eq(radios.ownerId, ctx.userId)))
     .limit(1);
   if (!row) throw new NotFoundError("Radio not found");
-  const { broker, added } = await brokerForService(ctx, input.service, row.device as EdgeDevice | null);
+  const brokerIds = [...input.brokerIds];
+  const added: Broker[] = [];
   try {
-    const set = await setRadioObserver(ctx, radioId, {
-      region: input.region,
-      brokerIds: [...input.brokerIds, broker.id],
-    });
-    return { ...set, added: added ? broker : null };
+    for (const name of input.services) {
+      const of = await brokerForService(ctx, name, row.device as EdgeDevice | null);
+      if (of.added) added.push(of.broker);
+      brokerIds.push(of.broker.id);
+    }
+    return { ...(await setRadioObserver(ctx, radioId, { region: input.region, brokerIds })), added };
   } catch (error) {
-    if (added) await ctx.db.delete(mqttBrokers).where(eq(mqttBrokers.id, broker.id));
+    if (added.length)
+      await ctx.db.delete(mqttBrokers).where(
+        inArray(
+          mqttBrokers.id,
+          added.map((b) => b.id),
+        ),
+      );
     throw error;
   }
+}
+
+export async function setRadioObserverWithService(
+  ctx: Ctx,
+  radioId: string,
+  { service, ...input }: { region: string; brokerIds: string[]; service: string },
+) {
+  const { added, ...set } = await setRadioObserverWithServices(ctx, radioId, {
+    ...input,
+    services: [service],
+  });
+  return { ...set, added: added[0] ?? null };
 }
 
 /**

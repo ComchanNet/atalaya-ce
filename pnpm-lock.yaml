@@ -43,6 +43,9 @@ importers:
       '@atalaya/driver-meshcore':
         specifier: workspace:*
         version: link:../../packages/driver-meshcore
+      '@atalaya/flash':
+        specifier: workspace:*
+        version: link:../../packages/flash
       '@atalaya/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol
@@ -101,6 +104,9 @@ importers:
       '@atalaya/driver-meshcore':
         specifier: workspace:*
         version: link:../../packages/driver-meshcore
+      '@atalaya/flash':
+        specifier: workspace:*
+        version: link:../../packages/flash
       '@atalaya/mailer':
         specifier: workspace:*
         version: link:../../packages/mailer
@@ -321,6 +327,31 @@ importers:
       serialport:
         specifier: ^13.0.0
         version: 13.0.0
+      vitest:
+        specifier: ^5.1.2
+        version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.12)(@vitest/coverage-v8@5.1.2)(vite@8.4.4(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16)(yaml@2.9.1))
+
+  packages/flash:
+    dependencies:
+      '@atalaya/driver-core':
+        specifier: workspace:*
+        version: link:../driver-core
+      '@atalaya/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+      '@noble/hashes':
+        specifier: ^2.5.0
+        version: 2.5.0
+      esptool-js:
+        specifier: 0.7.1
+        version: 0.7.1
+    devDependencies:
+      '@types/node':
+        specifier: ^26.6.12
+        version: 26.6.12
+      esbuild:
+        specifier: ^0.28.2
+        version: 0.28.2
       vitest:
         specifier: ^5.1.2
         version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.12)(@vitest/coverage-v8@5.1.2)(vite@8.4.4(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16)(yaml@2.9.1))

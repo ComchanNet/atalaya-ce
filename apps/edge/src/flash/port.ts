@@ -1,24 +1,7 @@
-// A serial port as the flashing code uses it: raw bytes, the control lines and the speed. The real one
-// is `serialport`; tests put a simulated radio behind the same interface.
-import { delay } from "@atalaya/driver-core";
+// The serial ports of the computer the edge runs on, as the flashing code uses them.
+import type { FlashPort, FlashPorts } from "@atalaya/flash";
 import { controlLines, type ControlLines } from "./lines";
-import { listSerialDevices, type SerialDevice } from "../serial";
-
-export interface FlashPort {
-  write(bytes: Uint8Array): Promise<void>;
-  /** Sets both control lines at once. */
-  signals(lines: { dtr: boolean; rts: boolean }): Promise<void>;
-  setBaud(baud: number): Promise<void>;
-  close(): Promise<void>;
-  onData: ((bytes: Uint8Array) => void) | undefined;
-  /** Whether it is still there: a radio that restarts takes its own USB port with it. */
-  readonly open: boolean;
-}
-
-export interface FlashPorts {
-  open(path: string, baud: number): Promise<FlashPort>;
-  list(): Promise<SerialDevice[]>;
-}
+import { listSerialDevices } from "../serial";
 
 export const serialPorts: FlashPorts = {
   list: listSerialDevices,
@@ -61,21 +44,3 @@ export const serialPorts: FlashPorts = {
     return self;
   },
 };
-
-/** Opens a port that may only just be coming back, or is still being let go of. */
-export async function openSoon(
-  ports: FlashPorts,
-  path: string,
-  baud: number,
-  ms = 5_000,
-): Promise<FlashPort> {
-  const until = Date.now() + ms;
-  for (;;) {
-    try {
-      return await ports.open(path, baud);
-    } catch (err) {
-      if (Date.now() >= until) throw new Error(`Could not open ${path}: ${(err as Error).message}`);
-      await delay(250);
-    }
-  }
-}

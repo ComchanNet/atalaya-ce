@@ -1,13 +1,14 @@
 // Starts everything the browser tests need, and stops it again: TimescaleDB and Redis in containers,
 // the built server, and the built edge client.
 import { spawn, type ChildProcess } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startTestDatabase } from "@atalaya/db/testing";
+import { sampleEsp32App, sampleMerged } from "@atalaya/driver-core/firmware-samples";
 import { EDGE_WS_PATH, type EdgeDevice } from "@atalaya/protocol";
 import { Redis } from "ioredis";
 import { GenericContainer } from "testcontainers";
@@ -31,6 +32,32 @@ const officialReleases = () => ({
     })),
   })),
 });
+
+/** The firmware with the edge built in, for a Heltec V4. Its bytes do not compress, as real ones. */
+function edgeFirmware() {
+  const app = sampleEsp32App({ size: 150_000 });
+  randomBytes(140_000).copy(app, 4_096);
+  const merged = sampleMerged(app);
+  const asset = (bytes: Buffer, end: string) => ({
+    name: `heltec_v4_companion_observer_mqtt-v1.19.0.2-atalaya-a292187${end}.bin`,
+    size: bytes.length,
+    sha256: createHash("sha256").update(bytes).digest("hex"),
+    url: "https://github.com/ComchanNet/MeshCore/releases/download/none",
+  });
+  const file = {
+    board: "heltec_v4_companion_observer_mqtt",
+    ...asset(app, ""),
+    merged: asset(merged, "-merged"),
+  };
+  const release = {
+    version: "1.19.0.2",
+    stage: "release",
+    publishedAt: "2026-12-30T10:00:00Z",
+    page: "https://github.com/ComchanNet/MeshCore/releases/tag/none",
+    files: [file],
+  };
+  return { app, merged, file, list: { fetchedAt: Date.now(), releases: [release] } };
+}
 
 async function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -69,6 +96,8 @@ export interface Stack {
   url: string;
   databaseUrl: string;
   adminPassword: string;
+  /** The newest firmware with the edge built in. */
+  firmware: { app: Buffer; merged: Buffer };
   /** Runs the edge client with a key from the page. */
   startEdge: (apiKey: string) => void;
   /** Connects a simulated MeshCore device that runs the edge itself. */
@@ -93,6 +122,10 @@ export async function startStack(): Promise<Stack> {
   // The firmware releases as if just fetched: the tests ask GitHub nothing.
   const cache = new Redis(`redis://${redis.getHost()}:${redis.getMappedPort(6379)}`);
   await cache.set("atalaya:firmware-releases:1:official", JSON.stringify(officialReleases()));
+  const { app, merged, file, list } = edgeFirmware();
+  await cache.set("atalaya:firmware-releases:1:atalaya", JSON.stringify(list));
+  await cache.set(`atalaya:firmware-edge:${file.sha256}`, app);
+  await cache.set(`atalaya:firmware-edge:${file.merged.sha256}`, merged);
   cache.disconnect();
   const url = `http://localhost:${port}`;
   const adminPassword = randomBytes(12).toString("hex");
@@ -136,6 +169,7 @@ export async function startStack(): Promise<Stack> {
     url,
     databaseUrl: pg.getConnectionUri(),
     adminPassword,
+    firmware: { app, merged },
     startEdge: (apiKey) =>
       void running.push(
         run("edge", "dist/main.js", at("../../edge"), {

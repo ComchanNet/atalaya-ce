@@ -1,6 +1,14 @@
 import { clientIpOf, undeclaredProxy } from "@/server/client-ip";
 import { describe, expect, it } from "vitest";
 import { contentSecurityPolicy, newNonce } from "@/lib/security-headers";
+import nextConfig from "../next.config";
+
+it("lets its own pages use serial ports, and no other part of the computer", async () => {
+  const [all] = await nextConfig.headers!();
+  const policy = all!.headers.find((h) => h.key === "Permissions-Policy")!.value.split(", ");
+  expect(policy).toContain("serial=(self)");
+  for (const other of ["usb=()", "camera=()", "microphone=()"]) expect(policy).toContain(other);
+});
 
 describe("content security policy", () => {
   it("allows only this request's scripts, no framing, no plugins", () => {

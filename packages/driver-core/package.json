@@ -6,7 +6,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./firmware": "./src/firmware-file.ts",
-    "./firmware-samples": "./src/firmware-samples.ts"
+    "./firmware-samples": "./src/firmware-samples.ts",
+    "./partitions": "./src/partitions.ts"
   },
   "scripts": {
     "lint": "eslint src test",

@@ -8,18 +8,24 @@ import { MAX_FIRMWARE_FILE_BYTES } from "@atalaya/protocol";
 import { parseFirmwareName, type FirmwareStage } from "@/lib/firmware-files";
 import { ConflictError } from "../dal/errors";
 
-export type ReleaseSource = "official" | "observer";
+/** `atalaya`: the firmware with the Atalaya edge built in, which a browser installs on a new device. */
+export type ReleaseSource = "official" | "observer" | "atalaya";
 export const RELEASE_REPOS = {
   official: "meshcore-dev/MeshCore",
   observer: "agessaman/MeshCore",
+  atalaya: "ComchanNet/MeshCore",
 } as const satisfies Record<ReleaseSource, string>;
 
-export interface ReleaseFile {
-  board: string;
+interface Asset {
   name: string;
   size: number;
   sha256: string;
   url: string;
+}
+export interface ReleaseFile extends Asset {
+  board: string;
+  /** The same build as a whole flash, for a radio that is erased first. Only from `atalaya`. */
+  merged?: Asset;
 }
 export interface FirmwareRelease {
   version: string;
@@ -71,6 +77,14 @@ const stageOf = (tag: string, version: string, prerelease: boolean): FirmwareSta
       ? "beta"
       : "release";
 
+/** A file whose SHA-256 GitHub gives, from the place it should come from, and not too large. */
+function asset(a: z.infer<typeof githubReleases>[number]["assets"][number], from: string): Asset | undefined {
+  const sha256 = /^sha256:([0-9a-f]{64})$/.exec(a.digest ?? "")?.[1];
+  if (!sha256 || a.size > MAX_FIRMWARE_FILE_BYTES || !a.browser_download_url.startsWith(from))
+    return undefined;
+  return { name: a.name, size: a.size, sha256, url: a.browser_download_url };
+}
+
 /** The builds in GitHub's answer that can be installed over USB: newest first, tried ones before others. */
 export function installable(source: ReleaseSource, answer: unknown): FirmwareRelease[] {
   const wanted = source === "official" ? "usb" : "observer";
@@ -79,15 +93,18 @@ export function installable(source: ReleaseSource, answer: unknown): FirmwareRel
   for (const r of githubReleases.parse(answer)) {
     if (r.draft || !r.html_url.startsWith(from)) continue;
     const names = new Set(r.assets.map((a) => a.name));
-    for (const a of r.assets) {
+    const usable = new Map(
+      r.assets.flatMap((a) => asset(a, `${from}download/`) ?? []).map((a) => [a.name, a]),
+    );
+    for (const a of usable.values()) {
       const name = parseFirmwareName(a.name);
-      const sha256 = /^sha256:([0-9a-f]{64})$/.exec(a.digest ?? "")?.[1];
-      if (name?.role !== wanted || !sha256 || a.size > MAX_FIRMWARE_FILE_BYTES) continue;
-      if (!a.browser_download_url.startsWith(`${from}download/`)) continue;
+      if (name?.role !== wanted) continue;
       // Every ESP32 build also comes as a whole flash; a .bin without one is for another chip.
       const program = a.name.endsWith(".bin") && !a.name.endsWith("-merged.bin");
       if (!a.name.endsWith(".zip") && !(program && names.has(a.name.replace(/\.bin$/, "-merged.bin"))))
         continue;
+      const merged = source === "atalaya" ? usable.get(a.name.replace(/\.bin$/, "-merged.bin")) : undefined;
+      if (source === "atalaya" && !merged) continue;
       const stage = stageOf(r.tag_name, name.version, !!r.prerelease);
       // Some of the observer project's releases hold two versions, and are added to over time.
       const key = `${r.tag_name} ${name.version}`;
@@ -99,13 +116,7 @@ export function installable(source: ReleaseSource, answer: unknown): FirmwareRel
         files: [],
       };
       if (!release.files.some((f) => f.board === name.board))
-        release.files.push({
-          board: name.board,
-          name: a.name,
-          size: a.size,
-          sha256,
-          url: a.browser_download_url,
-        });
+        release.files.push({ board: name.board, ...a, ...(merged ? { merged } : {}) });
       found.set(key, release);
     }
   }
@@ -183,7 +194,10 @@ export async function newestKnown(redis: Redis, source: ReleaseSource): Promise<
 }
 
 /** Downloads a release's file and makes sure it is the one GitHub lists. */
-export async function downloadFirmware(file: ReleaseFile, get: Fetch = fetch): Promise<Buffer> {
+export async function downloadFirmware(
+  file: Omit<ReleaseFile, "board" | "merged">,
+  get: Fetch = fetch,
+): Promise<Buffer> {
   const failed = () => new ConflictError("Atalaya could not download that file from GitHub. Try again.");
   try {
     const res = await get(file.url, {

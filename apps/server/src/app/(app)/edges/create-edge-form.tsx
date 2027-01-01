@@ -27,7 +27,7 @@ export function CreateEdgeForm({ publicUrl, image }: { publicUrl: string; image:
 
   return (
     <form action={action} className="flex flex-wrap items-end gap-3">
-      <div className="min-w-60 flex-1">
+      <div className="min-w-0 flex-1 basis-52">
         <Field
           label="Name"
           htmlFor="edge-name"

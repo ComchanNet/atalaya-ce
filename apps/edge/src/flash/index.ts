@@ -1,20 +1,13 @@
 // Installs firmware on a radio attached over USB: fetches the file from the server, checks it, and
 // writes it the way the radio's chip takes it.
 import { readFirmware, type Firmware } from "@atalaya/driver-core/firmware";
-import { EDGE_FIRMWARE_PATH, type FlashProgress, type Operation, type Wifi } from "@atalaya/protocol";
+import { joinWifi, writeEsp32, type FlashPorts, type WriteHooks } from "@atalaya/flash";
+import { EDGE_FIRMWARE_PATH, type Operation, type Wifi } from "@atalaya/protocol";
 import { createHash } from "node:crypto";
-import { joinWifi } from "./console";
-import { writeEsp32 } from "./esp32";
 import { writeNrf52 } from "./nrf52";
-import { serialPorts, type FlashPorts } from "./port";
+import { serialPorts } from "./port";
 
 export type FirmwareRef = Extract<Operation, { kind: "flash" }>["file"];
-
-export interface WriteHooks {
-  progress(p: FlashProgress): void;
-  /** Called right before the first change to the radio: from here on it must not be stopped. */
-  writing(): void;
-}
 
 export interface Installer {
   fetch(file: FirmwareRef, signal: AbortSignal): Promise<Firmware>;
@@ -34,6 +27,8 @@ export function firmwareUrl(server: string, sha256: string): string {
 }
 
 const FETCH_TIMEOUT_MS = 120_000;
+
+const md5 = (data: Uint8Array) => createHash("md5").update(data).digest("hex");
 
 export function createInstaller(opts: {
   /** The server's URL, as the gateway connection has it. */
@@ -74,7 +69,7 @@ export function createInstaller(opts: {
     },
     write: (path, firmware, hooks) =>
       firmware.platform === "esp32"
-        ? writeEsp32(ports, path, firmware, hooks)
+        ? writeEsp32(ports, path, firmware, hooks, md5)
         : writeNrf52(ports, path, firmware, hooks),
     join: (path, wifi) => joinWifi(ports, path, wifi),
   };

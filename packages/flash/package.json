@@ -1,0 +1,27 @@
+{
+  "name": "@atalaya/flash",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./web-serial": "./src/web-serial.ts",
+    "./testing": "./src/testing.ts"
+  },
+  "scripts": {
+    "lint": "eslint src test",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@atalaya/driver-core": "workspace:*",
+    "@atalaya/protocol": "workspace:*",
+    "@noble/hashes": "^2.5.0",
+    "esptool-js": "0.7.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "esbuild": "^0.28.2",
+    "vitest": "^5.1.2"
+  }
+}

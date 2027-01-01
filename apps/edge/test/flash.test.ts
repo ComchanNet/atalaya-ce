@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { createServer, type RequestListener } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { CONSOLE_TIMES, joinWifi } from "../src/flash/console";
+import { CONSOLE_TIMES, joinWifi } from "@atalaya/flash";
 import { createInstaller, firmwareUrl } from "../src/flash";
 import { NRF52_TIMES } from "../src/flash/nrf52";
 import { FakeConsole, FakeNrf52, install } from "./fake-radios";

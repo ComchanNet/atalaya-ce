@@ -4,6 +4,15 @@
 import { MAX_FIRMWARE_FILE_BYTES } from "@atalaya/protocol";
 import { createHash } from "node:crypto";
 import { inflateRawSync } from "node:zlib";
+import {
+  PARTITION_ENTRY,
+  PARTITION_TABLE_AT,
+  PARTITION_TABLE_BYTES,
+  programSlot,
+  readPartitions,
+} from "./partitions";
+
+export * from "./partitions";
 
 /** The largest file taken: more than any MeshCore build, and than a radio's flash has room for. */
 export const MAX_FIRMWARE_BYTES = MAX_FIRMWARE_FILE_BYTES;
@@ -71,8 +80,6 @@ const IMAGE_HEADER = 24;
 const SEGMENT_HEADER = 8;
 /** An app's description is the first thing in it. Start-up code has none. */
 const APP_DESCRIPTION = 0xabcd5432;
-export const PARTITION_TABLE_AT = 0x8000;
-export const PARTITION_TABLE_BYTES = 0xc00;
 
 const NOT_FIRMWARE =
   "This is not firmware Atalaya can install. Choose a .bin file (ESP32) or a .zip (nRF52).";
@@ -125,46 +132,6 @@ function readImage(image: Buffer): { chip: string; app: Uint8Array } {
   }
   return { chip, app: image.subarray(0, total) };
 }
-
-export interface Partition {
-  type: number;
-  subtype: number;
-  offset: number;
-  size: number;
-  label: string;
-}
-const PARTITION_ENTRY = 32;
-const PARTITION_MAGIC = 0x50aa;
-const APP = 0;
-const DATA = 1;
-const OTA_DATA = 0;
-
-/** An ESP32's partition table, or null when there is none at that place. */
-export function readPartitions(table: Uint8Array): Partition[] | null {
-  const b = Buffer.from(table.buffer, table.byteOffset, table.byteLength);
-  const found: Partition[] = [];
-  for (let at = 0; at + PARTITION_ENTRY <= b.length; at += PARTITION_ENTRY) {
-    if (b.readUInt16LE(at) !== PARTITION_MAGIC) break;
-    found.push({
-      type: b[at + 2]!,
-      subtype: b[at + 3]!,
-      offset: b.readUInt32LE(at + 4),
-      size: b.readUInt32LE(at + 8),
-      label: b
-        .subarray(at + 12, at + 28)
-        .toString("latin1")
-        .replace(/\0.*$/s, ""),
-    });
-  }
-  return found.length ? found : null;
-}
-
-/** Where the program goes that the chip starts when it has no note of another: the first slot. */
-export const programSlot = (table: Partition[]) =>
-  table.filter((p) => p.type === APP).sort((a, b) => a.offset - b.offset)[0];
-
-/** The note of which slot to start. Blank, the chip starts the first. */
-export const startNote = (table: Partition[]) => table.find((p) => p.type === DATA && p.subtype === OTA_DATA);
 
 // ---- nRF52 -----------------------------------------------------------------------------------
 

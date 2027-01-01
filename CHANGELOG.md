@@ -34,6 +34,11 @@ commits; its notes start with the section here headed with that version.
 - **A MeshCore device can be an edge itself**, with no computer next to it, once it runs a companion
   firmware with the Atalaya edge built in. Create an edge and pick **On a MeshCore device** for the lines
   to type on it. Its radio attaches itself when it first connects: there is nothing to add, test or confirm.
+- **Set up a Heltec V4 from the browser.** Plug it into your computer and press **Set up a device** under
+  **Connected radios**. Atalaya installs the firmware, writes your Wi-Fi, radio settings and a new API key to
+  it over the cable, and waits until it is online, with its MQTT observer on if you want one. It keeps what
+  is on the board or erases it, as you choose. The Wi-Fi password goes only to the device. It needs a browser
+  that can use USB serial ports, such as Chrome, Edge or Firefox 151 on a computer, and Atalaya on https.
 - **The device is managed from its edge's page**: battery, noise and packets, its radio, GPS, time zone and
   Wi-Fi settings, its MQTT observer and CLI on tabs, and a restart. Changes are read back, and risky
   ones ask for the radio's name first. Only the edge's owner can do this. The device's own

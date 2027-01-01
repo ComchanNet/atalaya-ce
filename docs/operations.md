@@ -272,6 +272,30 @@ command still within its time limit. With simulated radios (`ATALAYA_DEV_RADIOS`
 also holds what their repeaters remember: settings and access lists. It never holds passwords of real
 repeaters or which radios to use.
 
+### Setting up a device in the browser
+
+**Connected radios**, **Set up a device** installs the Atalaya edge firmware on a board plugged into the
+user's computer. The browser writes it; the server hands out the firmware, and makes the API key once the
+firmware is on the board. What it needs:
+
+- **https**, with a certificate from a public authority. Browsers give only secure pages access to USB, and
+  the device checks the certificate. `ATALAYA_PUBLIC_URL` is the address written to the device, so it must be one the device can
+  reach from its Wi-Fi.
+- **A browser with Web Serial**, on a computer: Chrome, Edge and others made from Chromium, or Firefox 151 or
+  later, which asks the user to approve an add-on for the site first. Safari has none. The page says so when
+  the browser cannot do it.
+- **The `Permissions-Policy` header as Atalaya sends it.** It has `serial=(self)`; a proxy that replaces it
+  must allow the same.
+- **GitHub**, from the server: the firmware comes from the releases there. Browsers never connect to it.
+
+On Linux the user must be allowed to open the port, mostly by being in the `dialout` group. Only one program
+can use it at a time: an edge on the same computer that has the radio must be stopped first.
+
+If it stops half way the board may not start, and this is not permanent: plug it in and install again. If the
+page gets no answer from it, hold its **BOOT** button while you plug it in and connect once more. An edge is made,
+or its key replaced, only after the firmware is written, so an installation that fails while writing leaves
+nothing behind in Atalaya.
+
 ## Upgrades
 
 1. Read the release notes. They say when a release has a migration, and whether edges must be

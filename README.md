@@ -49,8 +49,9 @@ confirm it to keep it connected. One edge can run several radios.
   `docker run` line that the page gives you: they come back as another USB device while they are updated.
 
 - **On a MeshCore device**: companion firmware with the Atalaya edge built in needs no computer next to
-  it. Pick **On a MeshCore device** when you create the edge, and type the lines it shows on the device's
-  console. The radio attaches itself, and the edge's page has the device's own status, settings,
+  it. For a Heltec V4, plug it into your computer and press **Set up a device**: your browser installs the
+  firmware and sets it up. On a device that has the firmware already, pick **On a MeshCore device** when you
+  create the edge, and type the lines it shows on the device's console. The radio attaches itself, and the edge's page has the device's own status, settings,
   CLI and restart. If you had it on another edge, the page offers to move it, with its repeaters.
 - **Simulated**: the compose stack enables simulated radios (`ATALAYA_DEV_RADIOS`), so you can try
   everything without hardware. Their repeaters' admin password is `password`; the third one runs
