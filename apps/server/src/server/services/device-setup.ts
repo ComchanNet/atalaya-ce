@@ -1,9 +1,17 @@
-// Setting up a new device from its owner's browser: which firmware there is for it. The browser writes
-// it and talks to the device; see lib/device-setup.ts for the steps.
+// Setting up a new device from its owner's browser: which firmware there is for it, the edge it
+// becomes and its key, and its observer. The browser writes the firmware and talks to the device; see
+// lib/device-setup.ts for the steps.
+import { edges, mqttBrokers, radios } from "@atalaya/db";
 import { FLASH_BOARDS, type FlashBoard } from "@atalaya/driver-meshcore";
+import { and, asc, eq, isNull } from "drizzle-orm";
 import type { Redis } from "ioredis";
-import { ConflictError } from "../dal/errors";
+import { ConflictError, NotFoundError } from "../dal/errors";
 import { downloadFirmware, firmwareReleases, type FirmwareRelease } from "../firmware/releases";
+import { edgesOnline } from "../gateway/bus";
+import { audit } from "./audit";
+import { isService, servicesFor } from "./brokers";
+import { deviceRadio, type DeviceRadio } from "./device-radio";
+import { attachDeviceRadio, createEdge, rotateEdgeKey, type Ctx } from "./edges";
 
 export interface OfferedFile {
   sha256: string;
@@ -68,4 +76,126 @@ export async function offeredBytes(
   const bytes = await downloadFirmware(file, get);
   await redis.set(key, bytes, "EX", KEEP_S);
   return bytes;
+}
+
+// ---- the edge it becomes ---------------------------------------------------------------------
+
+export interface ReusableEdge {
+  id: string;
+  name: string;
+  /** It has a device's radio. One that is erased gets another key, and is not taken for it. */
+  hasRadio: boolean;
+}
+
+/** The edges a device may take over: those on a device, and those nothing ever used. */
+export async function reusableEdges({ db, userId }: Ctx): Promise<ReusableEdge[]> {
+  const rows = await db
+    .select({ edge: edges, transport: radios.transport })
+    .from(edges)
+    .leftJoin(radios, eq(radios.edgeId, edges.id))
+    .where(and(eq(edges.ownerId, userId), isNull(edges.revokedAt)))
+    .orderBy(asc(edges.name));
+  const found = new Map<string, ReusableEdge>();
+  // A new key would cut off the computer that has the old one, and its radios with it.
+  const taken = new Set(
+    rows
+      .filter(
+        (r) => (!r.edge.device && r.edge.lastSeenAt) || (r.transport !== null && r.transport !== "onboard"),
+      )
+      .map((r) => r.edge.id),
+  );
+  for (const { edge, transport } of rows)
+    if (!taken.has(edge.id)) found.set(edge.id, { id: edge.id, name: edge.name, hasRadio: !!transport });
+  return [...found.values()];
+}
+
+/** What is being installed, for the audit log. */
+export interface DeviceInstall {
+  board: string;
+  version: string;
+  erased: boolean;
+}
+
+/** A key for the device: of a new edge, or a new one of an edge it takes over. Shown only once. */
+export async function keyForDevice(
+  ctx: Ctx,
+  to: { edgeId: string } | { name: string },
+  { board, version, erased }: DeviceInstall,
+): Promise<{ edgeId: string; key: string; created: boolean }> {
+  let edgeId: string;
+  let key: string;
+  const created = "name" in to;
+  if (created) {
+    const made = await createEdge(ctx, to.name);
+    edgeId = made.edge.id;
+    key = made.key;
+    await audit(ctx, {
+      action: "edge.created",
+      resourceType: "edge",
+      resourceId: edgeId,
+      details: { name: made.edge.name, keyPrefix: made.edge.keyPrefix },
+    });
+  } else {
+    edgeId = to.edgeId;
+    if (!(await reusableEdges(ctx)).some((e) => e.id === edgeId))
+      throw new ConflictError("This edge cannot be used for a device. Choose another, or a new one.");
+    ({ key } = await rotateEdgeKey(ctx, edgeId));
+    await audit(ctx, { action: "edge.key_rotated", resourceType: "edge", resourceId: edgeId });
+  }
+  await audit(ctx, {
+    action: "edge.device_setup",
+    resourceType: "edge",
+    resourceId: edgeId,
+    details: { board, version, erased },
+  });
+  return { edgeId, key, created };
+}
+
+export interface SetupState {
+  online: boolean;
+  /** Null: the device has not connected yet. */
+  radio: DeviceRadio | null;
+}
+
+/** How far a device is that has its key. A radio its owner once removed is attached again. */
+export async function setupState(ctx: Ctx, edgeId: string): Promise<SetupState> {
+  const read = async () => {
+    const [edge] = await ctx.db
+      .select()
+      .from(edges)
+      .where(and(eq(edges.id, edgeId), eq(edges.ownerId, ctx.userId)))
+      .limit(1);
+    if (!edge) throw new NotFoundError("Edge not found");
+    return deviceRadio(ctx.db, edge);
+  };
+  let radio = await read();
+  if (radio?.state === "removed") {
+    await attachDeviceRadio(ctx, edgeId);
+    radio = await read();
+  }
+  return { online: (await edgesOnline(ctx.redis, [edgeId])).has(edgeId), radio };
+}
+
+// ---- its observer ----------------------------------------------------------------------------
+
+export interface ObserverChoices {
+  brokers: { id: string; name: string; host: string }[];
+  /** Known services the user has no broker for yet. `plain`: not encrypted. */
+  services: { name: string; host: string; plain: boolean }[];
+}
+
+/** What a device's observer can publish to. */
+export async function observerChoices({ db, userId }: Ctx): Promise<ObserverChoices> {
+  const mine = await db
+    .select()
+    .from(mqttBrokers)
+    .where(eq(mqttBrokers.ownerId, userId))
+    .orderBy(asc(mqttBrokers.name));
+  const host = (url: string) => new URL(url).hostname;
+  return {
+    brokers: mine.map((b) => ({ id: b.id, name: b.name, host: host(b.url) })),
+    services: servicesFor(true)
+      .filter((s) => !mine.some((b) => isService(b, s)))
+      .map((s) => ({ name: s.name, host: host(s.url), plain: s.url.startsWith("mqtt:") })),
+  };
 }
