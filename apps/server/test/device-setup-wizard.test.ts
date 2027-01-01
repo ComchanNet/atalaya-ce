@@ -56,9 +56,13 @@ describe("the device", () => {
       found: { ...v4, canKeep: false, whyNot: "It needs 6400 KiB." },
     });
     expect(small).toMatchObject({ keep: false, mustErase: "It needs 6400 KiB." });
+    expect(run(small, { type: "keep", keep: true }).keep).toBe(false);
+  });
+
+  it("can keep what is on it when nothing answers, but only if its owner says so", () => {
     const silent = run(initial(offered), { type: "found", found: { ...v4, now: null } });
-    expect(silent.mustErase).toMatch(/did not answer/);
-    for (const w of [small, silent]) expect(run(w, { type: "keep", keep: true }).keep).toBe(false);
+    expect(silent).toMatchObject({ keep: false, mustErase: null });
+    expect(run(silent, { type: "keep", keep: true }).keep).toBe(true);
   });
 
   it("is looked at again when another board is chosen", () => {

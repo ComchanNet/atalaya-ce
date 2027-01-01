@@ -172,6 +172,16 @@ describe("looking at the device", () => {
       radio: "869.618,62.5,8,5",
     });
   });
+  it("reads a repeater, whose replies start with an arrow", async () => {
+    const radio = device({ repeater: true });
+    Object.assign(radio.settings, { name: "Hill Repeater", radio: "910.525,62.5,7,5" });
+    expect(await readDevice(radio, PORT)).toEqual({
+      name: "Hill Repeater",
+      version: "v1.19.0.2-atalaya",
+      board: "Heltec V4 OLED",
+      radio: "910.525,62.5,7,5",
+    });
+  });
   it("is nothing for firmware without a console", async () => {
     expect(await readDevice(new FakeConsole({ wifi: false }), PORT)).toBeNull();
     expect(await readDevice(Object.assign(device(), { readyAt: Infinity }), PORT)).toBeNull();

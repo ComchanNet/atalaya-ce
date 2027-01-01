@@ -82,6 +82,9 @@ export function useDevice(w: Wizard, dispatch: (e: WizardEvent) => void, serverU
     return () => window.removeEventListener("beforeunload", ask);
   }, [busy]);
 
+  // A page that is left must not go on in the background, nor keep the port from the next one.
+  useEffect(() => () => void ports.current?.release(), []);
+
   async function connect() {
     const [serial, firmware] = [serialOf(), w.firmware];
     if (!serial || !firmware || busy) return;
@@ -99,8 +102,8 @@ export function useDevice(w: Wizard, dispatch: (e: WizardEvent) => void, serverU
             }),
           ),
       );
-      await at.choose();
       ports.current = at;
+      await at.choose();
       // Before its chip: looking at that restarts it.
       const now = await readDevice(at, at.path);
       const chip = await readChip(at, at.path, firmware.app.size);

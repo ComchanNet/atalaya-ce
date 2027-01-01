@@ -55,7 +55,7 @@ export function SetupWizard({
     main.current?.querySelector<HTMLElement>("h2")?.focus();
   }, [w.step]);
 
-  // Links within the app do not unload the page, so the browser does not ask.
+  // Links within the app and the Back button do not unload the page, so the browser does not ask.
   const installing = device.busy === "installing";
   const ask = useRef(confirm);
   useEffect(() => {
@@ -63,24 +63,37 @@ export function SetupWizard({
   });
   useEffect(() => {
     if (!installing) return;
+    const leaves = () =>
+      ask.current({
+        text: "Leave while it installs? The device may not start until the installation is done again.",
+        action: "Leave",
+        destructive: true,
+      });
+    // Back first leads to this same page again, where it can still be asked about.
+    const stay = () => window.history.pushState(window.history.state, "", window.location.href);
+    stay();
+    const onBack = () => {
+      stay();
+      void leaves().then((ok) => {
+        if (ok) router.push("/edges");
+      });
+    };
     const onClick = (e: MouseEvent) => {
       const link = e.target instanceof Element ? e.target.closest("a") : null;
       if (!link || link.target === "_blank" || e.ctrlKey || e.metaKey || e.shiftKey) return;
       e.preventDefault();
       e.stopPropagation();
-      void ask
-        .current({
-          text: "Leave while it installs? The device may not start until the installation is done again.",
-          action: "Leave",
-          destructive: true,
-        })
-        .then((ok) => {
-          if (ok) window.location.assign(link.href);
-        });
+      void leaves().then((ok) => {
+        if (ok) window.location.assign(link.href);
+      });
     };
+    window.addEventListener("popstate", onBack);
     document.addEventListener("click", onClick, true);
-    return () => document.removeEventListener("click", onClick, true);
-  }, [installing]);
+    return () => {
+      window.removeEventListener("popstate", onBack);
+      document.removeEventListener("click", onClick, true);
+    };
+  }, [installing, router]);
 
   if (!able) {
     const { title, text } = problemText({ kind: "no-serial" });

@@ -202,10 +202,16 @@ export class FakeConsole implements FlashPorts {
 
   /**
    * `status`: it has the Atalaya edge built in, whose link is in this state once it is on the network.
-   * `wifiSwitch: false`: newer firmware, whose Wi-Fi is on whenever it has a network.
+   * `repeater`: it answers as MeshCore's repeaters do. `wifiSwitch: false`: newer firmware, whose Wi-Fi is on whenever it has a network.
    */
   constructor(
-    private readonly opts: { wifi?: boolean; wifiSwitch?: boolean; password?: string; status?: string } = {},
+    private readonly opts: {
+      wifi?: boolean;
+      wifiSwitch?: boolean;
+      password?: string;
+      status?: string;
+      repeater?: boolean;
+    } = {},
   ) {}
 
   async list() {
@@ -232,7 +238,7 @@ export class FakeConsole implements FlashPorts {
             return p.drop();
           }
           reply(Buffer.from("DEBUG: something else\r\n"));
-          reply(Buffer.from(`  ${this.#run(typed)}\r\n`));
+          reply(Buffer.from(`  ${this.opts.repeater ? "-> " : ""}${this.#run(typed)}\r\n`));
         }
       },
     });
@@ -332,7 +338,15 @@ export class FakeSerial extends EventTarget implements SerialLike {
   unplug(port: FakeSerialPort) {
     port.lose();
     this.allowed = this.allowed.filter((p) => p !== port);
-    const event = new Event("disconnect");
+    this.#tell("disconnect", port);
+  }
+  /** One the user has allowed before is plugged in. */
+  appear(port: FakeSerialPort) {
+    this.allowed.push(port);
+    this.#tell("connect", port);
+  }
+  #tell(type: string, port: FakeSerialPort) {
+    const event = new Event(type);
     Object.defineProperty(event, "target", { value: port });
     this.dispatchEvent(event);
   }

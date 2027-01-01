@@ -13,7 +13,7 @@ import {
 import type { Esp32Firmware } from "@atalaya/driver-core/firmware";
 import type { FlashProgress } from "@atalaya/protocol";
 import { ESPLoader, Transport } from "esptool-js";
-import { FlashError } from "./error";
+import { FlashError, PortInUse } from "./error";
 import type { FlashPort, FlashPorts } from "./port";
 
 export interface WriteHooks {
@@ -33,6 +33,8 @@ const unplugged = () => new FlashError("unplugged", UNPLUGGED);
 
 /** Puts a FlashPort under esptool-js, which expects a browser's serial port. */
 class PortTransport extends Transport {
+  /** Why the port did not open. esptool-js reports every failure as a radio that does not answer. */
+  inUse: PortInUse | undefined;
   #port: FlashPort | undefined;
   #lines = { dtr: false, rts: false };
 
@@ -53,7 +55,11 @@ class PortTransport extends Transport {
   override async waitForUnlock(): Promise<void> {}
 
   override async connect(baud = ROM_BAUD): Promise<void> {
-    const port = await this.ports.open(this.path, baud);
+    const port = await this.ports.open(this.path, baud).catch((err: unknown) => {
+      if (err instanceof PortInUse) this.inUse = err;
+      throw err;
+    });
+    this.inUse = undefined;
     this.#port = port;
     this.baudrate = baud;
     const self = this as unknown as { buffer: Uint8Array };
@@ -153,6 +159,7 @@ async function inUpdateMode<T>(
     try {
       await loader.main();
     } catch (err) {
+      if (transport.inUse) throw transport.inUse;
       throw new FlashError(
         "no-update-mode",
         `The radio did not go into its update mode. Hold its BOOT button while you plug it in, then try again. (${firstLine(err)})`,

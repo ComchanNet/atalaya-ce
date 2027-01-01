@@ -186,6 +186,14 @@ test("erases a device, sets it up and waits until it is online with its observer
   await page.getByRole("link", { name: "Connected radios" }).first().click();
   await expect(page.getByRole("alertdialog")).toBeVisible();
   await page.getByRole("alertdialog").getByRole("button", { name: "Cancel" }).click();
+  // The browser's own Back button too, each time.
+  for (let i = 0; i < 2; i++) {
+    await page.evaluate(() => history.back());
+    await expect(page.getByRole("alertdialog")).toBeVisible();
+    await page.getByRole("alertdialog").getByRole("button", { name: "Cancel" }).click();
+    await expect(page.getByRole("alertdialog")).toBeHidden();
+  }
+  await expect(page).toHaveURL(/\/edges\/setup$/);
   await good("writing");
   release();
 
@@ -285,6 +293,31 @@ test("takes another Wi-Fi password without writing again, or another key", async
   await db.end();
   expect(made.rows[0].n).toBe(1);
   expect(setups.rows.map((r) => r.details.erased)).toEqual([true, false, false, false]);
+});
+
+test("lets go of the device when the page is left while it installs", async () => {
+  test.setTimeout(120_000);
+  const device = v4();
+  serial.plug(device);
+  await connect();
+  await settings();
+  await page.getByLabel("Name on the mesh").fill("Left alone");
+  await install("Install");
+  await expect(page.getByRole("progressbar")).toHaveAttribute("aria-valuenow", /[1-9]/, { timeout: 30_000 });
+  let release!: () => void;
+  device.hold = new Promise<void>((r) => (release = r));
+  await page.evaluate(() => history.back());
+  await page.getByRole("alertdialog").getByRole("button", { name: "Leave" }).click();
+  await expect(title("Add an edge")).toBeVisible();
+  release();
+  // Longer than the rest of an installation takes: it must not go on unseen, and make an edge.
+  await page.waitForTimeout(12_000);
+  expect(device.console.settings["atalaya.key"]).toBeUndefined();
+  await page.getByRole("link", { name: "Set up a device" }).click();
+  await press("Connect over USB");
+  await expect(page.getByText("Heltec V4 found.")).toBeVisible({ timeout: 40_000 });
+  await page.goto("/edges");
+  await expect(page.getByText("Left alone")).toHaveCount(0);
 });
 
 test("never sent the Wi-Fi password to the server, and ran without complaints", async () => {

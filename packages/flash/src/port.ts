@@ -1,6 +1,7 @@
 // A serial port as the flashing code uses it: raw bytes, the control lines and the speed. An edge has
 // `serialport` behind it, a browser its own serial ports, and tests a simulated radio.
 import { delay } from "@atalaya/driver-core";
+import { PortInUse } from "./error";
 
 /** A port there is. Edges know more about one than browsers do. */
 export interface FlashDevice {
@@ -40,8 +41,12 @@ export async function openSoon(
     try {
       return await ports.open(path, baud);
     } catch (err) {
-      if (Date.now() >= until) throw new Error(`Could not open ${path}: ${(err as Error).message}`);
-      await delay(250);
+      if (Date.now() < until) {
+        await delay(250);
+        continue;
+      }
+      if (err instanceof PortInUse) throw err;
+      throw new Error(`Could not open ${path}: ${(err as Error).message}`);
     }
   }
 }

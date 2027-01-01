@@ -12,6 +12,6 @@ export {
   type SetupLine,
   type SetupStep,
 } from "./device-setup";
-export { FlashError, type FlashErrorCode } from "./error";
+export { FlashError, PortInUse, type FlashErrorCode } from "./error";
 export { eraseAndWrite, readChip, writeEsp32, type ChipInfo, type Md5, type WriteHooks } from "./esp32";
 export { openSoon, type FlashDevice, type FlashPort, type FlashPorts } from "./port";

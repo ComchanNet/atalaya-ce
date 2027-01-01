@@ -219,15 +219,14 @@ function onFound(w: Wizard, found: Found): Wizard {
       found: null,
       problem: { kind: "wrong-board", chip: found.chip, board: board.label, expected: board.chip },
     };
-  const mustErase = !found.now
-    ? "MeshCore did not answer on it, so there are no settings that could be kept."
-    : found.canKeep
-      ? null
-      : (found.whyNot ?? "The new program does not fit next to its settings.");
+  const mustErase = found.canKeep
+    ? null
+    : (found.whyNot ?? "The new program does not fit next to its settings.");
   return {
     ...w,
     found,
-    keep: !mustErase,
+    // One that is silent can still have settings: in its update mode, or half installed. Its owner knows.
+    keep: !mustErase && !!found.now,
     mustErase,
     form: { ...w.form, ...(found.now?.name ? { name: found.now.name } : {}), ...radioOf(found.now) },
     problem: null,

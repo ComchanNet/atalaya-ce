@@ -117,7 +117,10 @@ export function DeviceStep({ w, dispatch, device }: StepProps & { device: Device
                   name="mode"
                   label="Keep its settings"
                   text={
-                    w.mustErase ?? "Replaces only the program. Its name, key, contacts and channels stay."
+                    w.mustErase ??
+                    (now
+                      ? "Replaces only the program. Its name, key, contacts and channels stay."
+                      : "Choose this if it ran MeshCore before, also when an installation stopped half way. This page cannot tell.")
                   }
                   checked={w.keep}
                   disabled={!!w.mustErase}

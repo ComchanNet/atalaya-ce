@@ -3,7 +3,7 @@
 import { delay } from "@atalaya/driver-core";
 import type { Wifi } from "@atalaya/protocol";
 import { Console, CONSOLE_TIMES, isRefusal, waitForConsole, waitForWifi } from "./console";
-import { FlashError } from "./error";
+import { FlashError, PortInUse } from "./error";
 import type { FlashPorts } from "./port";
 
 export interface DeviceSettings {
@@ -82,7 +82,8 @@ export async function setUpDevice(
   };
   /** Before a wait with a limit, which is for the device and not for its owner. */
   const opened = () =>
-    console.opened().catch(() => {
+    console.opened().catch((error: unknown) => {
+      if (error instanceof PortInUse) throw error;
       throw new FlashError("unplugged", "The device's USB port did not come back. Plug it in again.");
     });
   try {

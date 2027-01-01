@@ -24,3 +24,11 @@ export class FlashError extends Error {
     this.name = "FlashError";
   }
 }
+
+/** The port is there and does not open. */
+export class PortInUse extends Error {
+  constructor() {
+    super("Another tab or program is using this port, or this computer does not let the browser use it.");
+    this.name = "PortInUse";
+  }
+}

@@ -53,7 +53,11 @@ export class Console {
       const echo = this.#text.indexOf(asBytes(sent));
       const reply =
         echo < 0 ? null : /(?:^|[\r\n]) {2}([^\r\n]*)\r?\n/.exec(this.#text.slice(echo + sent.length - 1));
-      if (reply) return asText(reply[1]!).replace(/^> /, "").trim();
+      // A repeater puts an arrow before all of its replies.
+      if (reply)
+        return asText(reply[1]!)
+          .replace(/^(?:-> )?(?:> )?/, "")
+          .trim();
       await delay(20);
     }
     return undefined;

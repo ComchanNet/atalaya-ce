@@ -292,7 +292,7 @@ On Linux the user must be allowed to open the port, mostly by being in the `dial
 can use it at a time: an edge on the same computer that has the radio must be stopped first.
 
 If it stops half way the board may not start, and this is not permanent: plug it in and install again. If the
-page cannot find it, hold **BOOT**, press **RST**, let go of **BOOT** and connect once more. An edge is made,
+page gets no answer from it, hold its **BOOT** button while you plug it in and connect once more. An edge is made,
 or its key replaced, only after the firmware is written, so an installation that fails while writing leaves
 nothing behind in Atalaya.
 

@@ -3,8 +3,11 @@
 import { delay } from "@atalaya/driver-core";
 import { md5 } from "@noble/hashes/legacy.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
+import { PortInUse } from "./error";
 import type { Md5 } from "./esp32";
 import type { FlashDevice, FlashPort, FlashPorts } from "./port";
+
+export { PortInUse };
 
 export interface SerialPortLike {
   readonly readable: ReadableStream<Uint8Array> | null;
@@ -19,7 +22,7 @@ export interface SerialLike {
   /** The ports the user has allowed this page to use, and that are there. */
   getPorts(): Promise<SerialPortLike[]>;
   requestPort(o: { filters: UsbIds[] }): Promise<SerialPortLike>;
-  addEventListener(type: "disconnect", listener: (event: Event) => void): void;
+  addEventListener(type: "connect" | "disconnect", listener: (event: Event) => void): void;
 }
 type UsbIds = { usbVendorId: number; usbProductId?: number };
 
@@ -38,13 +41,6 @@ export class NoPortChosen extends Error {
     this.name = "NoPortChosen";
   }
 }
-export class PortInUse extends Error {
-  constructor() {
-    super("Another tab or program is using this port, or this computer does not let the browser use it.");
-    this.name = "PortInUse";
-  }
-}
-
 export const browserMd5: Md5 = (data) => bytesToHex(md5(data));
 
 export class WebSerialPorts implements FlashPorts {
@@ -53,6 +49,8 @@ export class WebSerialPorts implements FlashPorts {
   #ids: { usbVendorId?: number; usbProductId?: number } = {};
   /** Allowed ports that are not this radio's: nothing is ever sent to them. */
   #others = new Set<SerialPortLike>();
+  #opened: WebSerialPort | undefined;
+  #released = false;
 
   constructor(
     private readonly serial: SerialLike,
@@ -63,12 +61,22 @@ export class WebSerialPorts implements FlashPorts {
     serial.addEventListener("disconnect", (event) => {
       if ((event.target as unknown) === this.#port) this.#port = undefined;
     });
+    // While this radio is there, one that is plugged in is another.
+    serial.addEventListener("connect", (event) => {
+      if (this.#port) this.#others.add(event.target as unknown as SerialPortLike);
+    });
   }
 
   /** Has the owner choose the radio, and makes sure that its port opens. Call it on a click. */
   async choose(): Promise<void> {
     await this.#pick();
     await (await this.open(this.path, 115_200)).close();
+  }
+
+  /** Closes the port, also in the middle of something, and opens it no more. */
+  async release(): Promise<void> {
+    this.#released = true;
+    await this.#opened?.close();
   }
 
   async #pick() {
@@ -98,9 +106,12 @@ export class WebSerialPorts implements FlashPorts {
     let busySince: number | undefined;
     for (;;) {
       const port = this.#port ?? (await this.#regain());
+      this.#mustBeWanted();
       try {
         await port.open({ baudRate: baud });
-        return new WebSerialPort(port, baud, () => this.#port === port);
+        this.#opened = new WebSerialPort(port, baud, () => this.#port === port);
+        if (this.#released) await this.#opened.close();
+        else return this.#opened;
       } catch {
         if (this.#port !== port) continue; // it has gone in the meantime
         busySince ??= Date.now();
@@ -110,10 +121,15 @@ export class WebSerialPorts implements FlashPorts {
     }
   }
 
+  #mustBeWanted() {
+    if (this.#released) throw new Error("The page was left.");
+  }
+
   /** Waits for the radio to come back, or for its owner to choose it again. */
   async #regain(): Promise<SerialPortLike> {
     const until = Date.now() + WEB_SERIAL_TIMES.regainMs;
     while (Date.now() < until) {
+      this.#mustBeWanted();
       const back = (await this.serial.getPorts()).filter((p) => !this.#others.has(p) && this.#alike(p));
       // Two alike cannot be told apart: the wrong one would get the firmware, or the key.
       if (back.length > 1) break;
@@ -144,6 +160,7 @@ class WebSerialPort implements FlashPort {
   onData: ((bytes: Uint8Array) => void) | undefined;
   #reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   #reading: Promise<void>;
+  #writer: WritableStreamDefaultWriter<Uint8Array> | undefined;
   #closed = false;
 
   constructor(
@@ -181,9 +198,11 @@ class WebSerialPort implements FlashPort {
   async write(bytes: Uint8Array) {
     const writer = this.open ? this.port.writable?.getWriter() : undefined;
     if (!writer) throw new Error("The port is closed.");
+    this.#writer = writer;
     try {
       await writer.write(bytes);
     } finally {
+      this.#writer = undefined;
       writer.releaseLock();
     }
   }
@@ -208,6 +227,8 @@ class WebSerialPort implements FlashPort {
     this.#closed = true;
     await this.#reader?.cancel().catch(() => undefined);
     await this.#reading;
+    // A port that is still being written to does not close.
+    await this.#writer?.abort().catch(() => undefined);
     await this.port.close().catch(() => undefined);
   }
 

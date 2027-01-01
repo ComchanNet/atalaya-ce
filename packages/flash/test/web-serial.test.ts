@@ -1,6 +1,6 @@
 import { sampleEsp32App } from "@atalaya/driver-core/firmware-samples";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { writeEsp32, type FlashPorts } from "../src";
+import { CONSOLE_TIMES, readChip, setUpDevice, writeEsp32, type FlashPorts } from "../src";
 import { FakeConsole, FakeEsp32, FakeSerial } from "../src/testing";
 import { browserMd5, NoPortChosen, PortInUse, WEB_SERIAL_TIMES, WebSerialPorts } from "../src/web-serial";
 
@@ -92,6 +92,49 @@ describe("a browser's ports", () => {
     await expect(ports.choose()).rejects.toBeInstanceOf(PortInUse);
     serial.pick.busy = false;
     await ports.choose();
+  });
+
+  it("says that another program took it after it was chosen", { timeout: 30_000 }, async () => {
+    const { first, ports } = await chosen(new FakeEsp32());
+    first.busy = true;
+    await expect(readChip(ports, ports.path, 1_000)).rejects.toBeInstanceOf(PortInUse);
+    const startMs = CONSOLE_TIMES.startMs;
+    CONSOLE_TIMES.startMs = 300;
+    const edge = vi.fn();
+    const settings = {
+      name: "Roof",
+      radio: { freqMHz: 910.525, bwKHz: 62.5, sf: 7, cr: 5 },
+      wifi: { ssid: "Net", password: "" },
+    };
+    const hooks = { step: () => undefined, said: () => undefined };
+    await expect(setUpDevice(ports, ports.path, settings, edge, hooks)).rejects.toBeInstanceOf(PortInUse);
+    CONSOLE_TIMES.startMs = startMs;
+    expect(edge).not.toHaveBeenCalled();
+    first.busy = false;
+    expect((await readChip(ports, ports.path, 1_000)).chip).toBe("ESP32-S3");
+  });
+
+  it("never takes a board that was plugged in while this one was there", async () => {
+    const radio = new FakeConsole();
+    const { first, ports, chooseAgain } = await chosen(radio);
+    const other = serial.plug(new FakeConsole());
+    serial.appear(other);
+    serial.unplug(first);
+    const back = serial.plug(radio);
+    chooseAgain.mockImplementation(async () => void (serial.pick = back));
+    await opens(ports);
+    expect(chooseAgain).toHaveBeenCalledTimes(1);
+    expect(other.opened).toBe(0);
+  });
+
+  it("lets go of the port for good when the page is left", async () => {
+    const { first, ports, chooseAgain } = await chosen(new FakeConsole());
+    const port = await ports.open("usb", 115_200);
+    await ports.release();
+    expect(port.open).toBe(false);
+    expect(first.readable).toBeNull();
+    await expect(ports.open("usb", 115_200)).rejects.toThrow();
+    expect(chooseAgain).not.toHaveBeenCalled();
   });
 
   it("is closed, and says so, once it is unplugged", async () => {
