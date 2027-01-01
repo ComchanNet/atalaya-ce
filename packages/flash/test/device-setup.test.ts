@@ -151,6 +151,14 @@ describe("setting up a device", () => {
   });
 });
 
+it("sets up a device that still has half a line from before", async () => {
+  const radio = Object.assign(device(), { line: "get na" });
+  const s = setUp(radio);
+  await s.done;
+  expect(s.edge).toHaveBeenCalledTimes(1);
+  expect(radio.settings["name"]).toBe("Roof V4");
+});
+
 it("reads the link's state", () => {
   expect(readLinkStatus("online for 3s, atalaya.test").state).toBe("online");
   expect(readLinkStatus("key refused for 1s, a").state).toBe("refused");
@@ -181,6 +189,11 @@ describe("looking at the device", () => {
       board: "Heltec V4 OLED",
       radio: "910.525,62.5,7,5",
     });
+  });
+  it("is not misled by what was typed before and never ended", async () => {
+    const radio = Object.assign(device(), { line: "get na" });
+    Object.assign(radio.settings, { name: "Old name" });
+    expect(await readDevice(radio, PORT)).toMatchObject({ name: "Old name", version: "v1.19.0.2-atalaya" });
   });
   it("is nothing for firmware without a console", async () => {
     expect(await readDevice(new FakeConsole({ wifi: false }), PORT)).toBeNull();

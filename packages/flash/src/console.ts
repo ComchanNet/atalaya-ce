@@ -25,6 +25,8 @@ const asText = (kept: string) => new TextDecoder().decode(Uint8Array.from(kept, 
 export class Console {
   #port: FlashPort | undefined;
   #text = "";
+  /** It has replied since its port was opened. */
+  #replied = false;
 
   constructor(
     private readonly ports: FlashPorts,
@@ -39,11 +41,22 @@ export class Console {
       this.#text = (this.#text + asBytes(bytes)).slice(-4096);
     };
     this.#port = port;
+    this.#replied = false;
     return port;
   }
 
-  /** Runs a line. It comes back as it was typed, and then the reply, indented. */
+  /** Runs a line, and resolves with the reply to it. */
   async line(command: string): Promise<string | undefined> {
+    const reply = await this.#run(command);
+    const first = reply !== undefined && !this.#replied;
+    if (first) this.#replied = true;
+    // A device keeps what was typed and never ended, also from before the port was opened. The first line
+    // is added to that and refused. This has emptied it.
+    return first && isRefusal(reply) ? this.#run(command) : reply;
+  }
+
+  /** The line comes back as it was typed, and then the reply, indented. */
+  async #run(command: string): Promise<string | undefined> {
     const port = await this.opened();
     this.#text = "";
     const sent = typed(command);
