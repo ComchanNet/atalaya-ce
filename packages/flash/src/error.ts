@@ -5,6 +5,8 @@ export type FlashErrorCode =
   | "no-layout"
   | "too-large"
   | "unplugged"
+  /** The browser takes the port for lost, although it is there. */
+  | "port-dropped"
   | "no-console"
   | "no-wifi-firmware"
   | "setting"

@@ -199,6 +199,8 @@ export class FakeConsole implements FlashPorts {
   restarts = 0;
   /** What was typed while it started is lost. */
   readyAt = Date.now() + 100;
+  /** Typed and not ended yet. It stays when the port is closed, until the device restarts. */
+  line = "";
 
   /**
    * `status`: it has the Atalaya edge built in, whose link is in this state once it is on the network.
@@ -219,18 +221,17 @@ export class FakeConsole implements FlashPorts {
   }
 
   async open() {
-    let line = "";
     const p = port({
       data: (bytes, reply) => {
         if (Date.now() < this.readyAt) return;
         for (const c of Buffer.from(bytes).toString()) {
           reply(Buffer.from(c));
           if (c !== "\r") {
-            line += c;
+            this.line += c;
             continue;
           }
-          const typed = line;
-          line = "";
+          const typed = this.line;
+          this.line = "";
           if (typed === "reboot") {
             this.restarts++;
             this.readyAt = Date.now() + 100;
@@ -273,6 +274,8 @@ class FakeSerialPort extends EventTarget implements SerialPortLike {
   opened = 0;
   /** Another program has it. */
   busy = false;
+  /** Opens, and the browser then takes it for lost although it is there. */
+  drops = false;
   lost = false;
   #port: FlashPort | undefined;
   #in: ReadableStreamDefaultController<Uint8Array> | undefined;
@@ -294,6 +297,11 @@ class FakeSerialPort extends EventTarget implements SerialPortLike {
     this.readable = new ReadableStream({ start: (c) => void (this.#in = c) });
     this.writable = new WritableStream({ write: (b) => this.#port!.write(b) });
     this.opened++;
+    if (this.drops)
+      setTimeout(() => {
+        this.#in?.error(new DOMException("The device has been lost.", "NetworkError"));
+        this.readable = this.writable = null;
+      }, 5);
   }
   async setSignals(s: { dataTerminalReady?: boolean; requestToSend?: boolean }) {
     this.#lines = {

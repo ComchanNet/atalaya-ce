@@ -200,6 +200,7 @@ describe("what went wrong", () => {
     expect(from(new FlashError("no-update-mode", ""))).toMatchObject({ kind: "no-answer" });
     expect(from(new FlashError("wifi", ""))).toEqual({ kind: "no-wifi", ssid: "Hilltop" });
     expect(from(new PortInUse())).toEqual({ kind: "port-in-use" });
+    expect(from(new FlashError("port-dropped", ""))).toEqual({ kind: "port-dropped" });
     const cert = "connecting for 9s, a, last error: the server's certificate could not be checked";
     expect(from(new FlashError("not-online", "", cert))).toEqual({
       kind: "certificate",
@@ -220,6 +221,7 @@ describe("what went wrong", () => {
       { kind: "no-answer", hint: FLASH_BOARDS[0]!.bootHint },
       { kind: "wrong-board", chip: "ESP32-C3", board: "Heltec V4", expected: "ESP32-S3" },
       { kind: "port-in-use" },
+      { kind: "port-dropped" },
       { kind: "unplugged", percent: 62 },
       { kind: "unplugged", percent: null },
       { kind: "no-console" },
@@ -239,6 +241,6 @@ describe("what went wrong", () => {
       expect(text, p.kind).toBeTruthy();
       expect(title + text).not.toContain(password);
     }
-    expect(problemText(all[5]!).title).toBe("The cable came out at 62%");
+    expect(problemText({ kind: "unplugged", percent: 62 }).title).toBe("The cable came out at 62%");
   });
 });

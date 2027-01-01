@@ -3,7 +3,7 @@
 import { delay } from "@atalaya/driver-core";
 import { md5 } from "@noble/hashes/legacy.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
-import { PortInUse } from "./error";
+import { FlashError, PortInUse } from "./error";
 import type { Md5 } from "./esp32";
 import type { FlashDevice, FlashPort, FlashPorts } from "./port";
 
@@ -33,6 +33,8 @@ export const WEB_SERIAL_TIMES = {
   /** How long a port that does not open may still be on its way out or in. */
   busyMs: 3_000,
   pollMs: 250,
+  /** How long a port is watched after it was chosen. One that gets dropped is dropped at once. */
+  settleMs: 300,
 };
 
 export class NoPortChosen extends Error {
@@ -70,7 +72,17 @@ export class WebSerialPorts implements FlashPorts {
   /** Has the owner choose the radio, and makes sure that its port opens. Call it on a click. */
   async choose(): Promise<void> {
     await this.#pick();
-    await (await this.open(this.path, 115_200)).close();
+    const port = await this.open(this.path, 115_200);
+    await delay(WEB_SERIAL_TIMES.settleMs);
+    const dropped = !port.open;
+    await port.close();
+    // On Linux, esptool and others made with pyserial leave the port set to return from a read at once
+    // (VMIN 0). Chromium keeps that, and takes the empty read for a lost device. A page cannot change it.
+    if (dropped && this.#port && (await this.serial.getPorts()).includes(this.#port))
+      throw new FlashError(
+        "port-dropped",
+        "The browser lost this port right after opening it. Unplug the radio, plug it in again and choose it once more.",
+      );
   }
 
   /** Closes the port, also in the middle of something, and opens it no more. */

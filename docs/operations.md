@@ -283,13 +283,16 @@ firmware is on the board. What it needs:
   reach from its Wi-Fi.
 - **A browser with Web Serial**, on a computer: Chrome, Edge and others made from Chromium, or Firefox 151 or
   later, which asks the user to approve an add-on for the site first. Safari has none. The page says so when
-  the browser cannot do it.
+  the browser cannot do it. The Snap package of Firefox, which Ubuntu installs, has no access to serial
+  ports: use another browser or Mozilla's own package there.
 - **The `Permissions-Policy` header as Atalaya sends it.** It has `serial=(self)`; a proxy that replaces it
   must allow the same.
 - **GitHub**, from the server: the firmware comes from the releases there. Browsers never connect to it.
 
 On Linux the user must be allowed to open the port, mostly by being in the `dialout` group. Only one program
 can use it at a time: an edge on the same computer that has the radio must be stopped first.
+After esptool or PlatformIO has used the port, Chrome can lose it right after opening it: unplug the board and
+plug it in again.
 
 If it stops half way the board may not start, and this is not permanent: plug it in and install again. If the
 page gets no answer from it, hold its **BOOT** button while you plug it in and connect once more. An edge is made,

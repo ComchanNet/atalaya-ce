@@ -37,7 +37,7 @@ export interface Form {
 }
 
 export type Problem =
-  | { kind: "no-serial" | "port-in-use" | "no-console" | "other-radio" }
+  | { kind: "no-serial" | "port-in-use" | "port-dropped" | "no-console" | "other-radio" }
   | { kind: "no-https"; url: string }
   | { kind: "no-answer"; hint: string }
   | { kind: "wrong-board"; chip: string; board: string; expected: string }
@@ -304,6 +304,8 @@ export function problemFrom(error: unknown, w: Wizard, url: string): Problem {
     switch (error.code) {
       case "no-update-mode":
         return { kind: "no-answer", hint: w.firmware?.board.bootHint ?? "" };
+      case "port-dropped":
+        return { kind: "port-dropped" };
       case "unplugged":
         return { kind: "unplugged", percent: w.begun && !w.written ? w.percent : null };
       case "no-console":
@@ -360,6 +362,11 @@ export function problemText(p: Problem): { title: string; text: string; again: b
       return t(
         "The device is in use",
         "Another tab or program is using it, or this computer does not let the browser. Close programs such as the MeshCore flasher, then try again.",
+      );
+    case "port-dropped":
+      return t(
+        "Plug the device in again",
+        "The browser cannot read from it, often because another program such as esptool used it before. Unplug it, plug it in again, then choose it once more.",
       );
     case "unplugged":
       return p.percent === null

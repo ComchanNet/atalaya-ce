@@ -8,7 +8,7 @@ const USB = [{ usbVendorId: 0x303a, usbProductId: 0x1001 }];
 let serial: FakeSerial;
 beforeEach(() => {
   serial = new FakeSerial();
-  Object.assign(WEB_SERIAL_TIMES, { regainMs: 300, busyMs: 200, pollMs: 10 });
+  Object.assign(WEB_SERIAL_TIMES, { regainMs: 300, busyMs: 200, pollMs: 10, settleMs: 30 });
 });
 
 async function chosen(radio: FlashPorts, again: () => Promise<void> = async () => undefined) {
@@ -91,6 +91,15 @@ describe("a browser's ports", () => {
     serial.pick.busy = true;
     await expect(ports.choose()).rejects.toBeInstanceOf(PortInUse);
     serial.pick.busy = false;
+    await ports.choose();
+  });
+
+  it("says when the browser drops a port that is still there", async () => {
+    const ports = new WebSerialPorts(serial, USB, async () => undefined);
+    serial.pick = serial.plug(new FakeConsole());
+    serial.pick.drops = true;
+    await expect(ports.choose()).rejects.toMatchObject({ code: "port-dropped" });
+    serial.pick.drops = false; // plugged in again
     await ports.choose();
   });
 
