@@ -62,11 +62,12 @@ export const notifyRadio = (ctx: Ctx, radio: { id: string; edgeId: string }) =>
 
 // ---- edges ---------------------------------------------------------------------------------
 
-export async function createEdge(ctx: Ctx, name: string) {
+/** `id`: one the caller chose, to know the edge by when the answer does not arrive. */
+export async function createEdge(ctx: Ctx, name: string, id?: string) {
   const { key, prefix, hash } = generateEdgeKey();
   const [edge] = await ctx.db
     .insert(edges)
-    .values({ ownerId: ctx.userId, name, keyPrefix: prefix, keyHash: hash })
+    .values({ id, ownerId: ctx.userId, name, keyPrefix: prefix, keyHash: hash })
     .returning();
   return { edge: edge!, key };
 }

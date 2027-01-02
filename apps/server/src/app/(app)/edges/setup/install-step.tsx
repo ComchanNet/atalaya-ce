@@ -10,9 +10,13 @@ import { ProblemAlert } from "./problem-alert";
 import { WifiFields } from "./settings-step";
 import type { Device } from "./use-device";
 
+/** How far along the whole is once the device is erased. */
+const ERASED = 10;
+
 /** What is done, and how far along the whole that is when it begins. */
 const phases = (w: Wizard): { id: Phase; label: string; from: number }[] => [
-  { id: "writing", label: w.keep ? "Writing the firmware" : "Erasing and writing the firmware", from: 0 },
+  ...(w.keep ? [] : [{ id: "erasing" as const, label: "Erasing the device", from: 0 }]),
+  { id: "writing", label: "Writing the firmware", from: w.keep ? 0 : ERASED },
   { id: "restarting", label: "Restarting the device", from: 60 },
   { id: "settings", label: "Applying your settings", from: 70 },
   { id: "wifi", label: `Joining ${w.form.ssid}`, from: 75 },
@@ -26,7 +30,16 @@ export function InstallStep({ w, dispatch, device }: StepProps & { device: Devic
   const list = phases(w);
   const at = done ? list.length : list.findIndex((p) => p.id === w.phase);
   const writing = w.phase === "writing" && !done;
-  const total = done ? 100 : writing ? Math.round(w.percent * 0.6) : (list[at]?.from ?? 0);
+  // The chip does not say how far it is with this, so neither does the bar.
+  const erasing = w.phase === "erasing" && !done;
+  const from = list[at]?.from ?? 0;
+  const total = done
+    ? 100
+    : erasing
+      ? ERASED
+      : writing
+        ? Math.round(from + (w.percent / 100) * (60 - from))
+        : from;
   const { problem } = w;
   const wifi = !done && problem?.kind === "no-wifi";
   return (
@@ -97,8 +110,10 @@ export function InstallStep({ w, dispatch, device }: StepProps & { device: Devic
                   {i < at ? <Check className="size-3.5" aria-label="Done" /> : null}
                 </span>
                 <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{p.label}</span>
-                {now && writing ? (
-                  <span className="text-[13px] font-normal text-muted-foreground">{w.percent}%</span>
+                {now && (writing || erasing) ? (
+                  <span className="text-[13px] font-normal text-muted-foreground">
+                    {writing ? `${w.percent}%` : "up to a minute"}
+                  </span>
                 ) : null}
               </li>
             );
@@ -109,10 +124,16 @@ export function InstallStep({ w, dispatch, device }: StepProps & { device: Devic
           aria-label="Installation"
           aria-valuemin={0}
           aria-valuemax={100}
-          aria-valuenow={total}
+          aria-valuenow={erasing ? undefined : total}
           className="h-2 overflow-hidden rounded-full bg-neutral-bg"
         >
-          <div className="h-full rounded-full bg-primary transition-[width]" style={{ width: `${total}%` }} />
+          <div
+            className={cn(
+              "h-full rounded-full bg-primary transition-[width]",
+              erasing && !problem && "animate-pulse motion-reduce:animate-none",
+            )}
+            style={{ width: `${total}%` }}
+          />
         </div>
         <details className="min-w-0 text-[13px]">
           <summary className="cursor-pointer text-muted-foreground">What the device says</summary>

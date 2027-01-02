@@ -179,7 +179,17 @@ test("erases a device, sets it up and waits until it is online with its observer
   const hold = new Promise<void>((r) => (release = r));
   await page.getByLabel("The board on this cable is a Heltec V4.").check();
   expect(await asksBeforeLeaving()).toBe(false);
+  let erased!: () => void;
+  roof.holdErase = new Promise<void>((r) => (erased = r));
   await press("Erase and install");
+  // The chip does not say how far it is, so neither does the page.
+  await expect.poll(asksBeforeLeaving).toBe(true);
+  const step = page.locator("[aria-current=step]");
+  await expect(step).toHaveText(/Erasing the device.*up to a minute/);
+  await expect(page.getByRole("progressbar")).not.toHaveAttribute("aria-valuenow");
+  await good("erasing");
+  erased();
+  await expect(step).toHaveText(/Writing the firmware.*%/, { timeout: 30_000 });
   await expect(page.getByRole("progressbar")).toHaveAttribute("aria-valuenow", /[1-9]/, { timeout: 30_000 });
   roof.hold = hold;
   expect(await asksBeforeLeaving()).toBe(true);
@@ -293,6 +303,32 @@ test("takes another Wi-Fi password without writing again, or another key", async
   await db.end();
   expect(made.rows[0].n).toBe(1);
   expect(setups.rows.map((r) => r.details.erased)).toEqual([true, false, false, false]);
+});
+
+test("makes one edge, also when the server's answer with its key is lost", async () => {
+  test.setTimeout(120_000);
+  serial.plug(v4());
+  await connect();
+  await settings();
+  await page.getByLabel("Name on the mesh").fill("Bad line");
+  let lost = 0;
+  await page.route("**/edges/setup", async (route) => {
+    if (lost || !route.request().postData()?.includes("Bad line")) return route.fallback();
+    lost++;
+    await route.fetch();
+    await route.abort();
+  });
+  await install("Install");
+  await expect(page.getByText(/Atalaya could not be reached/)).toBeVisible({ timeout: 60_000 });
+  await press("Try again");
+  await expect(title("Bad line is online")).toBeVisible({ timeout: 60_000 });
+  await page.unroute("**/edges/setup");
+  expect(lost).toBe(1);
+  const db = new pg.Client({ connectionString: stack.databaseUrl });
+  await db.connect();
+  const made = await db.query("SELECT count(*)::int AS n FROM edges WHERE name = 'Bad line'");
+  await db.end();
+  expect(made.rows[0].n).toBe(1);
 });
 
 test("lets go of the device when the page is left while it installs", async () => {

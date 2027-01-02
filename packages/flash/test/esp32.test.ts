@@ -31,6 +31,16 @@ describe("erasing a radio", { timeout: 30_000 }, () => {
     expect(radio.mode).toBe("program");
   });
 
+  it("says 0% once it is erased, and nothing before", async () => {
+    const radio = new FakeEsp32();
+    radio.flash.fill(0x42, 0xc90000, 0xc91000);
+    const keyAt: [number, boolean][] = [];
+    const progress = ({ percent }: { percent?: number }) =>
+      void keyAt.push([percent ?? -1, radio.flash[0xc90000] === 0x42]);
+    await eraseAndWrite(radio, PORT, { chip: "ESP32-S3", bytes }, { ...hooks(), progress }, md5);
+    expect(keyAt[0]).toEqual([0, false]);
+  });
+
   it("changes nothing on another chip", async () => {
     const radio = new FakeEsp32(5);
     const before = md5(radio.flash);
