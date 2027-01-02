@@ -8,7 +8,7 @@ import { z } from "zod";
 import type { OfferedFirmware } from "@/server/services/device-setup";
 
 export type Step = "device" | "settings" | "review" | "install" | "done";
-export type Phase = "writing" | "restarting" | "settings" | "wifi" | "atalaya" | "observer";
+export type Phase = "erasing" | "writing" | "restarting" | "settings" | "wifi" | "atalaya" | "observer";
 
 /** What is on the cable. */
 export interface Found {
@@ -162,8 +162,12 @@ export function deviceSettings({ form }: Wizard): DeviceSettings {
   };
 }
 
-export const edgeTarget = ({ form }: Wizard): { edgeId: string } | { name: string } =>
-  form.edgeId ? { edgeId: form.edgeId } : { name: deviceNameSchema.parse(form.name) };
+/** `newId`: the id a new edge gets. The same one each time, so that asking again does not make another. */
+export const edgeTarget = (
+  { form }: Wizard,
+  newId: string,
+): { edgeId: string } | { name: string; id: string } =>
+  form.edgeId ? { edgeId: form.edgeId } : { name: deviceNameSchema.parse(form.name), id: newId };
 
 export function initial(offered: OfferedFirmware[]): Wizard {
   return {
@@ -233,6 +237,8 @@ function onFound(w: Wizard, found: Found): Wizard {
   };
 }
 
+const firstPhase = (w: Wizard): Phase => (w.keep ? "writing" : "erasing");
+
 const ORDER: Step[] = ["device", "settings", "review"];
 
 export function reduce(w: Wizard, e: WizardEvent): Wizard {
@@ -266,7 +272,7 @@ export function reduce(w: Wizard, e: WizardEvent): Wizard {
       return w.step === "review" ? { ...w, confirmed: e.sure } : w;
     case "start":
       return w.step === "review" && w.confirmed
-        ? { ...w, step: "install", phase: "writing", percent: 0, log: [], problem: null }
+        ? { ...w, step: "install", phase: firstPhase(w), percent: 0, log: [], problem: null }
         : w;
     case "writing":
       return { ...w, begun: true };
@@ -275,7 +281,8 @@ export function reduce(w: Wizard, e: WizardEvent): Wizard {
     case "phase":
       return { ...w, phase: e.phase };
     case "percent":
-      return { ...w, percent: e.percent };
+      // The first one comes once the chip is erased, which it does not report on.
+      return { ...w, phase: "writing", percent: e.percent };
     case "said":
       return { ...w, log: [...w.log, e.text].slice(-MAX_LOG_LINES) };
     case "problem":
@@ -288,7 +295,7 @@ export function reduce(w: Wizard, e: WizardEvent): Wizard {
       if (ssid || password) return w;
       return w.written
         ? { ...w, phase: "restarting", problem: null }
-        : { ...w, phase: "writing", percent: 0, problem: null };
+        : { ...w, phase: firstPhase(w), percent: 0, problem: null };
     }
     case "done":
       return { ...w, step: "done", edgeId: e.edgeId, problem: e.notice };
@@ -372,7 +379,7 @@ export function problemText(p: Problem): { title: string; text: string; again: b
       return p.percent === null
         ? t("The cable came out", "Plug the device in again, then try again.")
         : t(
-            `The cable came out at ${p.percent}%`,
+            p.percent ? `The cable came out at ${p.percent}%` : "The cable came out",
             "The device will not start until this is finished. Plug it in again and the installation starts over.",
           );
     case "no-console":

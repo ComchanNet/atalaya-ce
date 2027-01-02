@@ -130,8 +130,9 @@ describe("the settings", () => {
       radio: { freqMHz: 910.525, bwKHz: 62.5, sf: 7, cr: 5 },
       wifi: { ssid: "Hilltop", password },
     });
-    expect(edgeTarget(w)).toEqual({ name: "Roof V4" });
-    expect(edgeTarget(run(w, { type: "edit", form: { edgeId: "e1" } }))).toEqual({ edgeId: "e1" });
+    expect(edgeTarget(w, "new")).toEqual({ name: "Roof V4", id: "new" });
+    const taken = run(w, { type: "edit", form: { edgeId: "e1" } });
+    expect(edgeTarget(taken, "new")).toEqual({ edgeId: "e1" });
   });
 
   it("have a name of up to 31 bytes", () => {
@@ -164,6 +165,28 @@ describe("the installation", () => {
     expect(run(cut, { type: "retry" })).toMatchObject({ phase: "writing", percent: 0, problem: null });
     const later = failed({ kind: "not-online", status: "" }, { type: "writing" }, { type: "written" });
     expect(run(later, { type: "retry" })).toMatchObject({ phase: "restarting", problem: null });
+  });
+
+  it("erases first, which has no percentage, and writes from the first one on", () => {
+    const erasing = run(
+      initial(offered),
+      { type: "found", found: v4 },
+      { type: "keep", keep: false },
+      { type: "next" },
+      { type: "edit", form },
+      { type: "next" },
+      { type: "confirm", sure: true },
+      { type: "start" },
+      { type: "writing" },
+    );
+    expect(erasing).toMatchObject({ keep: false, phase: "erasing" });
+    expect(run(erasing, { type: "percent", percent: 0 })).toMatchObject({ phase: "writing", percent: 0 });
+    const cut = run(
+      erasing,
+      { type: "percent", percent: 62 },
+      { type: "problem", problem: { kind: "unplugged", percent: 62 } },
+    );
+    expect(run(cut, { type: "retry" })).toMatchObject({ phase: "erasing", percent: 0, problem: null });
   });
 
   it("lets the Wi-Fi be changed when it was not joined, and nothing else", () => {
@@ -242,5 +265,9 @@ describe("what went wrong", () => {
       expect(title + text).not.toContain(password);
     }
     expect(problemText({ kind: "unplugged", percent: 62 }).title).toBe("The cable came out at 62%");
+    // While it was erased: there is no percentage, and it does not start either.
+    const early = problemText({ kind: "unplugged", percent: 0 });
+    expect(early.title).toBe("The cable came out");
+    expect(early.text).toContain("will not start");
   });
 });

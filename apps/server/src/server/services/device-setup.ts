@@ -116,17 +116,25 @@ export interface DeviceInstall {
   erased: boolean;
 }
 
-/** A key for the device: of a new edge, or a new one of an edge it takes over. Shown only once. */
+async function hasEdge({ db, userId }: Ctx, id: string): Promise<boolean> {
+  const mine = and(eq(edges.id, id), eq(edges.ownerId, userId));
+  return (await db.select({ id: edges.id }).from(edges).where(mine).limit(1)).length > 0;
+}
+
+/**
+ * A key for the device: of a new edge, or a new one of an edge it takes over. Shown only once. A new edge
+ * that is there already was asked for before, and the answer did not arrive: it gets another key.
+ */
 export async function keyForDevice(
   ctx: Ctx,
-  to: { edgeId: string } | { name: string },
+  to: { edgeId: string } | { name: string; id: string },
   { board, version, erased }: DeviceInstall,
 ): Promise<{ edgeId: string; key: string; created: boolean }> {
   let edgeId: string;
   let key: string;
-  const created = "name" in to;
+  const created = "name" in to && !(await hasEdge(ctx, to.id));
   if (created) {
-    const made = await createEdge(ctx, to.name);
+    const made = await createEdge(ctx, to.name, to.id);
     edgeId = made.edge.id;
     key = made.key;
     await audit(ctx, {
@@ -136,7 +144,7 @@ export async function keyForDevice(
       details: { name: made.edge.name, keyPrefix: made.edge.keyPrefix },
     });
   } else {
-    edgeId = to.edgeId;
+    edgeId = "name" in to ? to.id : to.edgeId;
     if (!(await reusableEdges(ctx)).some((e) => e.id === edgeId))
       throw new ConflictError("This edge cannot be used for a device. Choose another, or a new one.");
     ({ key } = await rotateEdgeKey(ctx, edgeId));

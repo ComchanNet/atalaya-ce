@@ -13,7 +13,7 @@ type Failed = { ok: false; message: string };
 const id = z.uuid();
 
 const keyInput = z.object({
-  to: z.union([z.object({ edgeId: id }), z.object({ name: z.string().trim().min(1).max(80) })]),
+  to: z.union([z.object({ edgeId: id }), z.object({ name: z.string().trim().min(1).max(80), id })]),
   install: z.object({
     board: z.enum(FLASH_BOARDS.map((b) => b.id)),
     version: z.string().max(60),

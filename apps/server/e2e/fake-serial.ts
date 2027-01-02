@@ -7,6 +7,8 @@ import type { Page } from "@playwright/test";
 
 const SETTINGS_AT = 0xc90000;
 const SETTINGS_BYTES = 0x1000;
+/** The loader's command for it, the third byte of its packet. */
+const ERASE_FLASH = 0xd0;
 
 export interface Connected {
   apiKey: string;
@@ -24,6 +26,8 @@ export class FakeV4 {
   updates = 0;
   /** While set, nothing is written. */
   hold: Promise<void> | undefined;
+  /** While set, it is not done erasing. */
+  holdErase: Promise<void> | undefined;
   /** Told by the page's side. */
   onData: (bytes: number[]) => void = () => undefined;
   onGone: (comesBack: boolean) => void = () => undefined;
@@ -61,6 +65,7 @@ export class FakeV4 {
     await this.hold;
     const data = Uint8Array.from(bytes);
     if (this.esp.mode === "loader") {
+      if (data[2] === ERASE_FLASH) await this.holdErase;
       await this.#loader!.write(data);
       if (!this.#loader!.open) this.onGone(false);
       return;

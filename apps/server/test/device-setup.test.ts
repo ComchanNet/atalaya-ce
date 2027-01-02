@@ -221,7 +221,7 @@ describe("the edge a device becomes", () => {
   });
 
   it("gets a key, which is in no audit entry", async () => {
-    const made = await keyForDevice(ctx, { name: "Ridge" }, about);
+    const made = await keyForDevice(ctx, { name: "Ridge", id: randomUUID() }, about);
     expect(made.created).toBe(true);
     expect((await edgeOfKey(db, `Bearer ${made.key}`))?.id).toBe(made.edgeId);
     const again = await keyForDevice(ctx, { edgeId: made.edgeId }, { ...about, erased: false });
@@ -239,6 +239,31 @@ describe("the edge a device becomes", () => {
       expect(JSON.stringify(entries)).not.toContain(key);
       expect(JSON.stringify(entries)).not.toContain(key.slice(-43));
     }
+  });
+});
+
+describe("a new edge that is asked for again, as its answer was lost", () => {
+  it("is the same one, with another key", async () => {
+    const to = { name: "Lost answer", id: randomUUID() };
+    const lost = await keyForDevice(ctx, to, about);
+    const again = await keyForDevice(ctx, to, about);
+    expect(lost).toMatchObject({ edgeId: to.id, created: true });
+    expect(again).toMatchObject({ edgeId: to.id, created: false });
+    expect(await db.select().from(edges).where(eq(edges.name, to.name))).toHaveLength(1);
+    expect(await edgeOfKey(db, `Bearer ${lost.key}`)).toBeFalsy();
+    expect((await edgeOfKey(db, `Bearer ${again.key}`))?.id).toBe(to.id);
+  });
+
+  it("is not someone else's, nor one that is in use", async () => {
+    const theirs = await keyForDevice(stranger, { name: "Theirs", id: randomUUID() }, about);
+    await expect(keyForDevice(ctx, { name: "Mine", id: theirs.edgeId }, about)).rejects.toThrow();
+    expect((await edgeOfKey(db, `Bearer ${theirs.key}`))?.id).toBe(theirs.edgeId);
+    const { edge: computer } = await svc.createEdge(ctx, "Busy Pi");
+    await db.update(edges).set({ lastSeenAt: new Date() }).where(eq(edges.id, computer.id));
+    await expect(keyForDevice(ctx, { name: "Mine", id: computer.id }, about)).rejects.toThrow(
+      /cannot be used/,
+    );
+    expect(await db.select().from(edges).where(eq(edges.name, "Mine"))).toEqual([]);
   });
 });
 

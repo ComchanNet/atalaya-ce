@@ -5,6 +5,15 @@ Versions are `YY.MM.CC`: the year, the month, and the commit's number that month
 (the newest that month) and `latest`. A GitHub release is a `vYY.MM.CC` tag on one of those
 commits; its notes start with the section here headed with that version.
 
+## Unreleased
+
+### Fixed
+
+- **Set up a device** shows erasing as a step of its own, which takes up to a minute. It stood at 0% for
+  that long and looked stuck.
+- When the server's answer with a new device's key is lost, **Try again** sets up the same edge. It made a
+  second one of the same name.
+
 ## 27.01.06
 
 The fourth release: a MeshCore device can be an edge itself and be set up from the browser, firmware for

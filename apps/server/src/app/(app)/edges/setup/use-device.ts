@@ -72,6 +72,8 @@ export function useDevice(w: Wizard, dispatch: (e: WizardEvent) => void, serverU
   const [chooseAgain, setChooseAgain] = useState<(() => void) | null>(null);
   const ports = useRef<WebSerialPorts | null>(null);
   const edge = useRef<{ edgeId: string; key: string | null } | null>(null);
+  /** What a new edge for this device is known by, also when the server's answer does not arrive. */
+  const newEdgeId = useRef<string | null>(null);
   const files = useRef(new Map<string, Uint8Array>());
 
   // A tab that is closed now leaves a device that does not start.
@@ -119,9 +121,10 @@ export function useDevice(w: Wizard, dispatch: (e: WizardEvent) => void, serverU
   /** The key for the device. Asked for once: another try sets the same edge up again. */
   async function deviceEdge(now: Wizard) {
     if (!edge.current?.key) {
+      newEdgeId.current ??= crypto.randomUUID();
       const made = await reached(
         deviceKeyAction({
-          to: edge.current ? { edgeId: edge.current.edgeId } : edgeTarget(now),
+          to: edge.current ? { edgeId: edge.current.edgeId } : edgeTarget(now, newEdgeId.current),
           install: {
             board: now.firmware!.board.id,
             version: now.firmware!.version,
@@ -243,6 +246,7 @@ export function useDevice(w: Wizard, dispatch: (e: WizardEvent) => void, serverU
     moveHere: () => void moveHere(),
     another: () => {
       edge.current = null;
+      newEdgeId.current = null;
       ports.current = null;
       dispatch({ type: "reset" });
     },
