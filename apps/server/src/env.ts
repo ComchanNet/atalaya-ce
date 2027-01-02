@@ -34,8 +34,8 @@ const schema = z.object({
   ATALAYA_TRUSTED_PROXIES: z.coerce.number().int().min(0).max(5).default(0),
   /** Image name shown in the snippets for starting an edge. */
   ATALAYA_EDGE_IMAGE: z.string().default("ghcr.io/comchannet/atalaya-edge:latest"),
-  // How many days finished commands, scheduled telemetry's commands, and notifications (with the
-  // record of emails) are kept: services/retention.ts.
+  // How many days finished commands, those of scheduled telemetry and neighbor reads, and
+  // notifications (with the record of emails) are kept: services/retention.ts.
   ATALAYA_KEEP_COMMANDS_DAYS: z.coerce.number().int().min(1).default(KEEP_DAYS.commands),
   ATALAYA_KEEP_TELEMETRY_COMMANDS_DAYS: z.coerce.number().int().min(1).default(KEEP_DAYS.telemetryCommands),
   ATALAYA_KEEP_NOTIFICATIONS_DAYS: z.coerce.number().int().min(1).default(KEEP_DAYS.notifications),
@@ -54,8 +54,9 @@ const schema = z.object({
   /** The public Web Push certificate key from the Firebase console. */
   FIREBASE_VAPID_KEY: z.string().optional(),
   /**
-   * Where browsers load the location picker's map images from: an address with {z}, {x} and {y}, or
-   * `none` for no picker. Unset: OpenStreetMap. Browsers see it, so a key in it is public.
+   * Where browsers load the images of the neighbor map and the location picker from: an address with
+   * {z}, {x} and {y}, or `none` for a plain neighbor map and no picker. Unset: OpenStreetMap.
+   * Browsers see it, so a key in it is public.
    */
   MAP_TILE_URL: z
     .string()

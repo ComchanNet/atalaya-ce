@@ -11,6 +11,7 @@ import type { Ctx } from "@/server/services/edges";
 import * as cli from "@/server/services/cli";
 import { ownProperties } from "@/server/services/properties";
 import * as svc from "@/server/services/repeaters";
+import { requestNeighbours } from "@/server/services/neighbours";
 import * as routes from "@/server/services/routes";
 
 const ctx = actionCtx;
@@ -129,6 +130,10 @@ export async function readConfigAction(formData: FormData): Promise<ActionState>
 
 export async function requestTelemetryAction(formData: FormData): Promise<ActionState> {
   return simple(formData, svc.requestTelemetry, "repeater.telemetry");
+}
+
+export async function refreshNeighboursAction(formData: FormData): Promise<ActionState> {
+  return simple(formData, requestNeighbours, "repeater.neighbours");
 }
 
 export async function sendAdvertAction(formData: FormData): Promise<ActionState> {

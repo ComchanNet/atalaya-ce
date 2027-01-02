@@ -17,6 +17,7 @@ import { pushEnabled, pushSender } from "./src/server/push";
 import { unsubscribeKeyFrom } from "./src/server/notifications/unsubscribe";
 import { startAuditWorker } from "./src/server/jobs/audit";
 import { startTelemetryWorker } from "./src/server/jobs/telemetry";
+import { startNeighboursWorker } from "./src/server/jobs/neighbours";
 import { deliver } from "./src/server/mail";
 import { sealKeyFrom } from "./src/server/secrets";
 import { settleClientIp, undeclaredProxy } from "./src/server/client-ip";
@@ -98,6 +99,7 @@ async function main() {
   let notificationWorker: ReturnType<typeof startNotificationWorker> | undefined;
   let pushWorker: ReturnType<typeof startPushWorker> | undefined;
   let telemetryWorker: ReturnType<typeof startTelemetryWorker> | undefined;
+  let neighboursWorker: ReturnType<typeof startNeighboursWorker> | undefined;
   let auditWorker: ReturnType<typeof startAuditWorker> | undefined;
   if (e.ATALAYA_ROLE !== "web") {
     mailWorker = startMailWorker({
@@ -133,13 +135,19 @@ async function main() {
       redis: redis(),
       logger: log,
     });
+    neighboursWorker = startNeighboursWorker({
+      connection: redis().duplicate({ maxRetriesPerRequest: null }),
+      db: db(),
+      redis: redis(),
+      logger: log,
+    });
     auditWorker = startAuditWorker({
       connection: redis().duplicate({ maxRetriesPerRequest: null }),
       db: db(),
       redis: redis(),
       logger: log,
     });
-    const queues = ["mail", "notifications", "push", "telemetry", "audit"].map(
+    const queues = ["mail", "notifications", "push", "telemetry", "neighbours", "audit"].map(
       (name) => new Queue(name, { connection: redis() as unknown as ConnectionOptions }),
     );
     observe("atalaya.queue.jobs", "Jobs in each queue, by state", async () => {
@@ -160,7 +168,9 @@ async function main() {
         return r.rows[0]?.n ?? 0;
       },
     );
-    log.info("worker role enabled: mail and notification queues, telemetry schedule, audit chain check");
+    log.info(
+      "worker role enabled: mail and notification queues, telemetry and neighbors schedules, audit chain check",
+    );
   }
 
   let warned = false;
@@ -240,6 +250,7 @@ async function main() {
       await pushWorker?.close().catch(() => undefined);
       await mailWorker?.close().catch(() => undefined);
       await telemetryWorker?.close().catch(() => undefined);
+      await neighboursWorker?.close().catch(() => undefined);
       await auditWorker?.close().catch(() => undefined);
       await stopObservability?.().catch(() => undefined);
       await Promise.allSettled([db().$client.end(), redis().quit()]);

@@ -18,6 +18,8 @@ import { TimeAgo } from "@/components/time-ago";
 import { viewerDigits } from "@/server/locale";
 import { cooldownLeft } from "@/server/services/cooldown";
 import { latestTelemetry, telemetryInFlight } from "@/server/services/telemetry";
+import { latestNeighbours, neighboursInFlight } from "@/server/services/neighbours";
+import { nextNeighboursRun, pendingNeighboursFollowUp } from "@/server/jobs/neighbours";
 import { CurrentState } from "./current-state";
 import { CommandStatusBadge, RepeaterStatusBadge } from "@/components/status-badges";
 import { Alert } from "@/components/ui/alert";
@@ -48,6 +50,7 @@ import { unitsOf } from "@/server/unit-system";
 import {
   readConfigAction,
   rebootAction,
+  refreshNeighboursAction,
   removeRepeaterAction,
   requestTelemetryAction,
   sendAdvertAction,
@@ -61,6 +64,7 @@ import { PropertySelect } from "./property-select";
 import { SettingsForm, type FieldView } from "./settings-form";
 import type { PickerMap } from "./location-picker";
 import { LocationMap, NoLocation } from "./location-map";
+import { NeighboursPanel } from "./neighbours-panel";
 import { PathsPanel } from "./paths-panel";
 import { isRange, TelemetryPanel } from "./telemetry-panel";
 import { viewerTimeFormat } from "@/server/time-zone";
@@ -69,6 +73,7 @@ export const metadata: Metadata = { title: "Repeater" };
 
 const TABS = [
   ["telemetry", "Telemetry"],
+  ["neighbours", "Neighbors"],
   ["settings", "Device Settings"],
   ["paths", "Paths"],
   ["cli", "CLI"],
@@ -93,6 +98,7 @@ const kindLabel: Record<string, string> = {
   reboot: "Reboot",
   telemetry: "Telemetry",
   discover: "Discover",
+  neighbours: "Read neighbors",
 };
 
 function commandLabel(c: { kind: string; operations: unknown }) {
@@ -156,6 +162,7 @@ export default async function RepeaterPage({
     range?: string;
     kind?: string;
     before?: string;
+    sort?: string;
   }>;
 }) {
   const [{ id }, sp, ctx, timeFmt] = await Promise.all([
@@ -225,6 +232,22 @@ export default async function RepeaterPage({
   );
   const trusted = ["reading", "ready", "partial", "read_failed"].includes(rep.status);
   const radioHashSize = (radio.selfInfo as RadioInfo | null)?.pathHashSize;
+  const neighboursTab =
+    tab === "neighbours"
+      ? await Promise.all([
+          latestNeighbours(ctx.db, ctx.userId, rep),
+          neighboursInFlight(ctx.db, rep.id),
+          nextNeighboursRun(ctx.redis, rep.id).catch(() => null),
+          pendingNeighboursFollowUp(ctx.redis, rep.id).catch(() => null),
+          cooldownLeft(ctx.redis, "neighbours", rep.id),
+        ]).then(([view, inFlight, nextRun, followUp, cooldownMs]) => ({
+          view,
+          inFlight,
+          nextRun,
+          followUp,
+          cooldownMs,
+        }))
+      : null;
   const busy = rep.status === "pending" || rep.status === "reading";
   const field = (k: string) => fields.find((f) => f.key === k);
 
@@ -711,6 +734,52 @@ export default async function RepeaterPage({
                 }
               />
             </div>
+          ) : tab === "neighbours" && neighboursTab ? (
+            <NeighboursPanel
+              repeaterName={rep.name}
+              here={caps.has("config:read") ? location : null}
+              view={neighboursTab.view}
+              units={units}
+              tiles={tiles}
+              sort={sp.sort === "heard" ? "heard" : "signal"}
+              sortHref={(s) => `/repeaters/${rep.id}?tab=neighbours${s === "heard" ? "&sort=heard" : ""}`}
+              status={
+                neighboursTab.inFlight ? (
+                  <span className="inline-flex items-center gap-2 text-[13px] text-muted-foreground">
+                    <Badge variant="primary" pulse>
+                      Waiting
+                    </Badge>
+                    {neighboursTab.inFlight.origin === "scheduler"
+                      ? "Scheduled read"
+                      : neighboursTab.inFlight.requestedBy === ctx.userId
+                        ? "Your request"
+                        : "A request"}{" "}
+                    sent <TimeAgo date={neighboursTab.inFlight.queuedAt} />, reading the table page by page.
+                  </span>
+                ) : neighboursTab.followUp ? (
+                  <span className="text-[13px] text-muted-foreground">
+                    Trying again <TimeAgo date={neighboursTab.followUp} />.
+                  </span>
+                ) : neighboursTab.nextRun && rep.neighboursEnabled ? (
+                  <span className="text-[13px] text-muted-foreground">
+                    Next scheduled read <TimeAgo date={neighboursTab.nextRun} /> (
+                    {timeFmt.format(neighboursTab.nextRun)}).
+                  </span>
+                ) : null
+              }
+              request={
+                trusted && caps.has("telemetry:request") ? (
+                  <CooldownButton
+                    action={refreshNeighboursAction}
+                    fields={{ repeaterId: rep.id }}
+                    cooldownMs={neighboursTab.cooldownMs}
+                    disabled={!!neighboursTab.inFlight}
+                  >
+                    Refresh neighbors
+                  </CooldownButton>
+                ) : undefined
+              }
+            />
           ) : tab === "paths" ? (
             <PathsPanel
               db={ctx.db}

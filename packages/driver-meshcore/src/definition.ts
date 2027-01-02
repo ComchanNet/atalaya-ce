@@ -1,6 +1,8 @@
 // MeshCore, server half: plans repeater operations and interprets the results. Pure.
 import {
   checkVersion,
+  compareVersions,
+  parseVersion,
   REDACTED,
   sameConfigValue,
   type ApplyResult,
@@ -13,7 +15,13 @@ import {
   type PlanContext,
   type TechnologyDefinition,
 } from "@atalaya/driver-core";
-import type { Operation, OperationResult } from "@atalaya/protocol";
+import {
+  neighboursResultSchema,
+  parseNeighboursCli,
+  type NeighboursResult,
+  type Operation,
+  type OperationResult,
+} from "@atalaya/protocol";
 import {
   boardFromReply,
   classifyReply,
@@ -175,10 +183,18 @@ const READ_ON_RADIO = /^(memory|gps|ota\s+check)$/i;
 /** Turned off, it needs someone to go there and turn it on. */
 const DANGEROUS_LINE_ON_RADIO = /^(poweroff|shutdown)\b/i;
 
+/** The first repeater firmware that answers the paged neighbors request (REQ_TYPE_GET_NEIGHBOURS). */
+export const NEIGHBOURS_FIRMWARE = "1.9.0";
+/**
+ * Rows a neighbors request asks for. A repeater fits 14 in a packet; shorter packets were lost
+ * less on a real link.
+ */
+export const NEIGHBOURS_PAGE_SIZE = 8;
+
 export const meshcore: TechnologyDefinition = {
   id: "meshcore",
   displayName: "MeshCore",
-  capabilities: { cli: true, remoteConfig: true, telemetry: true, neighbours: false, reboot: true },
+  capabilities: { cli: true, remoteConfig: true, telemetry: true, neighbours: true, reboot: true },
 
   checkFirmware(product, version) {
     return product === "node"
@@ -403,6 +419,37 @@ export const meshcore: TechnologyDefinition = {
     return [login, { kind: "status" }, { kind: "telemetry" }];
   },
 
+  planNeighboursCollect(ctx) {
+    // The paged request is firmware v1.9.0 on; older firmware answers only the CLI, in one reply.
+    const v = parseVersion(ctx?.firmware);
+    const paged = ctx?.paged !== false && (!v || compareVersions(v, NEIGHBOURS_FIRMWARE) >= 0);
+    if (!paged) return [login, { kind: "cli", command: "neighbors", expect: "value" }];
+    return [
+      login,
+      {
+        kind: "neighbours",
+        pageSize: NEIGHBOURS_PAGE_SIZE,
+        prefixBytes: 4,
+        ...(ctx?.offset ? { offset: ctx.offset } : {}),
+      },
+    ];
+  },
+
+  normalizeNeighbours(operations, results): NeighboursResult | null {
+    for (const r of results) {
+      const op = operations[r.index];
+      if (!r.ok || !op) continue;
+      if (op.kind === "neighbours") {
+        const parsed = neighboursResultSchema.safeParse(r.data);
+        if (parsed.success) return parsed.data;
+      } else if (op.kind === "cli" && /^neighbou?rs$/i.test(op.command) && typeof r.data === "string") {
+        const rows = parseNeighboursCli(r.data);
+        return { total: rows.length, offset: 0, rows, complete: true, pages: 1, source: "cli" };
+      }
+    }
+    return null;
+  },
+
   normalizeTelemetry(operations, results: OperationResult[]) {
     const out: NormalizedTelemetry = { extra: {} };
     for (const r of results) {
@@ -466,7 +513,10 @@ export const meshcore: TechnologyDefinition = {
   },
 
   repeatable(op) {
-    if (op.kind === "reboot" || op.kind === "update" || op.kind === "flash") return false;
+    // A neighbors walk asks again for each page itself; a step retry would start it over from the
+    // first page.
+    if (op.kind === "reboot" || op.kind === "update" || op.kind === "flash" || op.kind === "neighbours")
+      return false;
     return op.kind !== "cli" || !NOT_REPEATED.test(op.command.trim());
   },
 

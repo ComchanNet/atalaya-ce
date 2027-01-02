@@ -8,7 +8,14 @@ import { ConflictError } from "../dal/errors";
  */
 export const MANUAL_COOLDOWN_MS = 60_000;
 
-export type ManualRequest = "config.read" | "telemetry";
+export type ManualRequest = "config.read" | "telemetry" | "neighbours";
+
+/** How long each request waits. A neighbor table takes several packets of airtime to read. */
+export const COOLDOWN_MS: Record<ManualRequest, number> = {
+  "config.read": MANUAL_COOLDOWN_MS,
+  telemetry: MANUAL_COOLDOWN_MS,
+  neighbours: 10 * 60_000,
+};
 
 const cooldownKey = (request: ManualRequest, repeaterId: string) =>
   `atalaya:cooldown:${request}:${repeaterId}`;
@@ -16,11 +23,12 @@ const cooldownKey = (request: ManualRequest, repeaterId: string) =>
 /** Starts the cooldown, or refuses while one is running. */
 export async function startCooldown(redis: Redis, request: ManualRequest, repeaterId: string) {
   const key = cooldownKey(request, repeaterId);
-  if (await redis.set(key, "1", "PX", MANUAL_COOLDOWN_MS, "NX")) return;
+  const ms = COOLDOWN_MS[request];
+  if (await redis.set(key, "1", "PX", ms, "NX")) return;
   const left = Math.max(1, Math.ceil((await redis.pttl(key)) / 1000));
-  throw new ConflictError(
-    `This repeater was asked less than a minute ago. Try again in ${left} second${left === 1 ? "" : "s"}.`,
-  );
+  const wait = left > 90 ? `${Math.ceil(left / 60)} minutes` : `${left} second${left === 1 ? "" : "s"}`;
+  const since = ms > 60_000 ? `${Math.round(ms / 60_000)} minutes` : "a minute";
+  throw new ConflictError(`This repeater was asked less than ${since} ago. Try again in ${wait}.`);
 }
 
 /** Ends the cooldown early: the request never left. */

@@ -16,7 +16,7 @@ The [security review](security-review.md) explains the controls this guide relie
 A server replica has one of three roles, set with `ATALAYA_ROLE`:
 
 - `web` serves the UI, the APIs and the edge WebSocket gateway.
-- `worker` runs the queues: telemetry collection, mail, and the nightly audit-chain check.
+- `worker` runs the queues: telemetry collection, the daily neighbor reads, mail, and the nightly audit-chain check.
 - `all`, the default, does both, which suits a single host.
 
 For more than one host, run two or more `web` replicas behind the load balancer and one or two
@@ -56,29 +56,32 @@ variable.
 | `ATALAYA_DEV_RADIOS`                        |          | `false`                                  | Lets users add simulated radios. Leave it off in production.                                                                                                                                                                                                                                                                    |
 | `POSTAL_URL`, `POSTAL_API_KEY`, `MAIL_FROM` |          |                                          | Mail through [Postal](https://docs.postalserver.io). Without them, emails are written to the log.                                                                                                                                                                                                                               |
 | `FIREBASE_*`                                |          |                                          | Push notifications. See [Push notifications](#push-notifications).                                                                                                                                                                                                                                                              |
-| `MAP_TILE_URL`                              |          | OpenStreetMap                            | Where browsers load the images of the location map from, or `none`. See [Map images](#map-images).                                                                                                                                                                                                                              |
+| `MAP_TILE_URL`                              |          | OpenStreetMap                            | Where browsers load the images of the neighbor map and **Set on a map** from, or `none`. See [Map images](#map-images).                                                                                                                                                                                                         |
 | `MAP_TILE_ATTRIBUTION`                      |          | © OpenStreetMap contributors             | The credit on the map, as HTML                                                                                                                                                                                                                                                                                                  |
 | `LOG_LEVEL`                                 |          | `info`                                   | `fatal` … `trace`                                                                                                                                                                                                                                                                                                               |
 | `ATALAYA_KEEP_COMMANDS_DAYS`                |          | `365`                                    | How many days finished commands are kept. See [What is kept](#what-is-kept).                                                                                                                                                                                                                                                    |
-| `ATALAYA_KEEP_TELEMETRY_COMMANDS_DAYS`      |          | `7`                                      | The same for the commands of scheduled telemetry, whose readings are in the samples.                                                                                                                                                                                                                                            |
+| `ATALAYA_KEEP_TELEMETRY_COMMANDS_DAYS`      |          | `7`                                      | The same for the commands of scheduled telemetry and neighbor reads, whose readings are kept.                                                                                                                                                                                                                                   |
 | `ATALAYA_KEEP_NOTIFICATIONS_DAYS`           |          | `90`                                     | The same for notifications and the record of emails sent.                                                                                                                                                                                                                                                                       |
 | `OTEL_EXPORTER_OTLP_ENDPOINT`               |          |                                          | Turns on OpenTelemetry export (see [Observability](#observability)).                                                                                                                                                                                                                                                            |
 | `PORT`                                      |          | `3000`                                   |                                                                                                                                                                                                                                                                                                                                 |
 
 ### Map images
 
-**Set on a map**, under a repeater's Device Settings, shows OpenStreetMap. Each viewer's browser loads
-the images from `tile.openstreetmap.org`, and only while that map is open. OpenStreetMap so learns the
-viewer's IP address, your site's address and which area is shown, which is around the repeater. It is
-not sent names, the chosen coordinates or the page's address.
+The map on a repeater's **Neighbors** page, and **Set on a map** under its Device Settings, show
+OpenStreetMap. Each viewer's browser loads the images from `tile.openstreetmap.org`, and only while one
+of those maps is open. OpenStreetMap so learns the viewer's IP address, your site's address and which
+area is shown, which is around the repeater. It is not sent names, pins, links, the chosen coordinates
+or the page's address. The map under Telemetry is drawn without images and asks no one.
 
 Its servers run on donations under a [usage policy](https://operations.osmfoundation.org/policies/tiles/).
 To use another provider, or your own tile server, set `MAP_TILE_URL` to its address, such as
 `https://tiles.example.org/{z}/{x}/{y}.png`, and `MAP_TILE_ATTRIBUTION` to the credit it asks for.
 Browsers see the address, so restrict any key in it to your site. The Content Security Policy allows
-images from that host only. `MAP_TILE_URL=none` removes the button; coordinates can still be typed.
+images from that host only. `MAP_TILE_URL=none` turns the images off: the neighbor map then
+shows its pins and links on a plain background, and **Set on a map** is not offered; coordinates can
+still be typed.
 
-The map opens where the viewer's device is when the repeater has no coordinates. Browsers ask first,
+**Set on a map** opens where the viewer's device is when the repeater has no coordinates. Browsers ask first,
 and tell it only to sites on HTTPS (or `localhost`). The server is not told until the change is saved.
 
 ### Push notifications
@@ -110,14 +113,14 @@ send; one that fails five notifications in a row is stopped until turned on agai
 
 A nightly clean-up at 03:30 UTC removes old records:
 
-| Record                                        | Kept for                                                                                |
-| --------------------------------------------- | --------------------------------------------------------------------------------------- |
-| Commands of scheduled telemetry               | 7 days (`ATALAYA_KEEP_TELEMETRY_COMMANDS_DAYS`)                                         |
-| Other finished commands, the CLI log included | 365 days (`ATALAYA_KEEP_COMMANDS_DAYS`), or for good if settings history refers to them |
-| Notifications and the record of emails sent   | 90 days (`ATALAYA_KEEP_NOTIFICATIONS_DAYS`)                                             |
-| Telemetry samples                             | 13 months, removed by TimescaleDB; the daily summary behind the one-year chart stays    |
-| Settings snapshots and changes                | As long as the repeater                                                                 |
-| Audit log                                     | For good: removing entries would break its chain. Plan for it to grow                   |
+| Record                                             | Kept for                                                                                |
+| -------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| Commands of scheduled telemetry and neighbor reads | 7 days (`ATALAYA_KEEP_TELEMETRY_COMMANDS_DAYS`)                                         |
+| Other finished commands, the CLI log included      | 365 days (`ATALAYA_KEEP_COMMANDS_DAYS`), or for good if settings history refers to them |
+| Notifications and the record of emails sent        | 90 days (`ATALAYA_KEEP_NOTIFICATIONS_DAYS`)                                             |
+| Telemetry samples                                  | 13 months, removed by TimescaleDB; the daily summary behind the one-year chart stays    |
+| Settings snapshots and changes                     | As long as the repeater                                                                 |
+| Audit log                                          | For good: removing entries would break its chain. Plan for it to grow                   |
 
 The first night after an upgrade can remove many commands. PostgreSQL uses the freed space again; it
 does not shrink the file.

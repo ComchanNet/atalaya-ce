@@ -7,6 +7,30 @@ commits; its notes start with the section here headed with that version.
 
 ## Unreleased
 
+### Upgrading
+
+- Migration 0020 runs when the first new server replica starts: the outcome and progress of neighbor
+  reads on `neighbour_snapshots`, the `neighbours` command, and `neighbours_enabled` on `repeaters`, on
+  for every repeater. Back up the database first.
+- Daily neighbor reads start by themselves for every trusted repeater, which adds a little traffic on
+  the mesh.
+- The neighbor map loads its images from OpenStreetMap in each viewer's browser, which so learns the
+  area around the repeater. `MAP_TILE_URL` points at another provider, and `none` turns the images off
+  ([operations](docs/operations.md#map-images)).
+
+### Added
+
+- Each repeater's page has a **Neighbors** section: the nodes it hears directly, as a list (signal, when
+  last heard, distance and direction) and as a map with a line to each neighbor, styled by signal:
+  strong (5 dB or more), fair, or weak (below −5 dB), and faded when not heard for a day. Neighbors are
+  named and placed from the repeaters you manage and the contacts the owner's radios have heard; a
+  repeater that is not shared with you keeps its name and place to itself.
+- The table is read once a day per trusted repeater, at a time spread across the day, and on demand with
+  **Refresh neighbors** (editors and up, once every 10 minutes). A read that stops part-way is resumed
+  10 minutes later, up to three times.
+- Reading the whole table needs an edge on protocol 5 and repeater firmware v1.9 or later. Otherwise the
+  list holds only what fits in one reply, and the page says so.
+
 ### Fixed
 
 - **Set up a device** shows erasing as a step of its own, which takes up to a minute. It stood at 0% for

@@ -16,11 +16,19 @@ let edgePath = "";
 let repeaterPath = "";
 /** What the browser complained about: a hydration mismatch, a blocked script, an exception. */
 const complaints: string[] = [];
+const MAP_IMAGE = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mM8c+bMfwAGgAL+oL1RkwAAAABJRU5ErkJggg==",
+  "base64",
+);
 
 test.beforeAll(async ({ browser }) => {
   test.setTimeout(180_000);
   stack = await startStack();
   const context = await browser.newContext({ baseURL: stack.url });
+  // The maps' images, without asking OpenStreetMap for them: the tests load nothing from outside.
+  await context.route("https://tile.openstreetmap.org/**", (r) =>
+    r.fulfill({ contentType: "image/png", body: MAP_IMAGE }),
+  );
   page = await context.newPage();
   page.on("pageerror", (e) => complaints.push(`${page.url()}: ${e.message}`));
   page.on("console", (m) => {
@@ -341,15 +349,10 @@ test("keeps edits in every tab of Device Settings, saves them together and reads
 });
 
 test("sets coordinates on a map, starting from the device's location when there are none", async () => {
-  // The map's images, without asking OpenStreetMap for them.
-  const image = Buffer.from(
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mM8c+bMfwAGgAL+oL1RkwAAAABJRU5ErkJggg==",
-    "base64",
-  );
   let images = 0;
   await page.route("https://tile.openstreetmap.org/**", (r) => {
     images++;
-    return r.fulfill({ contentType: "image/png", body: image });
+    return r.fulfill({ contentType: "image/png", body: MAP_IMAGE });
   });
   await page.context().grantPermissions(["geolocation"]);
   await page.context().setGeolocation({ latitude: 51.4779, longitude: -0.0015 });
@@ -451,6 +454,14 @@ test("sends a command, and asks before a dangerous one", async () => {
   await expect(send).toBeDisabled();
   await accessible();
   await page.getByRole("button", { name: "Cancel" }).click();
+});
+
+test("reads the neighbors, and shows them on the map", async () => {
+  await page.goto(`${repeaterPath}?tab=neighbours`);
+  await page.getByRole("button", { name: "Refresh neighbors" }).click();
+  await expect(page.getByText("Heard directly")).toBeVisible({ timeout: 40_000 });
+  await expect(page.getByRole("group", { name: /^Map: Neighbors of/ })).toBeVisible();
+  await accessible();
 });
 
 test("says where a radio went that its edge cannot reach, and takes another address", async () => {
@@ -612,7 +623,9 @@ test("writes dates and numbers, and colors every page, as the person chose", asy
 /** Every page of the story, once there is an edge and a repeater. */
 const paths = () => [
   "/",
-  ...["telemetry", "settings", "paths", "activity", "sharing"].map((t) => `${repeaterPath}?tab=${t}`),
+  ...["telemetry", "neighbours", "settings", "paths", "activity", "sharing"].map(
+    (t) => `${repeaterPath}?tab=${t}`,
+  ),
   ...["radio", "routing", "timing", "history"].map((s) => `${repeaterPath}?tab=settings&section=${s}`),
   "/admin/audit",
   "/admin/users",

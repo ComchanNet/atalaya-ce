@@ -21,6 +21,8 @@ import { definitions } from "../drivers";
 import { edgesOnline, publishUserEvent } from "../gateway/bus";
 import { audit } from "./audit";
 import { queueTelemetryFollowUp, scheduleTelemetry, unscheduleTelemetry } from "../jobs/telemetry";
+import { queueNeighboursFollowUp, scheduleNeighbours, unscheduleNeighbours } from "../jobs/neighbours";
+import { recordNeighbours } from "./neighbours";
 import { assertNotApplying, onApplyFinished } from "./config";
 import { onCliFinished } from "./cli";
 import { clearCooldown, startCooldown } from "./cooldown";
@@ -305,6 +307,7 @@ export async function removeRepeater(ctx: Ctx, repeaterId: string) {
     details: { name: rep.name, publicKey: rep.publicKey },
   });
   await unscheduleTelemetry(ctx.redis, rep.id);
+  await unscheduleNeighbours(ctx.redis, rep.id);
   await Promise.all(audience.map((u) => publishUserEvent(ctx.redis, u, { kind: "repeater", id: rep.id })));
 }
 
@@ -344,6 +347,12 @@ export async function onRepeaterCommandFinished(db: Database, redis: Ctx["redis"
       await queueTelemetryFollowUp(redis, rep.id, cmd.id);
     const percent = batteryPercent(sample?.batteryMv, rep.battery);
     if (percent !== null) await batteryReading({ db, redis }, rep, percent, LOW_BATTERY_PERCENT);
+  }
+  if (cmd.kind === "neighbours") {
+    const read = await recordNeighbours(db, cmd.id);
+    // A read that failed or stopped part-way is resumed shortly, scheduled or asked for by hand.
+    if (read && !read.complete && rep.neighboursEnabled)
+      await queueNeighboursFollowUp(redis, rep.id, cmd.id, read.nextOffset);
   }
   if (cmd.kind === "cli") {
     const { reread } = await onCliFinished(db, redis, cmd, rep);
@@ -408,6 +417,7 @@ export async function onRepeaterCommandFinished(db: Database, redis: Ctx["redis"
         typeof merged.values.name === "string" && merged.values.name ? merged.values.name : rep.name;
       // Collected from now on; reconcile catches anything this misses.
       if (rep.telemetryEnabled) await scheduleTelemetry(redis, rep).catch(() => undefined);
+      if (rep.neighboursEnabled) await scheduleNeighbours(redis, rep.id).catch(() => undefined);
       const known = {
         firmwareVersion: merged.firmware ?? rep.firmwareVersion,
         board: read.board ?? rep.board,
