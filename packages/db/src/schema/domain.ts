@@ -89,6 +89,7 @@ export const commandKind = pgEnum("command_kind", [
   "discover",
   "enrol",
   "reboot",
+  "neighbours",
 ]);
 export const commandStatus = pgEnum("command_status", [
   "queued",
@@ -270,6 +271,8 @@ export const repeaters = pgTable(
     trustStatus: jsonb().$type<Record<string, unknown>>().notNull().default({}),
     telemetryEnabled: boolean().notNull().default(true),
     telemetryIntervalMin: integer().notNull().default(60),
+    /** Read the repeater's neighbor table once a day. */
+    neighboursEnabled: boolean().notNull().default(true),
     battery: batteryType().notNull().default("li_ion"),
     currentSnapshotId: uuid().references((): AnyPgColumn => configSnapshots.id, { onDelete: "set null" }),
     // pending | untrusted | unsupported | reading | ready | partial | read_failed
@@ -640,6 +643,18 @@ export const discoveredNodes = pgTable(
   (t) => [primaryKey({ columns: [t.radioId, t.publicKey] })],
 );
 
+/** One neighbor in a snapshot: its key prefix, when the repeater last heard it, and the SNR (dB). */
+export interface StoredNeighbour {
+  prefix: string;
+  heardAt: string;
+  snr: number;
+}
+
+/**
+ * A repeater's neighbor table as read once. A read that stopped part-way is `complete = false` until
+ * a follow-up reads the rest into the same row. A read that could not run, or got no reply, is a row
+ * with that outcome and no neighbors, so gaps are explicit.
+ */
 export const neighbourSnapshots = pgTable(
   "neighbour_snapshots",
   {
@@ -647,7 +662,16 @@ export const neighbourSnapshots = pgTable(
       .notNull()
       .references(() => repeaters.id, { onDelete: "cascade" }),
     collectedAt: timestamp({ withTimezone: true }).notNull(),
-    neighbours: jsonb().$type<unknown[]>().notNull(),
+    neighbours: jsonb().$type<StoredNeighbour[]>().notNull(),
+    outcome: telemetryOutcome().notNull().default("ok"),
+    complete: boolean().notNull().default(true),
+    /** How many neighbors the repeater said it has. */
+    total: integer(),
+    /** `binary`: the paged request; `cli`: older firmware, one reply's worth. */
+    source: text(),
+    /** The last command that read into this snapshot. */
+    commandId: uuid(),
+    error: text(),
   },
   (t) => [primaryKey({ columns: [t.repeaterId, t.collectedAt] })],
 );

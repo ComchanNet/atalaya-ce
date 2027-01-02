@@ -2,6 +2,7 @@
 // and the edge revision decide, not the release: most releases change nothing in the edge.
 import {
   MIN_PROTOCOL_VERSION,
+  NEIGHBOURS_PROTOCOL_VERSION,
   OBSERVER_PROTOCOL_VERSION,
   PROTOCOL_VERSION,
   RECEIVED_PROTOCOL_VERSION,
@@ -23,6 +24,10 @@ const MISSING: [version: number, text: string][] = [
     "When a repeater does not answer a CLI line that sets a password, the password can stay in the edge's log or its outbox file.",
   ],
   [RECEIVED_PROTOCOL_VERSION, "It can lose results it sends as its connection drops."],
+  [
+    NEIGHBOURS_PROTOCOL_VERSION,
+    "It reads only as many of a repeater's neighbors as fit in one reply, so the list may be cut short.",
+  ],
   [OBSERVER_PROTOCOL_VERSION, "It cannot publish to MQTT brokers."],
 ];
 

@@ -34,7 +34,12 @@ export function CooldownButton({
   return (
     <ActionButton {...props} disabled={disabled || seconds > 0}>
       {children}
-      {seconds > 0 ? <span className="tabular-nums text-muted-foreground"> · {seconds} s</span> : null}
+      {seconds > 0 ? (
+        <span className="tabular-nums text-muted-foreground">
+          {" "}
+          · {seconds > 90 ? `${Math.ceil(seconds / 60)} min` : `${seconds} s`}
+        </span>
+      ) : null}
     </ActionButton>
   );
 }

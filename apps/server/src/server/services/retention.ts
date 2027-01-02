@@ -7,7 +7,7 @@ import { sql, type SQL } from "drizzle-orm";
 export interface KeepDays {
   /** Commands a person or the server sent: the CLI log and the repeater's history. */
   commands: number;
-  /** Scheduled telemetry collections: what they read is in the samples. */
+  /** Scheduled telemetry and neighbor reads: what they read is in the samples and snapshots. */
   telemetryCommands: number;
   /** Notifications and the record of emails sent. */
   notifications: number;
@@ -44,7 +44,7 @@ export async function pruneRecords(db: Database, keep: KeepDays = KEEP_DAYS, now
     );
   return {
     telemetryCommands: await commands(
-      sql`c.kind = 'telemetry' AND c.origin = 'scheduler' AND c.completed_at < ${before(keep.telemetryCommands)}::timestamptz`,
+      sql`c.kind IN ('telemetry', 'neighbours') AND c.origin = 'scheduler' AND c.completed_at < ${before(keep.telemetryCommands)}::timestamptz`,
     ),
     commands: await commands(sql`c.completed_at < ${before(keep.commands)}::timestamptz`),
     emails: await inBatches(

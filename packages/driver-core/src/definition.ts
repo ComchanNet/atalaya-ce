@@ -1,6 +1,12 @@
 // The server half of a technology driver. Pure: no I/O, safe to import anywhere. The server plans
 // operations with it and interprets their results; the edge only executes them.
-import type { Operation, OperationResult, StepRetry, TechnologyId } from "@atalaya/protocol";
+import type {
+  NeighboursResult,
+  Operation,
+  OperationResult,
+  StepRetry,
+  TechnologyId,
+} from "@atalaya/protocol";
 import type { FirmwareCheck } from "./version";
 
 /** What `redact` puts in place of a secret. A stored operation containing it must never be re-sent. */
@@ -165,6 +171,15 @@ export interface TechnologyDefinition {
   // Telemetry
   planTelemetryCollect(ctx?: PlanContext): Operation[];
   normalizeTelemetry(operations: Operation[], results: OperationResult[]): NormalizedTelemetry;
+
+  // Neighbors
+  /**
+   * Reads the node's neighbor table, from `offset` to resume a read that stopped part-way.
+   * `paged: false` for an edge that cannot run the paged read: one reply's worth then.
+   */
+  planNeighboursCollect(ctx?: PlanContext & { offset?: number; paged?: boolean }): Operation[];
+  /** The table a neighbors command read, or null when it read nothing. */
+  normalizeNeighbours(operations: Operation[], results: OperationResult[]): NeighboursResult | null;
 
   // Safety
   /** Hides secrets before an operation is stored, audited or logged. */

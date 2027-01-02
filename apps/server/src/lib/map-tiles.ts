@@ -1,6 +1,6 @@
-// The map images of the location picker. OpenStreetMap's own tiles by default; an
-// operator can point at another provider, or turn them off. Pure: the proxy (for the CSP), the
-// environment check and the pages share it.
+// The map images under the neighbor map and of the location picker. OpenStreetMap's own tiles by
+// default; an operator can point at another provider, or turn them off. Pure: the proxy (for the
+// CSP), the environment check and the pages share it.
 
 export interface MapTiles {
   /** A tile address with {z}, {x} and {y}. */

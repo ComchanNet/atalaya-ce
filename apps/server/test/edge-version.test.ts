@@ -38,6 +38,8 @@ describe("an edge's version", () => {
     expect(missing(2)).toMatch(/MQTT/);
     expect(missing(3)).toMatch(/erase and start ota/);
     expect(missing(3)).not.toMatch(/MQTT/);
+    expect(missing(4)).toMatch(/neighbors/);
+    expect(missing(5)).not.toMatch(/neighbors/);
   });
 });
 

@@ -762,6 +762,55 @@ describe("MeshCore region scopes", () => {
   });
 });
 
+describe("neighbours", () => {
+  const step = (ops: ReturnType<typeof meshcore.planNeighboursCollect>) =>
+    ops.find((o) => o.kind !== "login");
+
+  it("reads the paged table on firmware v1.9.0 on, and when the firmware is not known", () => {
+    expect(step(meshcore.planNeighboursCollect({ firmware: "1.17.1" }))).toEqual({
+      kind: "neighbours",
+      pageSize: 8,
+      prefixBytes: 4,
+    });
+    expect(step(meshcore.planNeighboursCollect())).toMatchObject({ kind: "neighbours" });
+    expect(step(meshcore.planNeighboursCollect({ firmware: "1.17.1", offset: 8 }))).toMatchObject({
+      offset: 8,
+    });
+  });
+
+  it("asks the CLI on older firmware, and through an edge without the paged read", () => {
+    const cli = { kind: "cli", command: "neighbors", expect: "value" };
+    expect(step(meshcore.planNeighboursCollect({ firmware: "v1.8.2" }))).toEqual(cli);
+    expect(step(meshcore.planNeighboursCollect({ firmware: "1.17.1", paged: false }))).toEqual(cli);
+  });
+
+  it("reads the table from either kind of step", () => {
+    const paged = meshcore.planNeighboursCollect();
+    const data = {
+      total: 1,
+      offset: 0,
+      rows: [{ prefix: "1ced2be4", heardSecsAgo: 60, snr: 11 }],
+      complete: true,
+      pages: 1,
+      source: "binary",
+    };
+    expect(
+      meshcore.normalizeNeighbours(paged, [
+        { index: 0, ok: true, durationMs: 1 },
+        { index: 1, ok: true, data, durationMs: 1 },
+      ]),
+    ).toEqual(data);
+    const cli = meshcore.planNeighboursCollect({ firmware: "1.8.0" });
+    expect(
+      meshcore.normalizeNeighbours(cli, [
+        { index: 0, ok: true, durationMs: 1 },
+        { index: 1, ok: true, data: "1CED2BE4:60:44\nABCDEF31:120:-7", durationMs: 1 },
+      ]),
+    ).toMatchObject({ total: 2, complete: true, source: "cli", rows: [{ snr: 11 }, { snr: -1.75 }] });
+    expect(meshcore.normalizeNeighbours(paged, [{ index: 1, ok: false, durationMs: 1 }])).toBeNull();
+  });
+});
+
 describe("a device that runs the edge itself", () => {
   const ctx = { product: "radio", firmware: "v1.19.0-observer", board: "Heltec V4 OLED" } as const;
 
